@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -410,10 +411,83 @@ def edit_login(app, title, new_title, generate=True):
     if generate:
         before = app.field_text('Password', 'password text')
         app.click('Generate password')
+        # The field reports masked text, so this only sees the length change.
         until(lambda: app.field_text('Password', 'password text') != before, 'the password did not change')
     app.click('Save')
     app.gone('label', 'Edit login')
     app.find('heading', new_title)
+    return revealed_password(app)
+
+
+def revealed_password(app):
+    """Reveals the shown login's password, reads it, and hides it again."""
+    app.click('Reveal password', role='toggle button')
+    def value():
+        for row in app.all('list item', 'Password'):
+            for node in walk(row):
+                name = node.get_name() or ''
+                if node.get_role_name() == 'label' and name not in ('Password', '••••••••••••'):
+                    return name
+        return None
+    secret = until(value, f'{app.label}: the password was not revealed')
+    app.click('Hide password', role='toggle button')
+    return secret
+
+SYNC_WAIT = 90
+
+
+def keep_version(app, title):
+    """In the conflict chooser, keeps the version with this title."""
+    app.find('label', 'Choose a version')
+    buttons = {n.get_description().split(': ', 1)[1]: n for n in app.all('button', 'Keep this version')}
+    if title not in buttons:
+        raise Failure(f'{app.label}: no version {title!r} among {sorted(buttons)}')
+    buttons[title].do_action(0)
+    time.sleep(SETTLE)
+    app.find('heading', title)
+    return sorted(buttons)
+
+
+def clipboard(app):
+    """The text on the app's X clipboard, read by a separate GTK client."""
+    return subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'clipboard.py')], env=app.env,
+                          capture_output=True, text=True, timeout=15).stdout
+
+
+def setup_code(app):
+    """Copies the setup code from Devices and returns it."""
+    app.menu('Devices')
+    app.click('Copy setup code')
+    app.find('label', 'Setup code copied · clears in 30 s')
+    code = until(lambda: clipboard(app), 'no setup code on the clipboard')
+    app.click('Close')
+    app.gone('label', 'Add a device')
+    return code
+
+
+def join(app, code, passphrase=PASSPHRASE):
+    app.click('Join with a setup code')
+    app.type('Setup code', code)
+    app.type('Passphrase', passphrase)
+    app.click('Join vault')
+    app.find('toggle button', 'Main menu')
+
+
+def has_login(app, title):
+    return title in row_titles(app) if app.has('list', 'Logins') else False
+
+
+def wait_login(app, title, present=True):
+    until(lambda: has_login(app, title) == present,
+          f'{app.label}: {title!r} {"never arrived" if present else "stayed"}', SYNC_WAIT, 0.5)
+
+
+def set_paused(app, paused):
+    app.menu('Pause sync')
+    if paused:
+        wait_status(app, 'Sync paused', 10)
+    else:
+        until(lambda: not sync_status(app).startswith('Sync paused'), f'{app.label}: still paused', 10)
 
 
 def row_titles(app):

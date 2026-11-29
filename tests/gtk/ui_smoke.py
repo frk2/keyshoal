@@ -23,18 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import driver as d  # noqa: E402
 from driver import App, Failure, until  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
 STEPS = []
 
 
 def step(name):
     STEPS.append(name)
     print('ok -', name, flush=True)
-
-
-def clipboard(app):
-    return subprocess.run([sys.executable, str(HERE / 'clipboard.py')], env=app.env,
-                          capture_output=True, text=True, timeout=15).stdout
 
 
 def mode(path):
@@ -100,7 +94,7 @@ def run(apps):
     a.click('Copy password')
     a.find('label', 'Password copied · clears in 30 s')
     copied_at = time.monotonic()
-    assert clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard does not hold the password'
+    assert d.clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard does not hold the password'
     step('copy the password to the clipboard')
 
     d.add_login(a, 'Second login', 'shop.example.org', 'buyer', generate=True)
@@ -128,9 +122,9 @@ def run(apps):
     # --- Clipboard clears after 30 s ------------------------------------------
     remaining = 30 - (time.monotonic() - copied_at)
     if remaining > 0:
-        assert clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard was cleared too early'
+        assert d.clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard was cleared too early'
         time.sleep(remaining + 2)
-    until(lambda: clipboard(a) == '', 'the clipboard was not cleared after 30 s', timeout=10, interval=1)
+    until(lambda: d.clipboard(a) == '', 'the clipboard was not cleared after 30 s', timeout=10, interval=1)
     step('the clipboard is cleared 30 s after copying')
 
     # --- Lock and unlock -------------------------------------------------------
@@ -212,7 +206,7 @@ def run(apps):
     a.screenshot('15-devices', redact=[qr])
     a.click('Copy setup code')
     a.find('label', 'Setup code copied · clears in 30 s')
-    code = until(lambda: clipboard(a), 'the clipboard is empty')
+    code = until(lambda: d.clipboard(a), 'the clipboard is empty')
     assert code.startswith('keyshoal-v3:'), 'no setup code on the clipboard'
     a.click('Pause sync')
     a.find('button', 'Resume sync')

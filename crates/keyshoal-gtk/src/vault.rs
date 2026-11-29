@@ -127,7 +127,7 @@ impl VaultView {
         let root = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
             .content(&content_page)
-            .min_sidebar_width(260.0)
+            .min_sidebar_width(300.0)
             .max_sidebar_width(360.0)
             .build();
         let breakpoint = adw::Breakpoint::new(
@@ -431,7 +431,8 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
         let keep = gtk::Button::with_label("Keep this version");
         keep.add_css_class("suggested-action");
         keep.set_valign(gtk::Align::Center);
-        keep.update_property(&[gtk::accessible::Property::Label(&format!("Keep version {number}"))]);
+        let what = if version.deleted { "deleted" } else { version.title.as_str() };
+        keep.update_property(&[gtk::accessible::Property::Description(&format!("Version {number}: {what}"))]);
         group.set_header_suffix(Some(&keep));
         if version.deleted {
             group.add(
