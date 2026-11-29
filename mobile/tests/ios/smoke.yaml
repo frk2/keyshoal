@@ -22,7 +22,7 @@ env:
     visible:
       id: welcome-create
     timeout: 60000
-- takeScreenshot: ${OUT}/ios-01-welcome
+- takeScreenshot: ios-01-welcome
 
 # --- Create a vault ---------------------------------------------------------
 - tapOn:
@@ -35,7 +35,7 @@ env:
 - inputText: ${PASS_1}
 - tapOn:
     text: ".*Choose a passphrase you can remember.*"
-- takeScreenshot: ${OUT}/ios-02-create
+- takeScreenshot: ios-02-create
 - tapOn:
     id: create-submit
 - extendedWaitUntil:
@@ -44,7 +44,7 @@ env:
     timeout: 30000
 - assertNotVisible:
     id: kit-group-0
-- takeScreenshot: ${OUT}/ios-03-kit
+- takeScreenshot: ios-03-kit
 
 # Read the recovery key while shown, then hide it again.
 - tapOn:
@@ -74,7 +74,7 @@ env:
     timeout: 20000
 - assertNotVisible:
     text: "(Save to Files|Markup)"
-- takeScreenshot: ${OUT}/ios-04-locked-with-sheet-closed
+- takeScreenshot: ios-04-locked-with-sheet-closed
 
 # --- The unchecked kit comes back after unlock -------------------------------
 - tapOn:
@@ -88,7 +88,7 @@ env:
     timeout: 30000
 - assertVisible:
     text: ".*locked before you checked it.*"
-- takeScreenshot: ${OUT}/ios-05-kit-after-lock
+- takeScreenshot: ios-05-kit-after-lock
 
 # --- Save check ---------------------------------------------------------------
 - tapOn:
@@ -105,7 +105,7 @@ env:
 - assertVisible:
     id: check-finish
     enabled: false
-- takeScreenshot: ${OUT}/ios-06-check
+- takeScreenshot: ios-06-check
 - tapOn:
     id: check-group-0
 - inputText: "0000"
@@ -137,7 +137,7 @@ env:
     visible:
       id: logins-empty
     timeout: 10000
-- takeScreenshot: ${OUT}/ios-07-vault-empty
+- takeScreenshot: ios-07-vault-empty
 
 # --- A login, its detail and reveal ------------------------------------------
 - tapOn:
@@ -160,34 +160,34 @@ env:
     visible:
       id: detail-screen
     timeout: 10000
-- takeScreenshot: ${OUT}/ios-08-detail
+- takeScreenshot: ios-08-detail
 - tapOn:
     id: reveal
 - assertVisible:
     text: Fixture-Password-1
-- takeScreenshot: ${OUT}/ios-09-detail-revealed
+- takeScreenshot: ios-09-detail-revealed
 - tapOn:
     id: back
 - assertVisible:
     id: login-0
-- takeScreenshot: ${OUT}/ios-10-list
+- takeScreenshot: ios-10-list
 
 # --- Devices, settings, lock, wrong passphrase, unlock -----------------------
 - tapOn:
     id: tab-devices
 - assertVisible:
     id: devices-screen
-- takeScreenshot: ${OUT}/ios-11-devices
+- takeScreenshot: ios-11-devices
 - tapOn:
     id: tab-settings
 - assertVisible:
     id: settings-screen
-- takeScreenshot: ${OUT}/ios-12-settings
+- takeScreenshot: ios-12-settings
 - tapOn:
     id: settings-lock
 - assertVisible:
     id: unlock-screen
-- takeScreenshot: ${OUT}/ios-13-unlock
+- takeScreenshot: ios-13-unlock
 - tapOn:
     id: unlock-pass
 - inputText: not-the-passphrase
@@ -199,7 +199,7 @@ env:
     timeout: 30000
 - tapOn:
     text: "Your vault on this device"
-- takeScreenshot: ${OUT}/ios-14-unlock-wrong
+- takeScreenshot: ios-14-unlock-wrong
 - tapOn:
     id: unlock-pass
 - inputText: ${PASS_1}
@@ -226,7 +226,7 @@ env:
 - inputText: ${PASS_2}
 - tapOn:
     text: ".*Your other devices get the new passphrase.*"
-- takeScreenshot: ${OUT}/ios-15-change-passphrase
+- takeScreenshot: ios-15-change-passphrase
 - tapOn:
     id: change-submit
 - extendedWaitUntil:
@@ -272,7 +272,7 @@ env:
 - inputText: ${PASS_3}
 - tapOn:
     text: "Type the recovery key .*"
-- takeScreenshot: ${OUT}/ios-16-forgot
+- takeScreenshot: ios-16-forgot
 - tapOn:
     id: forgot-submit
 - extendedWaitUntil:
@@ -281,7 +281,7 @@ env:
     timeout: 30000
 - assertVisible:
     text: Fixture Mail
-- takeScreenshot: ${OUT}/ios-17-recovered
+- takeScreenshot: ios-17-recovered
 
 # --- Background locks; delete the vault from the unlock screen ---------------
 - pressKey: Home
@@ -301,11 +301,11 @@ env:
 - inputText: delete
 - tapOn:
     text: "Without another device.*"
-- takeScreenshot: ${OUT}/ios-18-delete
+- takeScreenshot: ios-18-delete
 - tapOn:
     id: delete-submit
 - extendedWaitUntil:
     visible:
       id: welcome-create
     timeout: 20000
-- takeScreenshot: ${OUT}/ios-19-deleted
+- takeScreenshot: ios-19-deleted

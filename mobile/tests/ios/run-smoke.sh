@@ -40,14 +40,19 @@ xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 
+# Maestro writes screenshots only into its own output folder, with other
+# files; only the screenshots are copied into the evidence.
+shots=$(mktemp -d)
 set +e
 "$maestro" --device "$udid" test \
   --debug-output "${TMPDIR:-/tmp}/maestro-debug" \
-  -e OUT="$out" "$here/smoke.yaml" 2>&1 \
+  --test-output-dir "$shots" "$here/smoke.yaml" 2>&1 \
   | grep --line-buffered -vE 'Input text|inputText|Paste text|output\.(key|g0|g1)' \
   | tee "$out/ios-smoke.log"
 status=${PIPESTATUS[0]}
 set -e
+find "$shots" -name 'ios-*.png' -exec cp {} "$out/" \;
+rm -rf "$shots"
 
 if [ "$status" -ne 0 ]; then
   xcrun simctl io "$udid" screenshot "$out/ios-failure.png" || true
