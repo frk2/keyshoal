@@ -7,6 +7,17 @@ using Microsoft.UI.Xaml.Media;
 namespace Keyshoal.App;
 
 /// <summary>
+/// A panel that appears in UI Automation as a group, so its name and
+/// automation ID reach screen readers and tests. Plain panels and borders have
+/// no automation peer.
+/// </summary>
+internal sealed partial class AutomationGroup : Grid
+{
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
+        new Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer(this);
+}
+
+/// <summary>
 /// Small builders for the code-built UI. Every control a test or a screen
 /// reader needs gets an automation ID and a name here.
 /// </summary>

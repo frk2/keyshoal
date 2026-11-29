@@ -28,7 +28,7 @@ internal static class QrView
             }
         }
         var path = new Microsoft.UI.Xaml.Shapes.Path { Data = group, Fill = new SolidColorBrush(Colors.Black) };
-        var frame = new Grid
+        var frame = new AutomationGroup
         {
             Width = size,
             Height = size,
@@ -136,10 +136,14 @@ internal static class KitCard
             Padding = new Thickness(forPrint ? 0 : 28),
             RequestedTheme = ElementTheme.Light,
         };
-        if (!forPrint)
+        if (forPrint)
         {
-            AutomationProperties.SetAutomationId(card, "KitCard");
+            return card;
         }
-        return card;
+        var wrapper = new AutomationGroup();
+        wrapper.Children.Add(card);
+        AutomationProperties.SetAutomationId(wrapper, "KitCard");
+        AutomationProperties.SetName(wrapper, "Emergency Kit");
+        return wrapper;
     }
 }
