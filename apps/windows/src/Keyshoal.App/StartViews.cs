@@ -136,7 +136,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
     public UIElement Join()
     {
         App.Log("view Join");
-        var code = Ui.TextBox("Setup code", "SetupCode", "Paste the setup code from your other device");
+        var code = Ui.Secret(Ui.TextBox("Setup code", "SetupCode", "Paste the setup code from your other device"));
         code.AcceptsReturn = false;
         code.TextWrapping = TextWrapping.Wrap;
         code.FontFamily = Ui.Mono;
@@ -168,6 +168,10 @@ internal sealed class StartViews(MainWindow window, AppController app)
         App.Log("view Unlock");
         var passphrase = Ui.Password("Passphrase", "UnlockPassphrase");
         var message = Ui.Message("UnlockError");
+        if (app.PendingNotice is { } notice)
+        {
+            message.Show(notice, InfoBarSeverity.Informational);
+        }
         StackPanel? form = null;
         async void Submit()
         {
@@ -204,7 +208,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
     public UIElement Recover()
     {
         App.Log("view Recover");
-        var key = Ui.TextBox("Recovery key", "RecoveryKey", "XXXX-XXXX-XXXX-…");
+        var key = Ui.Secret(Ui.TextBox("Recovery key", "RecoveryKey", "XXXX-XXXX-XXXX-…"));
         key.FontFamily = Ui.Mono;
         key.CharacterCasing = CharacterCasing.Upper;
         var passphrase = Ui.Password("New passphrase", "RecoverPassphrase");

@@ -91,8 +91,19 @@ internal static class Program
     private static int Run()
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
-        var folder = Environment.GetEnvironmentVariable("KEYSHOAL_DATA_DIR") ??
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Keyshoal");
+        // The same resolved path the vault opens, so two spellings of one
+        // folder cannot open two windows on one vault.
+        string folder;
+        try
+        {
+            folder = Keyshoal.Core.VaultDirectory.Resolve(
+                Environment.GetEnvironmentVariable("KEYSHOAL_DATA_DIR"),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        }
+        catch (Keyshoal.Core.VaultAccessException)
+        {
+            folder = "invalid";
+        }
         var key = "Keyshoal-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folder.ToUpperInvariant())))[..24];
         var instance = AppInstance.FindOrRegisterForKey(key);
         if (!instance.IsCurrent)

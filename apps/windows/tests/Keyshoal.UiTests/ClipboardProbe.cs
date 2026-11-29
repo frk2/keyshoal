@@ -86,6 +86,27 @@ internal static partial class ClipboardProbe
         return value;
     }
 
+    /// <summary>Holds the clipboard open, as a busy app would.</summary>
+    public static void HoldOpen(TimeSpan time)
+    {
+        for (var attempt = 0; !OpenClipboard(0); attempt++)
+        {
+            if (attempt > 50)
+            {
+                throw new CheckFailed("Could not open the clipboard.");
+            }
+            Thread.Sleep(20);
+        }
+        try
+        {
+            Thread.Sleep(time);
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
     /// <summary>Puts the test's own text on the clipboard.</summary>
     public static void SetText(string text)
     {

@@ -63,12 +63,75 @@ internal sealed class AppController : IDisposable
 
     public event Action? BridgeChanged;
 
-    public VaultState State => Vault?.State() ?? VaultState.NoVault;
+    /// <summary>
+    /// The vault's state as this app last set it. The UI thread never asks
+    /// the core: <c>State()</c> waits on the core's lock, which a KDF holds
+    /// for about a second.
+    /// </summary>
+    public VaultState State { get; private set; } = VaultState.NoVault;
+
+    /// <summary>Raised on every lock request, also when the vault was not unlocked.</summary>
+    public event Action? LockRequested;
+
+    /// <summary>
+    /// A message for the unlock screen about work a lock interrupted, such as
+    /// a passphrase change that finished after the lock.
+    /// </summary>
+    public string? PendingNotice { get; set; }
+
+    private string? KitMarker => DataDir is null ? null : Path.Combine(DataDir, "keyshoal-kit-unconfirmed");
+
+    /// <summary>
+    /// A kit was made (create or rotate) but its save check was not finished.
+    /// A marker file with no content, so it survives a lock, a crash or a restart.
+    /// </summary>
+    public bool KitUnconfirmed => KitMarker is { } marker && File.Exists(marker);
+
+    public void SetKitUnconfirmed(bool unconfirmed)
+    {
+        if (KitMarker is not { } marker)
+        {
+            return;
+        }
+        try
+        {
+            if (unconfirmed)
+            {
+                File.WriteAllBytes(marker, []);
+            }
+            else
+            {
+                File.Delete(marker);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>A ticket for a step that must not finish after a lock (see <see cref="StillOpen"/>).</summary>
+    public int LockTicket() => gate.Begin();
+
+    public bool StillOpen(int ticket) => gate.StillOpen(ticket);
 
     // --- Opening -----------------------------------------------------------
 
+    /// <summary>Another account can change this copy's program files (see <see cref="AppFolder"/>).</summary>
+    public bool AppFolderUnsafe { get; private set; }
+
     public void Open(string? hostExe)
     {
+        try
+        {
+            AppFolderUnsafe = AppFolder.WritableByOthers(AppContext.BaseDirectory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            AppFolderUnsafe = true;
+        }
         try
         {
             DataDir = VaultDirectory.Resolve(
@@ -77,6 +140,8 @@ internal sealed class AppController : IDisposable
             VaultDirectory.PreparePrivate(DataDir);
             VaultDirectory.CheckVaultFiles(DataDir);
             Vault = new Vault(DataDir);
+            // Read once at startup, before any KDF can run.
+            State = Vault.State();
         }
         catch (VaultAccessException error)
         {
@@ -151,7 +216,12 @@ internal sealed class AppController : IDisposable
         var result = await Task.Run(work);
         if (!gate.StillOpen(ticket))
         {
-            Vault?.Lock();
+            var vault = Vault;
+            if (vault is not null)
+            {
+                await Task.Run(vault.Lock);
+                State = VaultState.Locked;
+            }
             StateChanged?.Invoke();
             throw new LockedMeanwhileException();
         }
@@ -161,7 +231,13 @@ internal sealed class AppController : IDisposable
     public async Task<EmergencyKit> CreateAsync(string passphrase, string name)
     {
         var vault = Require();
-        var kit = await Guarded(() => vault.Create(passphrase, name));
+        var kit = await Guarded(() =>
+        {
+            var created = vault.Create(passphrase, name);
+            // Committed: if a lock drops this result, the next unlock shows the kit.
+            SetKitUnconfirmed(true);
+            return created;
+        });
         Opened();
         return kit;
     }
@@ -203,20 +279,34 @@ internal sealed class AppController : IDisposable
         Opened();
     }
 
-    public Task ChangePassphraseAsync(string current, string next)
+    public async Task ChangePassphraseAsync(string current, string next)
     {
         var vault = Require();
-        return Guarded(() =>
+        try
         {
-            vault.ChangePassphrase(current, next);
-            return true;
-        });
+            await Guarded(() =>
+            {
+                vault.ChangePassphrase(current, next);
+                return true;
+            });
+        }
+        catch (LockedMeanwhileException)
+        {
+            // The change itself succeeded (a failed one throws its own error).
+            PendingNotice = "Your passphrase change was saved just before Keyshoal locked. Unlock with the new passphrase.";
+            throw;
+        }
     }
 
     public async Task<RotationResult> RotateAsync(string passphrase)
     {
         var vault = Require();
-        var result = await Guarded(() => vault.RotateRecoveryKey(passphrase));
+        var result = await Guarded(() =>
+        {
+            var rotated = vault.RotateRecoveryKey(passphrase);
+            SetKitUnconfirmed(true);
+            return rotated;
+        });
         Changed();
         return result;
     }
@@ -228,6 +318,9 @@ internal sealed class AppController : IDisposable
         ClearClipboardNow();
         // The core stops LAN sync with the vault; a new vault starts it again.
         vault.DeleteVault();
+        State = VaultState.NoVault;
+        SetKitUnconfirmed(false);
+        PendingNotice = null;
         SyncPaused = false;
         StateChanged?.Invoke();
     }
@@ -235,6 +328,8 @@ internal sealed class AppController : IDisposable
     private void Opened()
     {
         App.Log("opened");
+        State = VaultState.Unlocked;
+        PendingNotice = null;
         Touch();
         if (!SyncPaused)
         {
@@ -252,15 +347,29 @@ internal sealed class AppController : IDisposable
     /// </summary>
     public void Lock()
     {
-        gate.Lock();
-        if (Vault is null || Vault.State() != VaultState.Unlocked)
-        {
-            return;
-        }
-        Vault.Lock();
-        ClearClipboardNow();
-        StateChanged?.Invoke();
+        LockNow();
+        AfterLock();
     }
+
+    /// <summary>
+    /// The part of a lock that must finish before Windows sleeps: drop late
+    /// results, forget the keys and clear our clipboard value. Called
+    /// synchronously from the window procedure. <c>Vault.Lock</c> may wait
+    /// for a running KDF, which is the point: the keys are gone on return.
+    /// </summary>
+    public void LockNow()
+    {
+        gate.Lock();
+        Vault?.Lock();
+        if (State == VaultState.Unlocked)
+        {
+            State = VaultState.Locked;
+        }
+        ClearClipboardNow();
+    }
+
+    /// <summary>The screen side of a lock: start screens reset, unlocked screens scrubbed.</summary>
+    public void AfterLock() => LockRequested?.Invoke();
 
     // --- Sync ----------------------------------------------------------------
 
@@ -367,14 +476,24 @@ internal sealed class AppController : IDisposable
         clipboardDeadline = DateTime.UtcNow + ClipboardClear;
     }
 
+    /// <summary>
+    /// Empties the clipboard if it still holds our value. When another app
+    /// holds the clipboard open, the deadline stays so the next tick retries.
+    /// </summary>
     private void ClearClipboardNow()
     {
-        clipboardDeadline = null;
-        if (clipboardSequence != 0)
+        if (clipboardSequence == 0)
         {
-            Native.ClearClipboardIfUnchanged(hwnd, clipboardSequence);
-            clipboardSequence = 0;
+            clipboardDeadline = null;
+            return;
         }
+        if (Native.ClearClipboardIfUnchanged(hwnd, clipboardSequence) == Native.ClipboardClear.Busy)
+        {
+            clipboardDeadline = DateTime.UtcNow;
+            return;
+        }
+        clipboardSequence = 0;
+        clipboardDeadline = null;
     }
 
     // --- Automatic lock ------------------------------------------------------

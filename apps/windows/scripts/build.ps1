@@ -33,7 +33,9 @@ try {
     New-Item -ItemType Directory -Force -Path $generated | Out-Null
     Invoke uniffi-bindgen-cs @('--library', $dll, '--config', (Join-Path $windows 'uniffi.toml'), '--no-format', '--out-dir', $generated)
     $committed = Join-Path $windows 'src\Keyshoal.Core\Generated\keyshoal_ffi.cs'
-    $fresh = (Get-Content -Raw -LiteralPath (Join-Path $generated 'keyshoal_ffi.cs')) -replace "`r`n", "`n"
+    # Records are made partial so Keyshoal.Core/Redaction.cs can hide secrets in ToString.
+    $fresh = ((Get-Content -Raw -LiteralPath (Join-Path $generated 'keyshoal_ffi.cs')) -replace "`r`n", "`n") -replace '(?m)^public record (\w+) \(', 'public partial record $1 ('
+
     $current = (Get-Content -Raw -LiteralPath $committed) -replace "`r`n", "`n"
     if ($fresh -ne $current) {
         throw 'apps/windows/src/Keyshoal.Core/Generated/keyshoal_ffi.cs is out of date. Regenerate it as docs/windows.md describes.'

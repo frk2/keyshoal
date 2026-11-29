@@ -3574,7 +3574,7 @@ class FfiConverterTypeSyncSession: FfiConverter<SyncSession, ulong> {
 /// <param name="QrPayload">
 /// `keyshoal-recovery:` and the 56 digits: the QR holds only the recovery key.
 /// </param>
-public record EmergencyKit (
+public partial record EmergencyKit (
     string VaultName, 
     ulong CreatedAtMs, 
     /// <summary>
@@ -3625,7 +3625,7 @@ class FfiConverterTypeEmergencyKit: FfiConverterRustBuffer<EmergencyKit> {
 /// <param name="Origin">
 /// Any `https://` or `http://` address; it is stored as its origin.
 /// </param>
-public record LoginInput (
+public partial record LoginInput (
     string Title, 
     /// <summary>
     /// Any `https://` or `http://` address; it is stored as its origin.
@@ -3675,7 +3675,7 @@ class FfiConverterTypeLoginInput: FfiConverterRustBuffer<LoginInput> {
 /// <param name="Stamp">
 /// Pass this to `resolve_conflict` so a version that arrived meanwhile is not dropped unseen.
 /// </param>
-public record LoginSummary (
+public partial record LoginSummary (
     string Id, 
     string Title, 
     string Origin, 
@@ -3733,7 +3733,7 @@ class FfiConverterTypeLoginSummary: FfiConverterRustBuffer<LoginSummary> {
 /// <param name="Deleted">
 /// This version deletes the login; the other fields are empty.
 /// </param>
-public record LoginVersion (
+public partial record LoginVersion (
     string Version, 
     /// <summary>
     /// This version deletes the login; the other fields are empty.
@@ -3795,7 +3795,7 @@ class FfiConverterTypeLoginVersion: FfiConverterRustBuffer<LoginVersion> {
 /// <param name="UpdatedFromSync">
 /// Since unlock, sync brought a passphrase set on another device.
 /// </param>
-public record PassphraseStatus (
+public partial record PassphraseStatus (
     /// <summary>
     /// When the current passphrase was set, on whichever device.
     /// </summary>
@@ -3850,7 +3850,7 @@ class FfiConverterTypePassphraseStatus: FfiConverterRustBuffer<PassphraseStatus>
 /// <param name="Moved">
 /// Logins moved into the new vault. Each side of a conflict counts.
 /// </param>
-public record RotationResult (
+public partial record RotationResult (
     /// <summary>
     /// Logins moved into the new vault. Each side of a conflict counts.
     /// </summary>
@@ -3889,7 +3889,7 @@ class FfiConverterTypeRotationResult: FfiConverterRustBuffer<RotationResult> {
 /// <param name="Revision">
 /// Goes up whenever the logins change, locally or by sync: refresh lists then.
 /// </param>
-public record SyncStatus (
+public partial record SyncStatus (
     SyncMode Mode, 
     /// <summary>
     /// Peers with a finished exchange in the last 30 seconds.

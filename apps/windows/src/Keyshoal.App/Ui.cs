@@ -132,6 +132,20 @@ internal static class Ui
         return box;
     }
 
+    /// <summary>
+    /// A box that holds a secret the user types or pastes (recovery key,
+    /// setup code, kit groups): no prediction or spell check, and no copy or
+    /// cut, which would bypass the private clipboard.
+    /// </summary>
+    public static TextBox Secret(TextBox box)
+    {
+        box.IsTextPredictionEnabled = false;
+        box.IsSpellCheckEnabled = false;
+        box.CopyingToClipboard += (_, e) => e.Handled = true;
+        box.CuttingToClipboard += (_, e) => e.Handled = true;
+        return box;
+    }
+
     public static PasswordBox Password(string header, string id)
     {
         var box = new PasswordBox { Header = header, PasswordRevealMode = PasswordRevealMode.Peek };

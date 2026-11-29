@@ -105,7 +105,7 @@ internal sealed class LoginsPage
     public void Refresh()
     {
         var vault = app.Vault;
-        if (vault is null || vault.State() != VaultState.Unlocked)
+        if (vault is null || app.State != VaultState.Unlocked)
         {
             return;
         }
@@ -433,7 +433,12 @@ internal sealed class LoginsPage
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        // A lock hides the dialog; a click that lands after the lock deletes nothing.
+        var ticket = app.LockTicket();
+        window.ActiveDialog = dialog;
+        var answer = await dialog.ShowAsync();
+        window.ActiveDialog = null;
+        if (answer != ContentDialogResult.Primary || !app.StillOpen(ticket))
         {
             return;
         }

@@ -15,6 +15,9 @@ internal enum KitMode
 
     /// <summary>Show Emergency Kit from Settings: print it again.</summary>
     Reprint,
+
+    /// <summary>A kit made before a lock interrupted its save check.</summary>
+    Unconfirmed,
 }
 
 /// <summary>The Emergency Kit and the save check.</summary>
@@ -56,6 +59,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
         var intro = mode switch
         {
             KitMode.Created => "Your vault is ready. Print this kit, or save it as a PDF with Microsoft Print to PDF, and keep it offline, apart from your devices. If you forget your passphrase, the recovery key on it is the only way back.",
+            KitMode.Unconfirmed => "Keyshoal locked before you checked this Emergency Kit. Print it, or save it as a PDF with Microsoft Print to PDF, keep it offline, then check it.",
             KitMode.Rotated => "This is your new Emergency Kit. The old kit no longer opens this vault. Print or save it, then destroy the old one. Your other devices must delete their vault and join again.",
             _ => "Print it again, or save it as a PDF with Microsoft Print to PDF. Keep it offline, apart from your devices.",
         };
@@ -84,6 +88,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
         var status = Ui.Secondary("").Id("KitCheckStatus");
         foreach (var box in new[] { first, second })
         {
+            Ui.Secret(box);
             box.MaxLength = 4;
             box.CharacterCasing = CharacterCasing.Upper;
             box.FontFamily = Ui.Mono;
@@ -92,6 +97,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
         var finish = Ui.Button("Finish", (_, _) =>
         {
             first.Text = second.Text = "";
+            app.SetKitUnconfirmed(false);
             window.ShowShell();
         }, accent: true, id: "FinishKit");
         finish.IsEnabled = false;

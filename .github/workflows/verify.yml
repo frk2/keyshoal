@@ -400,7 +400,8 @@ jobs:
         if: ${{ !cancelled() && steps.winui-package.outcome == 'success' }}
         shell: pwsh
         run: |
-          $extract = Join-Path $env:RUNNER_TEMP 'winui-zip'
+          # Under the user's profile, as docs/windows.md says: the app warns when other accounts can change its folder.
+          $extract = Join-Path $env:LOCALAPPDATA 'keyshoal-winui-zip'
           Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $extract -Force
           $app = Join-Path $extract 'keyshoal-winui-x64\Keyshoal.exe'
           dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
@@ -416,7 +417,8 @@ jobs:
           if (!(Get-Command openssl -ErrorAction SilentlyContinue)) {
             $env:KEYSHOAL_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
           }
-          $extract = Join-Path $env:RUNNER_TEMP 'winui-zip'
+          # Under the user's profile, as docs/windows.md says: the app warns when other accounts can change its folder.
+          $extract = Join-Path $env:LOCALAPPDATA 'keyshoal-winui-zip'
           if (!(Test-Path -LiteralPath $extract)) { Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $extract -Force }
           dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

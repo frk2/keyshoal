@@ -88,15 +88,17 @@ internal sealed class DevicesPage
             setupNote.Text = error.Message;
             return;
         }
-        var text = new TextBox
+        // Plain, non-selectable text: Ctrl+C would bypass the private
+        // clipboard. Copy setup code is the way to copy it.
+        var text = new TextBlock
         {
             Text = code,
-            IsReadOnly = true,
+            IsTextSelectionEnabled = false,
             TextWrapping = TextWrapping.Wrap,
             FontFamily = Ui.Mono,
             MaxWidth = 520,
             HorizontalAlignment = HorizontalAlignment.Left,
-        }.Id("SetupCodeText").Named("Setup code");
+        }.Id("SetupCodeText");
         setup.Children.Add(QrView.Create(code, 220, "Setup code QR code"));
         setup.Children.Add(text);
     }

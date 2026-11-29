@@ -84,9 +84,21 @@ internal sealed class MainWindow : Window
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.Children.Add(titleBar);
-        Grid.SetRow(host, 1);
+        if (app.AppFolderUnsafe)
+        {
+            var warning = Ui.Message("UnsafeFolderWarning");
+            warning.Title = "Other accounts can change this copy of Keyshoal";
+            warning.Show(
+                "Its folder lets other users replace its files, and the app is not signed. Extract the ZIP to a folder in your own profile, such as Documents or AppData\\Local, and run it from there.",
+                InfoBarSeverity.Warning);
+            warning.Margin = new Thickness(16, 0, 16, 8);
+            Grid.SetRow(warning, 1);
+            root.Children.Add(warning);
+        }
+        Grid.SetRow(host, 2);
         root.Children.Add(host);
         // Any input in the window keeps the vault unlocked; see AppController.IdleLimit.
         root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => app.Touch()), true);
@@ -100,6 +112,7 @@ internal sealed class MainWindow : Window
         Native.RegisterLockAndSuspend(Handle);
 
         app.StateChanged += OnStateChanged;
+        app.LockRequested += Reset;
         app.StatusChanged += OnStatusChanged;
         app.LoginsChanged += () => shell?.LoginsChanged();
         Closed += (_, _) => app.Dispose();
@@ -111,13 +124,19 @@ internal sealed class MainWindow : Window
     /// <summary>The kit's print job, if one was started; revoked on lock.</summary>
     public KitPrinter? ActivePrinter { get; set; }
 
+    /// <summary>An open dialog; hidden on lock.</summary>
+    public ContentDialog? ActiveDialog { get; set; }
+
     /// <summary>Locks on session lock and on sleep, as Electron's powerMonitor did.</summary>
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
         if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK) ||
             (message == Native.WM_POWERBROADCAST && wParam == Native.PBT_APMSUSPEND))
         {
-            DispatcherQueue.TryEnqueue(app.Lock);
+            // Before this returns (and Windows sleeps), the keys are gone.
+            // Only the screen reset waits for the dispatcher.
+            app.LockNow();
+            DispatcherQueue.TryEnqueue(app.AfterLock);
         }
         return Native.CallPrevious(previousWndProc, hwnd, message, wParam, lParam);
     }
@@ -168,6 +187,18 @@ internal sealed class MainWindow : Window
 
     public void ShowShell(ShellPage page = ShellPage.Logins, string? notice = null)
     {
+        // A kit that was made but never checked (a lock interrupted it) comes first.
+        if (app.KitUnconfirmed && app.Vault is { } vault)
+        {
+            try
+            {
+                ShowKit(vault.EmergencyKit(), KitMode.Unconfirmed);
+                return;
+            }
+            catch (KeyshoalException)
+            {
+            }
+        }
         shell?.Detach();
         shell = new Shell(this, app, page, notice);
         host.Content = shell.Root;
@@ -180,12 +211,24 @@ internal sealed class MainWindow : Window
     {
         if (app.State != VaultState.Unlocked)
         {
-            ActivePrinter?.Revoke();
-            ActivePrinter = null;
-            Scrub(host.Content as DependencyObject);
-            host.Content = null;
-            ShowStart();
+            Reset();
         }
+    }
+
+    /// <summary>
+    /// On every lock, whatever was showing: the print job is revoked, a dialog
+    /// is hidden, every text of the screen is emptied (start screens too, such
+    /// as a typed recovery key or setup code), and the start screen is rebuilt.
+    /// </summary>
+    private void Reset()
+    {
+        ActivePrinter?.Revoke();
+        ActivePrinter = null;
+        ActiveDialog?.Hide();
+        ActiveDialog = null;
+        Scrub(host.Content as DependencyObject);
+        host.Content = null;
+        ShowStart();
     }
 
     /// <summary>

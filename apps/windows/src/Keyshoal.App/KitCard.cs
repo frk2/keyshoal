@@ -74,7 +74,8 @@ internal static class KitCard
             cell.Children.Add(T((i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), 10, brush: grey));
             var group = T(kit.Groups[i], 22, true);
             group.FontFamily = Ui.Mono;
-            group.IsTextSelectionEnabled = !forPrint;
+            // Not selectable: Ctrl+C would put the key in clipboard history.
+            group.IsTextSelectionEnabled = false;
             if (!forPrint)
             {
                 AutomationProperties.SetAutomationId(group, "KitGroup" + i);

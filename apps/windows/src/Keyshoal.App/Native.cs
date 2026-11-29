@@ -188,16 +188,37 @@ internal static partial class Native
         }
     }
 
-    /// <summary>Empties the clipboard if nothing changed it since <paramref name="sequence"/>.</summary>
-    public static bool ClearClipboardIfUnchanged(nint owner, uint sequence)
+    public enum ClipboardClear
     {
-        if (GetClipboardSequenceNumber() != sequence || !OpenClipboard(owner))
+        Cleared,
+        /// <summary>Someone else replaced our value: leave it.</summary>
+        Changed,
+        /// <summary>Another app held the clipboard open: try again later.</summary>
+        Busy,
+    }
+
+    /// <summary>Empties the clipboard if nothing changed it since <paramref name="sequence"/>.</summary>
+    public static ClipboardClear ClearClipboardIfUnchanged(nint owner, uint sequence)
+    {
+        if (GetClipboardSequenceNumber() != sequence)
         {
-            return false;
+            return ClipboardClear.Changed;
+        }
+        for (var attempt = 0; !OpenClipboard(owner); attempt++)
+        {
+            if (attempt >= 10)
+            {
+                return ClipboardClear.Busy;
+            }
+            Thread.Sleep(20);
         }
         try
         {
-            return GetClipboardSequenceNumber() == sequence && EmptyClipboard();
+            if (GetClipboardSequenceNumber() != sequence)
+            {
+                return ClipboardClear.Changed;
+            }
+            return EmptyClipboard() ? ClipboardClear.Cleared : ClipboardClear.Busy;
         }
         finally
         {

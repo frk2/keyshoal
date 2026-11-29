@@ -29,9 +29,14 @@ internal static class Scenarios
     {
         using var s = new AppSession(context, "main");
         s.Find("StartCreate");
+        Check(s.TryFind("UnsafeFolderWarning") is null, "The app warns about its folder, which only this account can change.");
         s.Shot("01-welcome.png");
 
-        var groups = CreateVault(s, atKit: _ => s.Shot("02-create-kit.png"));
+        var groups = CreateVault(s, atKit: _ =>
+        {
+            s.Shot("02-create-kit.png");
+            Check(!Selectable(s.Find("KitGroup0")), "The kit's groups can be selected and copied with Ctrl+C.");
+        });
         PassKitCheck(s, groups, "03-kit-save-check.png");
         s.Find("AddFirstLogin");
         s.Shot("04-empty-vault.png");
@@ -62,9 +67,12 @@ internal static class Scenarios
         Check(copied.CanUploadToCloud == 0, "The copy is allowed into cloud clipboard.");
         Check(copied.ExcludedFromMonitors, "The copy is not excluded from clipboard monitors.");
         s.Shot("07-password-copied.png");
-        s.Log("waiting 33 s for the clipboard to clear");
-        Thread.Sleep(TimeSpan.FromSeconds(33));
-        Check(ClipboardProbe.Read().Text is null, "The clipboard still holds the password after 30 s.");
+        // Another app holds the clipboard open across the 30 s deadline: the clear is retried.
+        s.Log("waiting 28 s, then holding the clipboard open for 5 s");
+        Thread.Sleep(TimeSpan.FromSeconds(28));
+        ClipboardProbe.HoldOpen(TimeSpan.FromSeconds(5));
+        Thread.Sleep(TimeSpan.FromSeconds(4));
+        Check(ClipboardProbe.Read().Text is null, "The clipboard still holds the password after a busy clipboard was released.");
         s.Front();
         s.Click("CopyUsername");
         ClipboardProbe.SetText("text the user copied later");
@@ -118,6 +126,12 @@ internal static class Scenarios
         s.Click("RecoverVault");
         s.WaitText("RecoverError", "recovery key", TimeSpan.FromSeconds(30));
         s.SetText("RecoveryKey", string.Join("-", groups).ToLowerInvariant());
+        ClipboardProbe.SetText("text the user copied");
+        s.Find("RecoveryKey").Focus();
+        Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+        Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+        Thread.Sleep(300);
+        Check(ClipboardProbe.Read().Text == "text the user copied", "Ctrl+C copied the typed recovery key to the normal clipboard.");
         s.Shot("13-forgot-passphrase.png");
         s.Click("RecoverVault");
         s.Find("ShellNotice", TimeSpan.FromSeconds(40));
@@ -183,7 +197,23 @@ internal static class Scenarios
     private static void AutoLock(TestContext context)
     {
         using var s = new AppSession(context, "lock");
+
+        // A lock resets a start screen and clears what was typed in it.
+        s.Click("StartJoin");
+        s.SetText("SetupCode", "keyshoal-v3:typed-but-not-joined");
+        PostMessage(s.Handle, 0x02B1 /* WM_WTSSESSION_CHANGE */, 0x7 /* WTS_SESSION_LOCK */, 0);
+        s.Find("StartCreate", TimeSpan.FromSeconds(5));
+        Check(s.TryFind("SetupCode") is null, "The Join screen survived a session lock.");
+
+        // A kit whose save check a lock interrupted comes back after the next unlock.
         var groups = CreateVault(s);
+        PostMessage(s.Handle, 0x02B1, 0x7, 0);
+        s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
+        Check(s.TryFind("KitCard") is null, "The kit is still on screen after lock.");
+        s.TypeSecret("UnlockPassphrase", AppSession.Pass);
+        s.Click("Unlock");
+        Check(ReadKit(s).SequenceEqual(groups), "After unlock the unconfirmed kit was not shown again.");
+        s.Shot("lock-02-unconfirmed-kit-after-unlock.png");
         PassKitCheck(s, groups);
 
         AddLogin(s, "Idle test", "https://idle.example", "demo-login", "fixture-password-idle");
@@ -195,6 +225,33 @@ internal static class Scenarios
         s.Shot("lock-01-after-idle.png");
 
         Unlock(s, AppSession.Pass);
+
+        // The delete dialog closes on lock, and nothing is deleted.
+        s.SelectLogin("Idle test");
+        s.Click("DeleteLogin");
+        s.FindByName("Delete login", ControlType.Button);
+        PostMessage(s.Handle, 0x02B1, 0x7, 0);
+        s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
+        Check(s.Window.FindFirstDescendant(cf => cf.ByName("Delete login")) is null, "The delete dialog survived a lock.");
+        Unlock(s, AppSession.Pass);
+        Check(s.Logins().Contains("Idle test"), "The login was deleted although the vault locked first.");
+
+        // Lock on the Forgot passphrase screen clears the typed key.
+        Lock(s);
+        s.Click("ForgotPassphrase");
+        s.SetText("RecoveryKey", string.Join("-", groups));
+        PostMessage(s.Handle, 0x0218 /* WM_POWERBROADCAST */, 0x4 /* PBT_APMSUSPEND */, 0);
+        s.WaitUntil(() => s.TryFind("RecoveryKey") is null, "the Forgot passphrase screen to reset on suspend", TimeSpan.FromSeconds(5));
+        Unlock(s, AppSession.Pass);
+
+        // The keys are gone when the window procedure returns from a suspend
+        // message: Windows may sleep right after. The Chrome relay asks the core.
+        Check(!Relay.Locked(context), "The relay reports locked while the vault is unlocked.");
+        SendMessage(s.Handle, 0x0218 /* WM_POWERBROADCAST */, 0x4 /* PBT_APMSUSPEND */, 0);
+        Check(Relay.Locked(context), "The vault was still unlocked when the suspend message returned.");
+        s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
+        Unlock(s, AppSession.Pass);
+
         s.SelectLogin("Idle test");
         s.Click("RevealPassword");
         s.WaitText("PasswordValue", "fixture-password-idle");
@@ -213,6 +270,14 @@ internal static class Scenarios
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessage(nint hwnd, uint message, nint wParam, nint lParam);
+
+    /// <summary>Text a user could select (and copy with Ctrl+C).</summary>
+    private static bool Selectable(AutomationElement element) =>
+        element.ControlType == ControlType.Edit ||
+        element.Patterns.Text.PatternOrDefault is { } text && text.SupportedTextSelection != FlaUI.Core.Definitions.SupportedTextSelection.None;
 
     /// <summary>
     /// The vault folder and files match the Electron rules, the existing ACL
@@ -245,6 +310,26 @@ internal static class Scenarios
             s.Shot("acl-01-refused.png");
         }
 
+        // One window per vault folder, however its path is spelled.
+        using (var first = new AppSession(context, "acl-single", dataDir: Path.Combine(context.Work, "single", "Keyshoal")))
+        {
+            first.Find("StartCreate");
+            var info = new ProcessStartInfo(context.AppExe) { UseShellExecute = false };
+            info.Environment["KEYSHOAL_DATA_DIR"] = Path.Combine(context.Work, "SINGLE", "keyshoal") + "\\";
+            using var second = Process.Start(info)!;
+            Check(second.WaitForExit(15000), "A second window opened the same vault folder under another spelling.");
+        }
+
+        // A copy of the app in a folder other users can change warns.
+        var unsafeApp = Path.Combine(context.Work, "unsafe-app");
+        Run("robocopy", [context.AppDir, unsafeApp, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"], -1);
+        Run("icacls", [unsafeApp, "/grant", "*S-1-5-32-545:(OI)(CI)M"], 0);
+        using (var s = new AppSession(context with { AppExe = Path.Combine(unsafeApp, "Keyshoal.exe") }, "acl-unsafe-folder"))
+        {
+            s.Find("UnsafeFolderWarning");
+            s.Shot("acl-02-unsafe-folder-warning.png");
+        }
+
         // A folder that inherits permissions is refused too.
         var shared = Path.Combine(context.Work, "acl-shared", "Keyshoal");
         Directory.CreateDirectory(shared);
@@ -275,7 +360,7 @@ internal static class Scenarios
         var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
         process.WaitForExit();
         Console.WriteLine($"  {Path.GetFileName(exe)} {string.Join(' ', args.Select(Path.GetFileName))} -> {process.ExitCode} {output.Trim()}");
-        Check(process.ExitCode == expected, $"{Path.GetFileName(exe)} exited with {process.ExitCode}, expected {expected}.");
+        Check(expected < 0 || process.ExitCode == expected, $"{Path.GetFileName(exe)} exited with {process.ExitCode}, expected {expected}.");
     }
 
     /// <summary>Three replicas on this runner sync over the LAN transport.</summary>
@@ -287,6 +372,7 @@ internal static class Scenarios
         AddLogin(a, "Shared login", "https://shared.example", "demo-login", "fixture-password-a");
         var code = SetupCode(a);
         Check(code.Length > 20, "The setup code is empty.");
+        Check(!Selectable(a.Find("SetupCodeText")), "The setup code can be selected and copied with Ctrl+C.");
         Check(!groups.Any(g => code.Contains(string.Join("-", groups), StringComparison.Ordinal)), "The setup code holds the recovery key.");
         a.Shot("sync-01-setup-code.png");
 
