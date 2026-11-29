@@ -1,24 +1,78 @@
-# iOS build and peer verification
+# iOS build and device tests
 
-Keyshoal uses Expo SDK 58, a Swift Expo module, Apple's Bonjour/Network framework and protected local storage. Expo Go cannot load this module. The project includes no signing data or EAS account identifiers.
+The iPhone app is the Expo app in `mobile/` (Expo SDK 58) on the Rust core.
+The Expo module `mobile/modules/keyshoal-native` calls `keyshoal-ffi` from
+Swift through its UniFFI bindings, with the library linked from a static
+XCFramework, and runs nearby sync with Network.framework. Expo Go cannot load
+this module. The project includes no signing data or EAS account identifiers.
 
-From the repository root:
+## Build
+
+On a Mac with Xcode, Node 22.22+, CocoaPods and the Rust toolchain from
+`rust-toolchain.toml` with the `aarch64-apple-ios` and `aarch64-apple-ios-sim`
+targets:
 
 ```sh
 npm ci
-EXPO_NO_TELEMETRY=1 npm run export:ios
-EXPO_NO_TELEMETRY=1 npm exec --workspace @keyshoal/mobile -- expo prebuild --platform ios --no-install
-npm exec --workspace @keyshoal/mobile -- expo-modules-autolinking resolve --platform apple
+npm -w @keyshoal/mobile run rust:ios    # Generated/KeyshoalFFI.xcframework and the Swift bindings
+cd mobile
+npx expo prebuild --platform ios --no-install
+cd ios && pod install
+xcodebuild -workspace Keyshoal.xcworkspace -scheme Keyshoal -configuration Release \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Linux can export the Hermes JavaScript bundle and generated project. The GitHub macOS check compiles Swift and publishes an unsigned iOS Simulator app. On a Mac, unpack that artifact and run `xcrun simctl install booted Keyshoal.app` with a simulator open. That does not install the app on a real iPhone.
+The XCFramework holds device (`arm64`) and Apple-silicon Simulator builds.
+Linux can still export the JavaScript bundle (`npm run export:ios`), but the
+native build runs only on macOS. The **ios-simulator** job in CI builds the
+app on `macos-26` and publishes it as `keyshoal-ios-simulator-arm64`; on a
+Mac, unpack it and run `xcrun simctl install booted Keyshoal.app`. That does
+not install it on a real iPhone.
 
-For a physical iPhone, use an authorized Apple Developer team, a matching bundle identifier, and a device provisioning profile. Build from `mobile/` on a Mac with `npx expo run:ios`, or link the approved EAS project using `eas init` and run `eas build --platform ios --profile preview`. Do not commit signing credentials. [Expo's device-build instructions](https://docs.expo.dev/tutorial/eas/ios-development-build-for-devices/)
+For a physical iPhone, use an authorized Apple Developer team, a matching
+bundle identifier and a device provisioning profile, and build from `mobile/`
+with `npx expo run:ios`, or link an EAS project with `eas init` and run
+`eas build --platform ios --profile preview`. Do not commit signing
+credentials.
+
+## Data and privacy
+
+- The core owns `Application Support/Keyshoal`: the vault file and this
+  device's key file, with complete file protection and excluded from backup.
+  Nothing is kept in the Keychain: on launch the app deletes the plain
+  security key that the JS-core preview stored there.
+  The JS-core preview's `mobile.vault` in the same folder is removed on first
+  launch; the v3 format does not read it.
+- Screen capture protection (expo-screen-capture) blanks screenshots and
+  recordings and covers the app switcher. Builds made with
+  `KEYSHOAL_ALLOW_SCREENSHOTS=1` at prebuild leave it off; only the UI tests
+  use them.
+- Copied passwords and setup codes are local to the device and expire after
+  30 seconds.
+- The vault locks after 5 minutes idle and when the app goes to the
+  background, except while a print or share sheet for the Emergency Kit is
+  open.
+
+## Nearby sync
+
+The app advertises and browses `_keyshoal-v3._tcp` (listed in
+`NSBonjourServices`) with `NWListener` and `NWBrowser`, and moves
+`SyncSession` packets over TCP in 4-byte big-endian length frames capped at
+`max_incoming()`, with the rules of the desktop transport in
+[the spec](spec.md#lan-transport-linux-windows). iOS asks for local network
+access the first time sync starts (`NSLocalNetworkUsageDescription`). Sync
+runs only while the app is open and unlocked.
 
 ## Real-device acceptance
 
-- With the phone disconnected, create a vault and login, edit it, lock, reopen and delete a throwaway entry. The app must not require a connection.
-- Show a setup QR on the phone and join a Linux replica with the code and passphrase. Reverse the pairing direction on a separate synthetic vault. A wrong passphrase and an unrelated vault must fail. Verify the iOS local-network permission prompt and the foreground/background lock transition.
-- With three replicas, transfer records between the two that did not create the vault while its original device is offline. Check that all devices can start, pause, resume and show sync status, and that stale devices catch up without manual IP entry.
-- Edit the same login differently on two disconnected devices. Reconnect and verify both versions are offered. Disconnect before picking one, compare and reveal one version at a time, then reconnect and verify convergence. Include delete-versus-edit and a late replica returning with an unseen edit.
-- Confirm Chrome on Linux can fill a locally available nonconflicting record with sync paused, then refuses a conflicting or deleted login. Test iPhone behavior across two real Wi-Fi access points or device sleep/rejoin. Autofill in iOS Safari is not part of this preview.
+- With the phone offline, create a vault, save the Emergency Kit as a PDF,
+  pass the save check, add and edit a login, lock and unlock.
+- Forgot passphrase with the kit's QR scanned by the camera, then the same
+  logins. Delete the vault from the unlock screen.
+- Show a setup QR on the phone and join an Android or desktop v3 replica with
+  it and the passphrase, then the reverse. A wrong passphrase must fail.
+  Check the local network permission prompt and that sync stops in the
+  background.
+- Edit the same login on two devices with sync paused, resume, and resolve
+  the conflict on one; the other converges. Change the passphrase on one
+  device and unlock another with the new one after it syncs.

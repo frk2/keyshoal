@@ -8,6 +8,9 @@ private let maxInbound = 12
 private let maxNeighbors = 24
 private let peersPerRound = 8
 private let minFrame = 40
+private let exchangeLimit: TimeInterval = 30
+private let maxFailures = 3
+private let evictFor: TimeInterval = 600
 
 /// Nearby sync over Network.framework, with the rules of keyshoal-net's LAN
 /// transport (docs/spec.md, "LAN transport"): advertise and browse
@@ -75,6 +78,25 @@ private final class Run: @unchecked Sendable {
     private var inbound = 0
     private var busy = Set<String>()
     private var cursor = 0
+    private var failures: [String: Int] = [:]
+    private var evicted: [String: Date] = [:]
+
+    private func isEvicted(_ name: String) -> Bool {
+        guard let until = evicted[name] else { return false }
+        if Date() < until { return true }
+        evicted.removeValue(forKey: name)
+        return false
+    }
+
+    /// Three failed exchanges in a row drop a neighbour and ignore its name for 10 minutes.
+    private func settle(_ name: String, ok: Bool) {
+        if ok { failures.removeValue(forKey: name); return }
+        let count = (failures[name] ?? 0) + 1
+        if count < maxFailures { failures[name] = count; return }
+        failures.removeValue(forKey: name)
+        neighbors.removeValue(forKey: name)
+        evicted[name] = Date().addingTimeInterval(evictFor)
+    }
 
     init(core: Keyshoal, queue: DispatchQueue) {
         self.core = core
@@ -114,7 +136,7 @@ private final class Run: @unchecked Sendable {
             var found: [String: NWEndpoint] = [:]
             for result in results where found.count < maxNeighbors {
                 guard case let .service(name, _, _, _) = result.endpoint,
-                      name != self.instance, validInstance(name) else { continue }
+                      name != self.instance, validInstance(name), !self.isEvicted(name) else { continue }
                 found[name] = result.endpoint
             }
             let added = !Set(found.keys).subtracting(self.neighbors.keys).isEmpty
@@ -162,9 +184,11 @@ private final class Run: @unchecked Sendable {
         busy.insert(name)
         let connection = NWConnection(to: endpoint, using: .tcp)
         let exchange = Exchange(connection: connection, session: session, queue: queue, firstReads: false,
-                                outbound: true) { [weak self] exchange, _ in
-            self?.busy.remove(name)
-            self?.exchanges.removeValue(forKey: ObjectIdentifier(exchange))
+                                outbound: true) { [weak self] exchange, ok in
+            guard let self else { return }
+            self.busy.remove(name)
+            self.exchanges.removeValue(forKey: ObjectIdentifier(exchange))
+            if !self.stopped { self.settle(name, ok: ok) }
         }
         exchanges[ObjectIdentifier(exchange)] = exchange
         exchange.begin()
@@ -233,6 +257,11 @@ private final class Exchange: @unchecked Sendable {
             }
         }
         arm()
+        // A whole exchange gets 30 s, so a peer cannot hold it by trickling bytes.
+        queue.asyncAfter(deadline: .now() + exchangeLimit) { [weak self] in
+            guard let self, !self.finished else { return }
+            self.finish(false)
+        }
         connection.start(queue: queue)
     }
 

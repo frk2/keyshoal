@@ -757,6 +757,9 @@ function Settings({ run, busy, error, onLock, setRoute, onShowKit }) {
     <Page testID="settings-screen">
       <Banner text={error} />
       {status?.updatedFromSync && <Banner tone="info" testID="passphrase-synced" text="Your passphrase was changed on another device. Use the new one to unlock." />}
+      {status?.invalidChanges > 0 && <Body muted testID="passphrase-invalid">{status.invalidChanges === 1
+        ? 'One passphrase change from another device couldn’t be read and was ignored. Your next passphrase change replaces it.'
+        : status.invalidChanges + ' passphrase changes from other devices couldn’t be read and were ignored. Your next passphrase change replaces them.'}</Body>}
       <Section title="Passphrase and recovery">
         <Row testID="settings-change-passphrase" title="Change passphrase" subtitle={changed ? 'Set ' + changed : 'Syncs to your other devices'}
           onPress={() => setRoute('changePassphrase')} />

@@ -17,7 +17,7 @@ android {
 
 dependencies {
   // UniFFI's Kotlin bindings call the Rust library through JNA.
-  implementation 'net.java.dev.jna:jna:5.17.0@aar'
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
 }
 
 // The Rust library and its bindings are built by mobile/scripts/build-rust-android.sh.

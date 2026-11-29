@@ -139,6 +139,7 @@ class KeyshoalNativeModule : Module() {
         "changedAtMs" to status.changedAtMs.toDouble(),
         "supersededMs" to status.supersededMs.map { it.toDouble() },
         "updatedFromSync" to status.updatedFromSync,
+        "invalidChanges" to status.invalidChanges.toInt(),
       )
     }
 

@@ -16,6 +16,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,9 @@ private const val MAX_NEIGHBORS = 24
 private const val PEERS_PER_ROUND = 8
 private const val ADDRESSES_PER_PEER = 3
 private const val MIN_FRAME = 40
+private const val EXCHANGE_MS = 30_000L
+private const val MAX_FAILURES = 3
+private const val EVICT_MS = 10 * 60_000L
 private val INSTANCE = Regex("^ks-[0-9a-f]{24}$")
 
 /**
@@ -88,6 +92,10 @@ class NearbySync(context: Context, private val core: Keyshoal) {
     private var discovery: NsdManager.DiscoveryListener? = null
     private val infoCallbacks = HashMap<String, Any>()
     private val resolveQueue = LinkedBlockingQueue<NsdServiceInfo>()
+    private val busy = ConcurrentHashMap.newKeySet<String>()
+    private val failures = ConcurrentHashMap<String, Int>()
+    private val evicted = ConcurrentHashMap<String, Long>()
+    private val deadlines = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "keyshoal-sync-deadline").apply { isDaemon = true } }
 
     fun neighborCount() = neighbors.size
 
@@ -140,6 +148,7 @@ class NearbySync(context: Context, private val core: Keyshoal) {
       synchronized(sockets) { sockets.toList() }.forEach { runCatching { it.close() } }
       neighbors.clear()
       workers.shutdownNow()
+      deadlines.shutdownNow()
     }
 
     private fun register(port: Int) {
@@ -241,8 +250,15 @@ class NearbySync(context: Context, private val core: Keyshoal) {
       }
     }
 
+    private fun evictedNow(name: String): Boolean {
+      val until = evicted[name] ?: return false
+      if (System.currentTimeMillis() < until) return true
+      evicted.remove(name)
+      return false
+    }
+
     private fun found(name: String, hosts: List<InetAddress>, port: Int) {
-      if (stopped || port <= 0) return
+      if (stopped || port <= 0 || evictedNow(name)) return
       val addresses = hosts
         .filter { localAddress(it, inbound = false) }
         .sortedWith(compareBy({ it !is Inet4Address }, { it.hostAddress }))
@@ -310,21 +326,48 @@ class NearbySync(context: Context, private val core: Keyshoal) {
       }
     }
 
+    /** Starts exchanges with up to 8 neighbours, round robin, without waiting for them. */
     private fun round(start: Int): Int {
       val all = synchronized(neighbors) { neighbors.entries.map { it.key to it.value } }
       if (all.isEmpty()) return 0
       val count = minOf(all.size, PEERS_PER_ROUND)
-      val chosen = (0 until count).map { all[(start + it) % all.size] }
-      val jobs = chosen.mapNotNull { (name, addresses) ->
-        runCatching { workers.submit { initiate(name, addresses) } }.getOrNull()
+      for (i in 0 until count) {
+        val (name, addresses) = all[(start + i) % all.size]
+        if (!busy.add(name)) continue
+        val started = runCatching {
+          workers.execute {
+            try {
+              val ok = initiate(name, addresses)
+              if (!stopped) settle(name, ok)
+            } finally {
+              busy.remove(name)
+            }
+          }
+        }
+        if (started.isFailure) busy.remove(name)
       }
-      for (job in jobs) runCatching { job.get() }
       return (start + count) % all.size
     }
 
-    private fun initiate(name: String, addresses: List<InetSocketAddress>) {
+    /** Three failed exchanges in a row drop a neighbour and ignore its name for 10 minutes. */
+    private fun settle(name: String, ok: Boolean) {
+      if (ok) {
+        failures.remove(name)
+        return
+      }
+      val count = (failures[name] ?: 0) + 1
+      if (count < MAX_FAILURES) {
+        failures[name] = count
+        return
+      }
+      failures.remove(name)
+      neighbors.remove(name)
+      evicted[name] = System.currentTimeMillis() + EVICT_MS
+    }
+
+    private fun initiate(name: String, addresses: List<InetSocketAddress>): Boolean {
       for (address in addresses) {
-        if (stopped) return
+        if (stopped) return false
         val socket = Socket()
         try {
           socket.connect(address, TIMEOUT_MS)
@@ -336,15 +379,20 @@ class NearbySync(context: Context, private val core: Keyshoal) {
           core.syncInitiate(name)
         } catch (_: Exception) {
           runCatching { socket.close() }
-          return
+          return true // locked meanwhile: not the peer's fault
         }
-        if (exchange(socket, session, firstReads = false)) return
+        if (exchange(socket, session, firstReads = false)) return true
       }
+      return false
     }
 
     /** Runs one exchange to its end, as keyshoal-net's `drive` does. */
     private fun exchange(socket: Socket, session: SyncSession, firstReads: Boolean): Boolean {
       sockets.add(socket)
+      // A whole exchange gets 30 s, so a peer cannot hold it by trickling bytes.
+      val deadline = runCatching {
+        deadlines.schedule({ runCatching { socket.close() } }, EXCHANGE_MS, TimeUnit.MILLISECONDS)
+      }.getOrNull()
       return try {
         socket.soTimeout = TIMEOUT_MS
         socket.tcpNoDelay = true
@@ -365,6 +413,7 @@ class NearbySync(context: Context, private val core: Keyshoal) {
       } catch (_: Exception) {
         false
       } finally {
+        deadline?.cancel(false)
         sockets.remove(socket)
         runCatching { socket.close() }
         session.destroy()

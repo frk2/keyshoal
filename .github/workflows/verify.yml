@@ -85,7 +85,7 @@ jobs:
 
   ios-simulator:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       EXPO_NO_TELEMETRY: '1'
     steps:
@@ -97,7 +97,18 @@ jobs:
           node-version: '22.22.1'
           cache: npm
       - run: npm ci
-      - run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform ios --no-install
+      - name: Install the pinned Rust toolchain and iOS targets
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the Rust core as an XCFramework, with its Swift bindings
+        run: npm -w @keyshoal/mobile run rust:ios
+      - name: Generate the iOS project
+        # Screenshots allowed: the simulator smoke test captures the screen.
+        env:
+          KEYSHOAL_ALLOW_SCREENSHOTS: '1'
+        run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform ios --no-install
       - run: pod install
         working-directory: mobile/ios
       - name: Compile the unsigned simulator app
@@ -118,6 +129,109 @@ jobs:
           name: keyshoal-ios-simulator-arm64
           path: ${{ runner.temp }}/keyshoal-ios-simulator-arm64.tar.gz
           if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      CARGO_TERM_COLOR: never
+      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/android-evidence
+      NDK_VERSION: 27.1.12297006
+      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install the pinned Rust toolchain, Android targets and cargo-ndk
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the NDK, platform and emulator
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-37.0" \
+            "build-tools;37.0.0" emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - run: npm ci
+      - name: Build the Rust core for arm64-v8a and x86_64, and its Kotlin bindings
+        run: npm -w @keyshoal/mobile run rust:android
+      - name: Generate the Android project
+        # Screenshots allowed: the smoke tests capture the screen. Other builds keep FLAG_SECURE.
+        env:
+          KEYSHOAL_ALLOW_SCREENSHOTS: '1'
+        run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform android --no-install
+      - name: Build the APK (release build type, signed with the debug key)
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease --console=plain --no-daemon
+      - name: Collect the APK
+        run: |
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/keyshoal-android-test.apk
+          unzip -l dist/keyshoal-android-test.apk | grep -E 'lib/(arm64-v8a|x86_64)/libkeyshoal_ffi.so'
+          (cd dist && sha256sum keyshoal-android-test.apk > SHA256SUMS)
+      - name: Start two emulators
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          for avd in ks1 ks2; do
+            echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n "$avd" -k "$SYSTEM_IMAGE" -d pixel_7 --force
+            nohup emulator -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+              -memory 3072 > "$RUNNER_TEMP/$avd.log" 2>&1 &
+          done
+          for serial in emulator-5554 emulator-5556; do
+            timeout 600 sh -c "until [ \"\$(adb -s $serial shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 5; done"
+            for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+              adb -s "$serial" shell settings put global "$scale" 0
+            done
+            adb -s "$serial" install -r dist/keyshoal-android-test.apk
+          done
+      - name: Smoke test on one emulator
+        run: |
+          set -o pipefail
+          mkdir -p "$KEYSHOAL_EVIDENCE"
+          node mobile/tests/android-smoke.mjs emulator-5554 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-smoke.log"
+      - name: Sync test between two emulators
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          node mobile/tests/android-sync.mjs emulator-5554 emulator-5556 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-sync.log"
+      - name: Check the screenshots
+        if: ${{ !cancelled() }}
+        run: |
+          node mobile/tests/check-screens.mjs "$KEYSHOAL_EVIDENCE" \
+            android-01-welcome android-02-create android-03-kit android-04-check android-05-vault-empty \
+            android-06-detail android-07-detail-revealed android-08-list android-09-devices android-10-unlock \
+            android-11-unlock-wrong android-12-settings android-13-change-passphrase android-14-forgot \
+            android-15-recovered android-16-kit-again android-17-delete android-18-deleted \
+            sync-b-01-join sync-b-02-synced-list sync-a-03-devices-synced sync-a-04-paused sync-b-05-conflict-list \
+            sync-a-06-conflict-chooser sync-a-07-resolved sync-b-08-converged sync-b-09-passphrase-synced sync-a-10-list-from-b
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: keyshoal-android
+          path: |
+            dist/keyshoal-android-test.apk
+            dist/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: keyshoal-android-evidence
+          path: ${{ env.KEYSHOAL_EVIDENCE }}
+          if-no-files-found: warn
 
   windows:
     runs-on: windows-2025

@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import Security
 import UIKit
 
 /// The Expo module over keyshoal-ffi. Vault calls run on one serial queue,
@@ -34,6 +35,13 @@ public final class KeyshoalNativeModule: Module {
 
     public func definition() -> ModuleDefinition {
         Name("KeyshoalNative")
+
+        // The JS-core preview kept a plain security key in the Keychain
+        // (expo-secure-store). The core's key file replaces it, and the app
+        // keeps nothing in the Keychain, so remove every item it left.
+        OnCreate {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
+        }
 
         OnAppEntersBackground { [weak self] in
             guard let self else { return }
@@ -110,6 +118,7 @@ public final class KeyshoalNativeModule: Module {
                 "changedAtMs": Double(status.changedAtMs),
                 "supersededMs": status.supersededMs.map { Double($0) },
                 "updatedFromSync": status.updatedFromSync,
+                "invalidChanges": Int(status.invalidChanges),
             ]
         }.runOnQueue(queue)
 

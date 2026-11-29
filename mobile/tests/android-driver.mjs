@@ -149,7 +149,12 @@ export class Device {
     const state = await this.shell('dumpsys input_method | grep -m1 mInputShown || true').catch(() => '');
     const shown = state.includes('mInputShown=true');
     // BACK closes only the keyboard while it is shown; ESC would leave touch mode.
-    if (shown) await this.shell('input', 'keyevent', 'KEYCODE_BACK');
+    if (shown) {
+      await this.shell('input', 'keyevent', 'KEYCODE_BACK');
+      // A key event leaves touch mode, which draws focus boxes; a tap on the
+      // status bar returns to touch mode without touching the app.
+      await this.shell('input', 'tap', '540', '8');
+    }
     await sleep(300);
   }
 
