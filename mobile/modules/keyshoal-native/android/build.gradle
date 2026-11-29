@@ -1,0 +1,33 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.keyshoal'
+version = '0.3.0'
+
+android {
+  namespace "app.keyshoal.nativemodule"
+  defaultConfig {
+    versionCode 1
+    versionName '0.3.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  // UniFFI's Kotlin bindings call the Rust library through JNA.
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
+}
+
+// The Rust library and its bindings are built by mobile/scripts/build-rust-android.sh.
+tasks.register('checkKeyshoalRust') {
+  def libs = file('src/main/jniLibs')
+  def bindings = file('src/main/java/uniffi/keyshoal_ffi/keyshoal_ffi.kt')
+  doLast {
+    if (!bindings.exists() || !libs.exists()) {
+      throw new GradleException('Build the Rust core first: npm -w @keyshoal/mobile run rust:android')
+    }
+  }
+}
+preBuild.dependsOn 'checkKeyshoalRust'

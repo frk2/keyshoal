@@ -39,15 +39,13 @@ Download and extract the Windows x64 ZIP from the review build, then open `keysh
 
 The desktop must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. If you use the portable archive, keep it at the same location. If you move it, reload the unpacked extension and re-run the installer with its current ID. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
 
-## iOS and sync
+## iPhone and Android
 
-Create a vault on Linux or iOS. Open **Devices** on any unlocked replica and choose **Show setup QR** or **Copy setup code**. Join from the other device with that code and the same passphrase. Setup itself works offline. The new device receives existing records as soon as it discovers a peer with them over Bonjour. There is no master and no IP address to enter.
+The Expo app in `mobile/` runs on the Rust core: [Android](docs/android.md) and [iOS](docs/ios.md). Create a vault and save its Emergency Kit as a PDF or print it; the app then asks for two groups of the recovery key before you finish. Unlock needs only the passphrase. **Forgot passphrase?** takes the recovery key, typed or scanned from the kit's QR, and sets a new passphrase for the same vault. **Delete vault…** removes this device's copy after a typed confirmation. Settings has **Change passphrase**, **Show Emergency Kit** and **Rotate recovery key**.
 
-The sync indicator shows whether the local vault is offline, waiting for changes to reach peers, or synced with the authenticated peers it can currently see. **Pause sync** lets you work offline without turning off Wi-Fi. While paused, you can create, edit, delete, and review conflicts already on that device. If two devices edit the same login offline, both versions remain available. Choose a version from the vault’s conflict screen, then resume sync to share the decision. Delete removes the active login and syncs a tombstone, but does not securely erase the encrypted history.
+To add a device, open **Devices** on an unlocked one and choose **Show setup QR** or **Copy setup code**; join on the new device with that code and the passphrase. The code never contains the recovery key. Devices find each other on the local network (`_keyshoal-v3._tcp`) while the app is open and unlocked, and sync encrypted changes; **Pause sync** works offline. If two devices edit the same login offline, both versions are kept until you choose one. The v3 apps don't sync with the Electron app or the JS-core preview.
 
-If you used the prior unmerged hub preview, the local vault migrates its retained encrypted logins after a successful unlock. Use your intended source copy first, then enroll other devices fresh. The prior preview did not record tombstones or original edit ancestry, so it cannot reconstruct that history.
-
-See [iOS build and device tests](docs/ios.md), [Windows installation and build](docs/windows.md), and [Security design and limitations](docs/security.md).
+See [iOS build and device tests](docs/ios.md), [Android build and tests](docs/android.md), [Windows installation and build](docs/windows.md), and [Security design and limitations](docs/security.md).
 
 ## Development checks
 

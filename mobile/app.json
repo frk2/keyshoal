@@ -2,11 +2,12 @@
   "expo": {
     "name": "Keyshoal",
     "slug": "keyshoal",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "platforms": [
-      "ios"
+      "ios",
+      "android"
     ],
     "updates": {
       "enabled": false
@@ -15,17 +16,36 @@
       "bundleIdentifier": "app.keyshoal.vault",
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocalNetworkUsageDescription": "Keyshoal finds nearby Keyshoal replicas and syncs encrypted changes on your local network.",
+        "NSLocalNetworkUsageDescription": "Keyshoal finds your other Keyshoal devices and syncs encrypted changes on your local network.",
         "NSBonjourServices": [
-          "_keyshoal-v2._tcp"
-        ]
+          "_keyshoal-v3._tcp"
+        ],
+        "ITSAppUsesNonExemptEncryption": false
       }
+    },
+    "android": {
+      "package": "app.keyshoal.vault",
+      "versionCode": 1,
+      "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CAMERA"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     },
     "plugins": [
       [
         "expo-camera",
         {
-          "cameraPermission": "Use your camera to scan a private Keyshoal pairing code.",
+          "cameraPermission": "Use your camera to scan a Keyshoal setup code or the QR on your Emergency Kit.",
           "recordAudioAndroid": false,
           "microphonePermission": false
         }

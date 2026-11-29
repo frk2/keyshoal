@@ -1,0 +1,327 @@
+# iOS Simulator smoke test, run by the ios-simulator CI job with a pinned
+# Maestro CLI (mobile/tests/ios/run-smoke.sh). It drives the real app, built
+# with KEYSHOAL_ALLOW_SCREENSHOTS=YES so the simulator can capture the screen.
+#
+# Only the fixed test passphrases and password below are typed in the clear.
+# The recovery key is copied from the screen into Maestro's memory while it
+# is shown, then hidden again; kit screenshots show it hidden. Maestro's
+# console lines for typed text are filtered out of the saved log, and its
+# debug output is not kept. The keyboard is closed by tapping a screen's own
+# text: Maestro's hideKeyboard can tap the app's buttons on iOS.
+appId: app.keyshoal.vault
+env:
+  PASS_1: fixture-passphrase-one
+  PASS_2: fixture-passphrase-two
+  PASS_3: fixture-passphrase-three
+---
+# --- Fresh install --------------------------------------------------------
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible:
+      id: welcome-create
+    timeout: 60000
+- takeScreenshot: ios-01-welcome
+
+# --- Create a vault ---------------------------------------------------------
+- tapOn:
+    id: welcome-create
+- tapOn:
+    id: create-pass
+- inputText: ${PASS_1}
+- tapOn:
+    id: create-confirm
+- inputText: ${PASS_1}
+- tapOn:
+    text: ".*Choose a passphrase you can remember.*"
+- takeScreenshot: ios-02-create
+- tapOn:
+    id: create-submit
+- extendedWaitUntil:
+    visible:
+      id: kit-screen
+    timeout: 30000
+- assertNotVisible:
+    id: kit-group-0
+- takeScreenshot: ios-03-kit
+
+# Read the recovery key while shown, then hide it again.
+- tapOn:
+    id: kit-show-key
+- copyTextFrom:
+    id: kit-key
+- evalScript: ${output.key = maestro.copiedText}
+- assertTrue: ${output.key.split('-').length == 14}
+- tapOn:
+    id: kit-show-key
+- assertNotVisible:
+    id: kit-group-0
+
+# --- The kit's share sheet, then the app goes to the background -------------
+- tapOn:
+    id: kit-pdf
+# Maestro does not always see inside the share sheet (another process draws
+# it), so the screenshot shows it: the kit behind it has its key hidden.
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: ios-04a-share-sheet
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible:
+      id: unlock-screen
+    timeout: 20000
+- assertNotVisible:
+    text: "(Save to Files|Markup)"
+- takeScreenshot: ios-04-locked-with-sheet-closed
+
+# --- The unchecked kit comes back after unlock -------------------------------
+- tapOn:
+    id: unlock-pass
+- inputText: ${PASS_1}
+- tapOn:
+    id: unlock-submit
+- extendedWaitUntil:
+    visible:
+      id: kit-screen
+    timeout: 30000
+- assertVisible:
+    text: ".*locked before you checked it.*"
+- takeScreenshot: ios-05-kit-after-lock
+
+# --- Save check ---------------------------------------------------------------
+- tapOn:
+    id: kit-continue
+- extendedWaitUntil:
+    visible:
+      id: check-prompt
+    timeout: 10000
+- copyTextFrom:
+    id: check-prompt
+- evalScript: ${output.pos = maestro.copiedText.match(/\d+/g).map(function (n) { return Number(n) - 1 })}
+- evalScript: ${output.g0 = output.key.split('-')[output.pos[0]]}
+- evalScript: ${output.g1 = output.key.split('-')[output.pos[1]]}
+- assertVisible:
+    id: check-finish
+    enabled: false
+- takeScreenshot: ios-06-check
+- tapOn:
+    id: check-group-0
+- inputText: "0000"
+- tapOn:
+    id: check-group-1
+- inputText: "0000"
+- assertVisible:
+    id: check-mismatch
+- assertVisible:
+    id: check-finish
+    enabled: false
+- tapOn:
+    id: check-group-0
+- eraseText: 6
+- inputText: ${output.g0}
+- tapOn:
+    id: check-group-1
+- eraseText: 6
+- inputText: ${output.g1}
+- extendedWaitUntil:
+    visible:
+      id: check-matched
+    timeout: 10000
+- tapOn:
+    text: "Type groups .*"
+- tapOn:
+    id: check-finish
+- extendedWaitUntil:
+    visible:
+      id: logins-empty
+    timeout: 10000
+- takeScreenshot: ios-07-vault-empty
+
+# --- A login, its detail and reveal ------------------------------------------
+- tapOn:
+    id: add-login
+- tapOn:
+    id: editor-title
+- inputText: Fixture Mail
+- tapOn:
+    id: editor-origin
+- inputText: https://mail.example.test/login
+- tapOn:
+    id: editor-username
+- inputText: fixture@example.test
+- tapOn:
+    id: editor-password
+- inputText: Fixture-Password-1
+- tapOn:
+    id: editor-save
+- extendedWaitUntil:
+    visible:
+      id: detail-screen
+    timeout: 10000
+- takeScreenshot: ios-08-detail
+- tapOn:
+    id: reveal
+- assertVisible:
+    text: Fixture-Password-1
+- takeScreenshot: ios-09-detail-revealed
+- tapOn:
+    id: back
+- assertVisible:
+    id: login-0
+- takeScreenshot: ios-10-list
+
+# --- Devices, settings, lock, wrong passphrase, unlock -----------------------
+- tapOn:
+    id: tab-devices
+- assertVisible:
+    id: devices-screen
+- takeScreenshot: ios-11-devices
+- tapOn:
+    id: tab-settings
+- assertVisible:
+    id: settings-screen
+- takeScreenshot: ios-12-settings
+- tapOn:
+    id: settings-lock
+- assertVisible:
+    id: unlock-screen
+- takeScreenshot: ios-13-unlock
+- tapOn:
+    id: unlock-pass
+- inputText: not-the-passphrase
+- tapOn:
+    id: unlock-submit
+- extendedWaitUntil:
+    visible:
+      text: Wrong passphrase.
+    timeout: 30000
+- tapOn:
+    text: "Your vault on this device"
+- takeScreenshot: ios-14-unlock-wrong
+- tapOn:
+    id: unlock-pass
+- inputText: ${PASS_1}
+- tapOn:
+    id: unlock-submit
+- extendedWaitUntil:
+    visible:
+      id: logins-screen
+    timeout: 30000
+
+# --- Change passphrase --------------------------------------------------------
+- tapOn:
+    id: tab-settings
+- tapOn:
+    id: settings-change-passphrase
+- tapOn:
+    id: change-current
+- inputText: ${PASS_1}
+- tapOn:
+    id: change-new
+- inputText: ${PASS_2}
+- tapOn:
+    id: change-confirm
+- inputText: ${PASS_2}
+- tapOn:
+    text: ".*Your other devices get the new passphrase.*"
+- takeScreenshot: ios-15-change-passphrase
+- tapOn:
+    id: change-submit
+- extendedWaitUntil:
+    visible:
+      id: settings-screen
+    timeout: 30000
+- tapOn:
+    id: settings-lock
+- tapOn:
+    id: unlock-pass
+- inputText: ${PASS_1}
+- tapOn:
+    id: unlock-submit
+- extendedWaitUntil:
+    visible:
+      text: Wrong passphrase.
+    timeout: 30000
+- tapOn:
+    id: unlock-pass
+- inputText: ${PASS_2}
+- tapOn:
+    id: unlock-submit
+- extendedWaitUntil:
+    visible:
+      id: logins-screen
+    timeout: 30000
+
+# --- Forgot passphrase: the recovery key, same vault -------------------------
+- tapOn:
+    id: tab-settings
+- tapOn:
+    id: settings-lock
+- tapOn:
+    id: unlock-forgot
+# The key first (the top field); then close the keyboard before each lower
+# field, which the keyboard would otherwise cover and take the tap.
+- tapOn:
+    id: forgot-key
+- inputText: ${output.key}
+- tapOn:
+    text: "Type the recovery key .*"
+- tapOn:
+    id: forgot-pass
+- inputText: ${PASS_3}
+- tapOn:
+    text: "Type the recovery key .*"
+- tapOn:
+    id: forgot-confirm
+- inputText: ${PASS_3}
+- tapOn:
+    text: "Type the recovery key .*"
+# Enabled only when both passphrases match: nothing else went into them.
+- assertVisible:
+    id: forgot-submit
+    enabled: true
+# Show the two fixed test passphrases (not the key) to prove what was typed.
+- tapOn:
+    id: forgot-pass-show
+- tapOn:
+    id: forgot-confirm-show
+- takeScreenshot: ios-16-forgot
+- tapOn:
+    id: forgot-submit
+- extendedWaitUntil:
+    visible:
+      id: logins-screen
+    timeout: 30000
+- assertVisible:
+    text: Fixture Mail
+- takeScreenshot: ios-17-recovered
+
+# --- Background locks; delete the vault from the unlock screen ---------------
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible:
+      id: unlock-screen
+    timeout: 20000
+- tapOn:
+    id: unlock-delete
+- assertVisible:
+    id: delete-submit
+    enabled: false
+- tapOn:
+    id: delete-confirm
+- inputText: delete
+- tapOn:
+    text: "Without another device.*"
+- takeScreenshot: ios-18-delete
+- tapOn:
+    id: delete-submit
+- extendedWaitUntil:
+    visible:
+      id: welcome-create
+    timeout: 20000
+- takeScreenshot: ios-19-deleted

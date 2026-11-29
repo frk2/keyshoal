@@ -1,275 +1,332 @@
-import Foundation
 import ExpoModulesCore
-import Network
-import CoreImage
+import Foundation
+import Security
 import UIKit
 
-private let maxStore = 8 * 1024 * 1024 + 4
-private let maxPacket = maxStore + 60
-private let maxInventory = 4 + 32 * 8192 + 40
-private let serviceType = "_keyshoal-v2._tcp"
-
+/// The Expo module over keyshoal-ffi. Vault calls run on one serial queue,
+/// off the main thread; the KDF calls take about a second. Secrets reach
+/// JavaScript only through explicit calls (reveal, the Emergency Kit, the
+/// setup code). Sync packets never do: `NearbySync` moves them natively.
 public final class KeyshoalNativeModule: Module {
-    private let peers = NearbyPeers()
+    private let queue = DispatchQueue(label: "app.keyshoal.core", qos: .userInitiated)
+    private var keyshoal: Keyshoal?
+    private var nearby: NearbySync?
+
+    private func core() throws -> Keyshoal {
+        if let keyshoal { return keyshoal }
+        let opened = try wrap { try Keyshoal(dataDir: try dataDirectory().path) }
+        keyshoal = opened
+        return opened
+    }
+
+    private func sync() throws -> NearbySync {
+        if let nearby { return nearby }
+        let made = NearbySync(core: try core())
+        nearby = made
+        return made
+    }
+
+    /// Locks the vault, stops nearby sync, closes any share or print sheet
+    /// (they may show the Emergency Kit) and deletes kit PDFs from the cache.
+    /// JavaScript hears `onLock` and clears its screens.
+    private func lockNow() {
+        nearby?.stop()
+        keyshoal?.lock()
+        removeCachedPdfs()
+        DispatchQueue.main.async {
+            UIPrintInteractionController.shared.dismiss(animated: false)
+            for scene in UIApplication.shared.connectedScenes {
+                for window in (scene as? UIWindowScene)?.windows ?? [] {
+                    window.rootViewController?.presentedViewController?.dismiss(animated: false)
+                }
+            }
+        }
+        sendEvent("onLock")
+    }
 
     public func definition() -> ModuleDefinition {
         Name("KeyshoalNative")
-        Events("peerInventory")
-        AsyncFunction("load") { () throws -> String? in
-            let file = try storeURL()
-            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-            guard let size = attributes[.size] as? NSNumber, size.intValue <= maxStore else {
-                throw StoreError.invalid
-            }
-            return try Data(contentsOf: file).base64EncodedString()
+
+        // The JS-core preview kept a plain security key in the Keychain
+        // (expo-secure-store). The core's key file replaces it, and the app
+        // keeps nothing in the Keychain, so remove every item it left.
+        OnCreate {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
         }
-        AsyncFunction("save") { (encoded: String) throws in
-            guard let data = decode(encoded, maxStore), data.count >= 76 else {
-                throw StoreError.invalid
-            }
-            try data.write(to: storeURL(), options: [.atomic, .completeFileProtection])
+
+        Events("onLock")
+
+        // Share and print sheets stay in the app on iOS, so going to the
+        // background (home, app switch, device lock or sleep) always locks.
+        // Not on the serial vault queue: the core locks at once even while a
+        // KDF (unlock, create…) runs, and that call then fails with Locked.
+        OnAppEntersBackground { [weak self] in
+            guard let self else { return }
+            DispatchQueue.global(qos: .userInitiated).async { self.lockNow() }
         }
-        AsyncFunction("copy") { (text: String) in
+        OnDestroy { [weak self] in self?.lockNow() }
+
+        Function("coreVersion") { coreVersion() }
+        Function("allowsScreenshots") { allowsScreenshots() }
+
+        AsyncFunction("state") { () throws -> String in
+            switch try self.core().state() {
+            case .noVault: return "noVault"
+            case .locked: return "locked"
+            case .unlocked: return "unlocked"
+            }
+        }.runOnQueue(queue)
+
+        // --- Vault lifecycle ---------------------------------------------
+        AsyncFunction("create") { (passphrase: String, vaultName: String) throws -> [String: Any] in
+            let kit = try wrap { try self.core().create(passphrase: passphrase, vaultName: vaultName) }
+            setKitPending(true)
+            return kitRecord(kit)
+        }.runOnQueue(queue)
+        AsyncFunction("unlock") { (passphrase: String) throws in
+            try wrap { try self.core().unlock(passphrase: passphrase) }
+        }.runOnQueue(queue)
+        AsyncFunction("join") { (setupCode: String, passphrase: String) throws in
+            try wrap {
+                try self.core().join(setupCode: setupCode.trimmingCharacters(in: .whitespacesAndNewlines),
+                                     passphrase: passphrase)
+            }
+        }.runOnQueue(queue)
+        AsyncFunction("recover") { (recoveryKey: String, newPassphrase: String) throws in
+            try wrap { try self.core().recover(recoveryKey: recoveryKey, newPassphrase: newPassphrase) }
+            self.nearby?.wake()
+        }.runOnQueue(queue)
+        AsyncFunction("lock") { () -> Void in self.lockNow() }.runOnQueue(DispatchQueue.global(qos: .userInitiated))
+        // Android only: there, print and share sheets put the app in the background.
+        Function("holdLock") { (_: Bool) in }
+        AsyncFunction("deleteVault") { () throws in
+            self.nearby?.stop()
+            try wrap { try self.core().deleteVault() }
+            setKitPending(false)
+        }.runOnQueue(queue)
+        AsyncFunction("kitPending") { () -> Bool in kitPending() }.runOnQueue(queue)
+        AsyncFunction("kitChecked") { () -> Void in setKitPending(false) }.runOnQueue(queue)
+        AsyncFunction("changePassphrase") { (current: String, next: String) throws in
+            try wrap { try self.core().changePassphrase(current: current, new: next) }
+            self.nearby?.wake()
+        }.runOnQueue(queue)
+        AsyncFunction("rotateRecoveryKey") { (passphrase: String) throws -> [String: Any] in
+            let result = try wrap { try self.core().rotateRecoveryKey(passphrase: passphrase) }
+            setKitPending(true)
+            return ["moved": Int(result.moved), "kit": kitRecord(result.kit)]
+        }.runOnQueue(queue)
+
+        // --- Emergency Kit and setup codes --------------------------------
+        AsyncFunction("emergencyKit") { () throws -> [String: Any] in
+            kitRecord(try wrap { try self.core().emergencyKit() })
+        }.runOnQueue(queue)
+        AsyncFunction("kitCheckPositions") { () throws -> [Int] in
+            try wrap { try self.core().kitCheckPositions() }.map { Int($0) }
+        }.runOnQueue(queue)
+        AsyncFunction("checkKitGroups") { (positions: [Int], typed: [String]) throws -> Bool in
+            try wrap { try self.core().checkKitGroups(positions: positions.map { UInt32($0) }, typed: typed) }
+        }.runOnQueue(queue)
+        AsyncFunction("setupCode") { () throws -> String in
+            try wrap { try self.core().setupCode() }
+        }.runOnQueue(queue)
+        AsyncFunction("checkSetupCode") { (code: String) throws in
+            try wrap { try checkSetupCode(code: code.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }.runOnQueue(queue)
+        AsyncFunction("checkRecoveryKey") { (text: String) throws in
+            try wrap { try checkRecoveryKey(text: text) }
+        }.runOnQueue(queue)
+        AsyncFunction("passphraseStatus") { () throws -> [String: Any] in
+            let status = try wrap { try self.core().passphraseStatus() }
+            return [
+                "changedAtMs": Double(status.changedAtMs),
+                "supersededMs": status.supersededMs.map { Double($0) },
+                "updatedFromSync": status.updatedFromSync,
+                "invalidChanges": Int(status.invalidChanges),
+            ]
+        }.runOnQueue(queue)
+
+        // --- Logins -----------------------------------------------------------
+        AsyncFunction("list") { () throws -> [[String: Any]] in
+            try wrap { try self.core().list() }.map(summaryRecord)
+        }.runOnQueue(queue)
+        AsyncFunction("search") { (query: String) throws -> [[String: Any]] in
+            try wrap { try self.core().search(query: query) }.map(summaryRecord)
+        }.runOnQueue(queue)
+        AsyncFunction("versions") { (id: String) throws -> [[String: Any]] in
+            try wrap { try self.core().versions(id: id) }.map { v -> [String: Any] in
+                ["version": v.version, "deleted": v.deleted, "title": v.title,
+                 "origin": v.origin, "username": v.username]
+            }
+        }.runOnQueue(queue)
+        AsyncFunction("reveal") { (id: String, version: String?) throws -> String in
+            try wrap { try self.core().reveal(id: id, version: version) }
+        }.runOnQueue(queue)
+        AsyncFunction("save") { (login: [String: String], id: String?) throws -> String in
+            let input = LoginInput(title: login["title"] ?? "", origin: login["origin"] ?? "",
+                                   username: login["username"] ?? "", password: login["password"] ?? "")
+            let saved = try wrap { try self.core().save(login: input, id: id) }
+            self.nearby?.wake()
+            return saved
+        }.runOnQueue(queue)
+        AsyncFunction("deleteLogin") { (id: String) throws in
+            try wrap { try self.core().deleteLogin(id: id) }
+            self.nearby?.wake()
+        }.runOnQueue(queue)
+        AsyncFunction("resolveConflict") { (id: String, version: String, stamp: String) throws in
+            try wrap { try self.core().resolveConflict(id: id, version: version, stamp: stamp) }
+            self.nearby?.wake()
+        }.runOnQueue(queue)
+        AsyncFunction("generatePassword") { (length: Int) throws -> String in
+            try wrap { try generatePassword(length: UInt32(clamping: length)) }
+        }.runOnQueue(queue)
+
+        // --- Nearby sync --------------------------------------------------------
+        AsyncFunction("syncStart") { () throws in try self.sync().start() }.runOnQueue(queue)
+        AsyncFunction("syncStop") { () -> Void in self.nearby?.stop() }.runOnQueue(queue)
+        AsyncFunction("syncNow") { () -> Void in self.nearby?.wake() }.runOnQueue(queue)
+        AsyncFunction("syncStatus") { () throws -> [String: Any] in
+            let status = try self.core().syncStatus()
+            let transport = self.nearby?.snapshot() ?? NearbySync.Snapshot(running: false, unavailable: false, neighbors: 0)
+            let mode: String
+            if status.mode == .paused { mode = "paused" }
+            else if !transport.running { mode = "stopped" }
+            else if transport.unavailable { mode = "unavailable" }
+            else {
+                switch status.mode {
+                case .synced: mode = "synced"
+                case .pending: mode = "pending"
+                case .unavailable: mode = "unavailable"
+                default: mode = "offline"
+                }
+            }
+            return [
+                "mode": mode,
+                "peers": Int(status.peers),
+                "matched": Int(status.matched),
+                "lastSyncMs": status.lastSyncMs.map { Double($0) } ?? NSNull(),
+                "revision": Double(status.revision),
+                "running": transport.running,
+                "neighbors": transport.neighbors,
+            ]
+        }.runOnQueue(queue)
+
+        // --- Device helpers -------------------------------------------------------
+        // Local to this device, and gone after 30 s unless replaced sooner.
+        AsyncFunction("copy") { (text: String) -> Void in
             UIPasteboard.general.setItems([["public.utf8-plain-text": text]],
                                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(30)])
         }.runOnQueue(.main)
-        AsyncFunction("qr") { (text: String) throws -> String in
-            guard text.utf8.count <= 240, let filter = CIFilter(name: "CIQRCodeGenerator") else {
-                throw StoreError.invalid
+        AsyncFunction("writeCacheFile") { (name: String, base64: String) throws -> String in
+            guard let data = Data(base64Encoded: base64),
+                  let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                throw CoreError(code: "INPUT", description: "Keyshoal could not write the file.")
             }
-            filter.setValue(Data(text.utf8), forKey: "inputMessage")
-            filter.setValue("M", forKey: "inputCorrectionLevel")
-            guard let result = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)),
-                  let cgImage = CIContext().createCGImage(result, from: result.extent),
-                  let png = UIImage(cgImage: cgImage).pngData() else { throw StoreError.invalid }
-            return "data:image/png;base64," + png.base64EncodedString()
-        }.runOnQueue(.main)
-        AsyncFunction("peerStart") { (promise: Promise) in
-            self.peers.start { [weak self] id, packet in
-                self?.sendEvent("peerInventory", ["id": id, "packet": packet])
-            } complete: { promise.resolve(nil) }
+            let dir = caches.appendingPathComponent("kit", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent((name as NSString).lastPathComponent)
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            return file.absoluteString
         }
-        AsyncFunction("peerStop") { (promise: Promise) in
-            self.peers.stop { promise.resolve(nil) }
-        }
-        AsyncFunction("peerList") { (promise: Promise) in
-            self.peers.list { promise.resolve($0) }
-        }
-        AsyncFunction("peerRequest") { (id: String, encoded: String, promise: Promise) in
-            guard let inventory = decode(encoded, maxInventory), inventory.count >= 40 else {
-                promise.reject("PEER_DATA", "Invalid peer inventory.")
-                return
-            }
-            self.peers.request(id, inventory, promise)
-        }
-        AsyncFunction("peerRespond") { (id: String, encoded: String) in
-            self.peers.respond(id, decode(encoded, maxPacket))
+        AsyncFunction("removeKitFiles") { () -> Void in removeCachedPdfs() }
+        AsyncFunction("removeCacheFile") { (uri: String) -> Void in
+            guard let url = URL(string: uri), url.isFileURL,
+                  let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            let file = url.resolvingSymlinksInPath().standardizedFileURL.path
+            let root = caches.resolvingSymlinksInPath().standardizedFileURL.path
+            if file.hasPrefix(root + "/") { try? FileManager.default.removeItem(atPath: file) }
         }
     }
 }
 
-private enum StoreError: Error { case invalid }
-
-private func decode(_ encoded: String, _ limit: Int) -> Data? {
-    guard encoded.utf8.count <= 4 * ((limit + 2) / 3),
-          let data = Data(base64Encoded: encoded), data.count <= limit else { return nil }
-    return data
-}
-
-private func storeURL() throws -> URL {
+/// Application Support/Keyshoal: complete file protection, excluded from backup.
+private func dataDirectory() throws -> URL {
     let fm = FileManager.default
     var directory = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                               appropriateFor: nil, create: true).appendingPathComponent("Keyshoal", isDirectory: true)
+                               appropriateFor: nil, create: true)
+        .appendingPathComponent("Keyshoal", isDirectory: true)
     try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                            attributes: [.protectionKey: FileProtectionType.complete])
+    try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: directory.path)
     var resource = URLResourceValues()
     resource.isExcludedFromBackup = true
     try directory.setResourceValues(resource)
-    return directory.appendingPathComponent("mobile.vault", isDirectory: false)
+    // The JS-core preview kept its vault here; the v3 core never reads it.
+    try? fm.removeItem(at: directory.appendingPathComponent("mobile.vault"))
+    return directory
 }
 
-private func privateV4(_ bytes: [UInt8]) -> Bool {
-    guard bytes.count == 4 else { return false }
-    return bytes[0] == 10 || bytes[0] == 127 ||
-        (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
-        (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 169 && bytes[1] == 254)
+/// Info.plist's KeyshoalAllowScreenshots is $(KEYSHOAL_ALLOW_SCREENSHOTS): YES
+/// only in UI-test builds, empty otherwise.
+/// Set when create or rotate made a new Emergency Kit, cleared when its save
+/// check passes: a lock before then must not let the user skip the kit. It
+/// holds no secret and sits beside the core's directory, not in it.
+private func kitMarker() -> URL? {
+    try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("keyshoal-kit-unchecked")
 }
 
-private func localPeer(_ endpoint: NWEndpoint) -> Bool {
-    guard case let .hostPort(host, _) = endpoint else { return false }
-    switch host {
-    case .ipv4(let ip): return privateV4(Array(ip.rawValue))
-    case .ipv6(let ip):
-        let b = Array(ip.rawValue)
-        if b[0] == 0xfc || b[0] == 0xfd || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) { return true }
-        if b.prefix(10).allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {
-            return privateV4(Array(b.suffix(4)))
-        }
-        return b.prefix(15).allSatisfy({ $0 == 0 }) && b[15] == 1
-    default: return false
-    }
+private func kitPending() -> Bool {
+    guard let marker = kitMarker() else { return false }
+    return FileManager.default.fileExists(atPath: marker.path)
 }
 
-private func makeFrame(_ packet: Data) -> Data {
-    let n = UInt32(packet.count)
-    var frame = Data([UInt8(n >> 24), UInt8(truncatingIfNeeded: n >> 16),
-                      UInt8(truncatingIfNeeded: n >> 8), UInt8(truncatingIfNeeded: n)])
-    frame.append(packet)
-    return frame
+private func setKitPending(_ pending: Bool) {
+    guard let marker = kitMarker() else { return }
+    if pending { try? Data("1".utf8).write(to: marker, options: .atomic) }
+    else { try? FileManager.default.removeItem(at: marker) }
 }
 
-private func receiveFrame(_ connection: NWConnection, limit: Int, completion: @escaping (Data?) -> Void) {
-    connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { header, _, _, error in
-        guard error == nil, let header, header.count == 4 else { completion(nil); return }
-        let count = header.reduce(0) { ($0 << 8) | Int($1) }
-        guard count >= 40, count <= limit else { completion(nil); return }
-        connection.receive(minimumIncompleteLength: count, maximumLength: count) { packet, _, _, err in
-            guard err == nil, let packet, packet.count == count else { completion(nil); return }
-            completion(packet)
-        }
+private func allowsScreenshots() -> Bool {
+    let value = Bundle.main.object(forInfoDictionaryKey: "KeyshoalAllowScreenshots")
+    if let flag = value as? Bool { return flag }
+    return (value as? String)?.uppercased() == "YES"
+}
+
+private func removeCachedPdfs() {
+    let fm = FileManager.default
+    guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first,
+          let files = fm.enumerator(at: caches, includingPropertiesForKeys: nil) else { return }
+    for case let file as URL in files where file.pathExtension.lowercased() == "pdf" {
+        try? fm.removeItem(at: file)
     }
 }
 
-// One serial queue owns discovery, timeouts, and connection teardown. It
-// handles encrypted packet bytes only. The shared replica authenticates them.
-private final class NearbyPeers: @unchecked Sendable {
-    typealias Incoming = @Sendable (String, String) -> Void
-    private let queue = DispatchQueue(label: "keyshoal.peer-network")
-    private var listener: NWListener?
-    private var browser: NWBrowser?
-    private var session = UUID()
-    private var endpoints: [String: NWEndpoint] = [:]
-    private var connections: [String: NWConnection] = [:]
-    private var inbound = Set<String>()
-    private var failures: [String: () -> Void] = [:]
-    private var unavailable = false
+private func kitRecord(_ kit: EmergencyKit) -> [String: Any] {
+    ["vaultName": kit.vaultName, "createdAtMs": Double(kit.createdAtMs),
+     "recoveryKey": kit.recoveryKey, "groups": kit.groups, "qrPayload": kit.qrPayload]
+}
 
-    func start(incoming: @escaping Incoming, complete: @escaping @Sendable () -> Void) {
-        queue.async {
-            self.reset()
-            let session = self.session
-            let name = "ks-" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24))
-            do {
-                let listener = try NWListener(using: .tcp)
-                self.listener = listener
-                listener.service = NWListener.Service(name: String(name), type: serviceType, domain: "local.")
-                listener.stateUpdateHandler = { [weak self] state in
-                    guard let self, self.session == session else { return }
-                    if case .failed = state { self.unavailable = true }
-                }
-                listener.newConnectionHandler = { [weak self] connection in
-                    guard let self, self.session == session, localPeer(connection.endpoint),
-                          self.connections.count < 16 else { connection.cancel(); return }
-                    self.accept(connection, incoming)
-                }
-                listener.start(queue: self.queue)
-                let browser = NWBrowser(for: .bonjour(type: serviceType, domain: "local."), using: .tcp)
-                self.browser = browser
-                browser.stateUpdateHandler = { [weak self] state in
-                    guard let self, self.session == session else { return }
-                    switch state {
-                    case .ready: self.unavailable = false
-                    case .waiting, .failed: self.unavailable = true
-                    default: break
-                    }
-                }
-                browser.browseResultsChangedHandler = { [weak self] results, _ in
-                    guard let self, self.session == session else { return }
-                    var found: [String: NWEndpoint] = [:]
-                    for result in results where found.count < 24 {
-                        guard case let .service(peer, _, _, _) = result.endpoint,
-                              peer != name, peer.range(of: "^ks-[a-f0-9]{24}$", options: .regularExpression) != nil else { continue }
-                        found[peer] = result.endpoint
-                    }
-                    self.endpoints = found
-                }
-                browser.start(queue: self.queue)
-            } catch { self.unavailable = true }
-            complete()
-        }
-    }
+private func summaryRecord(_ login: LoginSummary) -> [String: Any] {
+    ["id": login.id, "title": login.title, "origin": login.origin,
+     "username": login.username, "conflict": login.conflict, "stamp": login.stamp]
+}
 
-    func stop(complete: @escaping @Sendable () -> Void) {
-        queue.async { self.reset(); complete() }
-    }
+/// A core error as a coded JS error whose message the app can show as it is.
+struct CoreError: CodedError, LocalizedError {
+    let code: String
+    let description: String
+    // Expo passes localizedDescription to JavaScript as the message.
+    var errorDescription: String? { description }
+}
 
-    func list(complete: @escaping @Sendable ([String: Any]) -> Void) {
-        queue.async {
-            complete(["ids": Array(self.endpoints.keys).sorted(), "unavailable": self.unavailable])
-        }
-    }
-
-    private func reset() {
-        session = UUID()
-        listener?.cancel()
-        browser?.cancel()
-        listener = nil
-        browser = nil
-        endpoints.removeAll()
-        unavailable = false
-        for id in Array(connections.keys) { finish(id, failed: true) }
-    }
-
-    private func finish(_ id: String, failed: Bool) {
-        let onFailure = failures.removeValue(forKey: id)
-        inbound.remove(id)
-        connections.removeValue(forKey: id)?.cancel()
-        if failed { onFailure?() }
-    }
-
-    private func register(_ connection: NWConnection, failure: (() -> Void)? = nil) -> String {
-        let id = UUID().uuidString
-        connections[id] = connection
-        if let failure { failures[id] = failure }
-        queue.asyncAfter(deadline: .now() + 7) { [weak self] in self?.finish(id, failed: true) }
-        return id
-    }
-
-    private func accept(_ connection: NWConnection, _ incoming: @escaping Incoming) {
-        let id = register(connection)
-        inbound.insert(id)
-        connection.start(queue: queue)
-        receiveFrame(connection, limit: maxInventory) { [weak self] data in
-            guard let self, self.connections[id] != nil else { return }
-            guard let data else { self.finish(id, failed: true); return }
-            incoming(id, data.base64EncodedString())
-        }
-    }
-
-    func respond(_ id: String, _ data: Data?) {
-        queue.async {
-            guard self.inbound.remove(id) != nil, let connection = self.connections[id] else { return }
-            guard let data, data.count >= 40 else { self.finish(id, failed: true); return }
-            connection.send(content: makeFrame(data), isComplete: true, completion: .contentProcessed { [weak self] error in
-                if error != nil { self?.finish(id, failed: true); return }
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
-                    self?.finish(id, failed: false)
-                }
-            })
-        }
-    }
-
-    func request(_ peer: String, _ payload: Data, _ promise: Promise) {
-        queue.async {
-            guard let endpoint = self.endpoints[peer], self.connections.count < 16 else {
-                promise.reject("PEER_UNAVAILABLE", "That peer is no longer nearby.")
-                return
-            }
-            let connection = NWConnection(to: endpoint, using: .tcp)
-            let id = self.register(connection) {
-                promise.reject("PEER_CONNECTION", "Could not contact an authenticated nearby peer.")
-            }
-            connection.start(queue: self.queue)
-            connection.send(content: makeFrame(payload), completion: .contentProcessed { [weak self] error in
-                if error != nil { self?.finish(id, failed: true) }
-            })
-            receiveFrame(connection, limit: maxPacket) { [weak self] data in
-                guard let self, self.connections[id] != nil else { return }
-                guard let data else { self.finish(id, failed: true); return }
-                self.finish(id, failed: false)
-                promise.resolve(data.base64EncodedString())
-            }
+func wrap<T>(_ body: () throws -> T) throws -> T {
+    do {
+        return try body()
+    } catch let error as KeyshoalError {
+        switch error {
+        case .Input(let message): throw CoreError(code: "INPUT", description: message)
+        case .WrongPassphrase(let message): throw CoreError(code: "WRONG_PASSPHRASE", description: message)
+        case .WrongRecoveryKey(let message): throw CoreError(code: "WRONG_RECOVERY_KEY", description: message)
+        case .Locked(let message): throw CoreError(code: "LOCKED", description: message)
+        case .NoVault(let message): throw CoreError(code: "NO_VAULT", description: message)
+        case .VaultExists(let message): throw CoreError(code: "VAULT_EXISTS", description: message)
+        case .NotFound(let message): throw CoreError(code: "NOT_FOUND", description: message)
+        case .Conflict(let message): throw CoreError(code: "CONFLICT", description: message)
+        case .Damaged(let message): throw CoreError(code: "DAMAGED", description: message)
+        case .Limit(let message): throw CoreError(code: "LIMIT", description: message)
+        case .Storage(let message): throw CoreError(code: "STORAGE", description: message)
+        case .Sync(let message): throw CoreError(code: "SYNC", description: message)
+        case .Internal(let message): throw CoreError(code: "INTERNAL", description: message)
         }
     }
 }

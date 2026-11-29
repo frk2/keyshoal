@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Nearby sync: NsdManager discovery and TCP to peers on the local network.
+       Apps targeting API 36 or lower get local network access with INTERNET.
+       Targeting API 37 needs ACCESS_LOCAL_NETWORK requested at runtime. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+</manifest>

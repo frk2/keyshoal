@@ -1,480 +1,890 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { getRandomValues } from 'expo-crypto';
-import { usePreventScreenCapture, enableAppSwitcherProtectionAsync } from 'expo-screen-capture';
-import { generatePassword, isKey } from '@keyshoal/vault';
-import { Replica } from '@keyshoal/vault/replica';
-import { decodeSetup, encodeSetup } from '@keyshoal/vault/protocol';
-import * as storage from './storage';
+import { enableAppSwitcherProtectionAsync, usePreventScreenCapture } from 'expo-screen-capture';
+import * as Keyshoal from './modules/keyshoal-native';
+import {
+  AppBar, Banner, Body, Button, Chip, Fab, Field, IconButton, NavBar, Page, Row, Secret, Section, Theme, Title, Toast, useTheme,
+} from './src/components';
+import { android, mono, palette } from './src/theme';
+import { Qr } from './src/qr';
+import { kitDate, printKit, shareKitPdf } from './src/kit';
 
-const blank = () => ({ title: '', origin: '', username: '', password: '' });
-const getRandomBytes = size => getRandomValues(new Uint8Array(size));
-const POWER_LOCK = 5 * 60_000;
+const IDLE_LOCK_MS = 5 * 60_000;
+const REVEAL_MS = 20_000;
+const SETUP_QR_MS = 90_000;
+const MIN_PASSPHRASE = 10;
+const blankLogin = () => ({ title: '', origin: '', username: '', password: '' });
+const message = error => error?.message || 'Keyshoal could not finish.';
 
 export default function App() {
-  return <SafeAreaProvider><VaultScreen /></SafeAreaProvider>;
+  const scheme = useColorScheme();
+  const colors = useMemo(() => palette(scheme), [scheme]);
+  const allowCapture = useMemo(() => { try { return Keyshoal.allowsScreenshots(); } catch { return false; } }, []);
+  return <SafeAreaProvider>
+    <Theme.Provider value={colors}>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      {!allowCapture && <ScreenProtection />}
+      <Vault />
+    </Theme.Provider>
+  </SafeAreaProvider>;
 }
 
-const offline = { mode: 'offline', peers: 0, matched: 0 };
-const paused = { mode: 'paused', peers: 0, matched: 0 };
-
-function describe({ mode, peers, matched }) {
-  const people = peers + (peers === 1 ? ' peer' : ' peers');
-  return {
-    paused: 'Offline · sync paused', offline: 'Offline · saved on this device',
-    unavailable: 'Offline · Bonjour unavailable', checking: 'Checking nearby peers…',
-    synced: 'Synced with ' + people, pending: 'Syncing · waiting for ' + (peers - matched) + ' of ' + people
-  }[mode];
-}
-
-function VaultScreen() {
+function ScreenProtection() {
   usePreventScreenCapture('keyshoal');
-  const opened = useRef(null);
-  const expiry = useRef(null);
-  const revealTimeout = useRef(null);
-  const qrTimeout = useRef(null);
-  const generation = useRef(0);
-  const pending = useRef(false);
-  const scanned = useRef(false);
-  const network = useRef(null);
-  const writes = useRef(Promise.resolve());
-  const [permission, requestPermission] = useCameraPermissions();
-  const [known, setKnown] = useState(false);
-  const [keyMissing, setKeyMissing] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [mode, setMode] = useState('choose');
-  const [pass, setPass] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [entryKey, setEntryKey] = useState('');
-  const [setupCode, setSetupCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [list, setList] = useState(null);
-  const [backupKey, setBackupKey] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [editor, setEditor] = useState(null);
-  const [password, setPassword] = useState(null);
-  const [editingVisible, setEditingVisible] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [notice, setNotice] = useState('');
+  useEffect(() => { enableAppSwitcherProtectionAsync().catch(() => {}); }, []);
+  return null;
+}
+
+/** Runs one action at a time, drops results that arrive after a lock, and reports errors. */
+function useRunner(generation) {
+  const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [sync, setSync] = useState(paused);
-  const [lastSync, setLastSync] = useState(null);
-  const [showDevices, setShowDevices] = useState(false);
-  const [qr, setQr] = useState(null);
-
-  function hideSecret() {
-    clearTimeout(revealTimeout.current);
-    setPassword(null);
-    setEditingVisible(false);
-  }
-  function hideQr() { clearTimeout(qrTimeout.current); setQr(null); }
-  function stopPeers() {
-    clearInterval(network.current?.timer);
-    network.current = null;
-    setSync(paused);
-    void storage.peerStop().catch(() => {});
-  }
-  function lock() {
-    generation.current++;
-    clearTimeout(expiry.current);
-    stopPeers();
-    opened.current?.vault.close();
-    opened.current = null;
-    setList(null);
-    setBackupKey(null);
-    setEditor(null);
-    setSelected(null);
-    setQuery('');
-    setDeleting(false);
-    setNotice('');
-    setError('');
-    setConfirm('');
-    setPass('');
-    setEntryKey('');
-    setSetupCode('');
-    setMode('choose');
-    setShowDevices(false);
-    setLastSync(null);
-    hideSecret();
-    hideQr();
-  }
-  function touch() {
-    clearTimeout(expiry.current);
-    if (opened.current) expiry.current = setTimeout(lock, POWER_LOCK);
-  }
-  useEffect(() => {
-    enableAppSwitcherProtectionAsync().catch(() => {});
-    Promise.all([storage.load(), storage.securityKey()]).then(
-      ([data, key]) => {
-        setKnown(Boolean(data));
-        setKeyMissing(!key);
-        setLoaded(true);
-      },
-      () => { setError('Could not read local vault storage.'); setLoaded(true); }
-    );
-    const listener = storage.listen((id, bytes) => {
-      let response;
-      try {
-        if (network.current && opened.current) response = opened.current.vault.answer(bytes);
-      } catch { /* do not answer packets from outside this vault */ }
-      void storage.respond(id, response).catch(() => {});
-    });
-    const change = AppState.addEventListener('change', state => {
-      if (state === 'background') lock();
-      else if (state === 'inactive') { hideSecret(); hideQr(); }
-    });
-    return () => {
-      listener.remove();
-      change.remove();
-      clearInterval(network.current?.timer);
-      clearTimeout(expiry.current);
-      clearTimeout(revealTimeout.current);
-      clearTimeout(qrTimeout.current);
-      opened.current?.vault.close();
-      void storage.peerStop().catch(() => {});
-    };
-  }, []);
-
-  function saveFor(current, build) {
-    const work = writes.current.then(async () => {
-      if (opened.current !== current) throw new Error('Session locked.');
-      const change = build(current.vault);
-      if (!change.bytes) return change;
-      await storage.save(change.bytes);
-      if (opened.current !== current) throw new Error('Session locked.');
-      current.vault.replace(change.bytes);
-      setList(current.vault.catalogue());
-      return change;
-    });
-    writes.current = work.catch(() => {});
-    return work;
-  }
-
-  async function synchronize(round = network.current) {
-    const current = opened.current;
-    if (!round || !current || round.busy || network.current !== round) return;
-    round.busy = true;
-    const live = () => network.current === round && opened.current === current;
-    try {
-      const seen = await storage.peerList();
-      if (!live()) return;
-      const { ids, unavailable } = seen;
-      if (!ids.length) {
-        round.status = { ...offline, mode: unavailable ? 'unavailable' : 'offline' };
-        setSync(round.status);
-        return;
-      }
-      if (!round.status.peers) setSync({ ...offline, mode: 'checking' });
-      const peers = [];
-      for (let i = 0; i < Math.min(ids.length, 8); i++) peers.push(ids[(round.cursor + i) % ids.length]);
-      round.cursor = (round.cursor + peers.length) % ids.length;
-      const results = await Promise.allSettled(peers.map(async id => {
-        const request = current.vault.request();
-        const response = await storage.peerRequest(id, request);
-        if (!live()) return null;
-        const result = await saveFor(current, vault => live() ? vault.integrate(request, response) : { bytes: null });
-        return result.digest ?? null;
-      }));
-      if (!live()) return;
-      const hashes = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
-      const digest = current.vault.digest();
-      const matched = hashes.filter(remote => remote === digest).length;
-      const mode = !hashes.length ? 'offline' : matched === hashes.length ? 'synced' : 'pending';
-      if (mode === 'synced' && round.status.mode !== 'synced') setLastSync(Date.now());
-      round.status = { mode, peers: hashes.length, matched };
-      setSync(round.status);
-    } catch {
-      if (live()) setSync({ ...offline, mode: 'unavailable' });
-    } finally { round.busy = false; }
-  }
-  async function startPeers() {
-    if (!opened.current || network.current) return;
-    const round = { busy: false, status: offline, cursor: 0 };
-    network.current = round;
-    setSync(offline);
-    try {
-      await storage.peerStart();
-      if (network.current !== round) return;
-      round.timer = setInterval(() => void synchronize(round), 2800);
-      void synchronize(round);
-    } catch {
-      if (network.current === round) { network.current = null; setSync({ ...offline, mode: 'unavailable' }); }
-    }
-  }
-  function changed() {
-    const status = network.current?.status;
-    if (!status?.peers) return;
-    network.current.status = { ...status, mode: 'pending', matched: 0 };
-    setSync(network.current.status);
-  }
-
-  async function run(work) {
+  const pending = useRef(false);
+  const run = useCallback(async (name, work) => {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true);
+    setBusy(name);
     setError('');
-    setNotice('');
     const version = generation.current;
-    const live = () => {
-      if (version !== generation.current) throw new Error('Session locked.');
-    };
-    try { touch(); await work(live); }
-    catch (failure) { if (version === generation.current) setError(failure.message ?? 'Keyshoal could not finish.'); }
-    finally { pending.current = false; setBusy(false); }
-  }
-
-  function access(action) {
-    const input = pass;
-    const repeat = confirm;
-    const suppliedKey = entryKey.trim().toLowerCase();
-    const code = setupCode;
-    setPass('');
-    setConfirm('');
-    setEntryKey('');
-    void run(async live => {
-      const existing = await storage.load();
-      let vault;
-      let key;
-      try {
-        if (action === 'create') {
-          if (existing) throw new Error('A vault already exists.');
-          if (input !== repeat) throw new Error('The passphrases don’t match.');
-          ({ vault, securityKey: key } = await Replica.create(input, getRandomBytes));
-        } else if (action === 'join') {
-          if (existing) throw new Error('A vault already exists.');
-          const setup = decodeSetup(code);
-          key = setup.key;
-          vault = await Replica.join(setup.bootstrap, input, key, getRandomBytes);
-        } else {
-          if (!existing) throw new Error('Create or join a vault first.');
-          key = keyMissing ? suppliedKey : await storage.securityKey();
-          if (!isKey(key)) throw new Error('Enter the 64-character security key.');
-          vault = await Replica.unlock(existing, input, key, getRandomBytes);
-        }
-        live();
-        await storage.saveKey(key);
-        const bytes = vault.bytes();
-        await storage.save(bytes);
-        live();
-        opened.current = { vault, key };
-        setKnown(true);
-        setKeyMissing(false);
-        setSetupCode('');
-        setList(vault.catalogue());
-        if (action === 'create') setBackupKey(key);
-        touch();
-        void startPeers();
-      } catch (failure) { vault?.close(); throw failure; }
-    });
-  }
-
-  async function openCamera() {
-    if (pending.current) return;
-    if (!permission?.granted && !(await requestPermission()).granted) {
-      setError('Allow camera access in Settings or paste a setup code.');
-      return;
+    const live = () => { if (version !== generation.current) throw Object.assign(new Error('Locked.'), { code: 'STALE' }); };
+    try { await work(live); }
+    catch (failure) {
+      // A lock came while this ran. If the core finished an unlock, create or
+      // recover meanwhile, lock it again so it matches the screen.
+      if (failure?.code === 'STALE') Keyshoal.lock().catch(() => {});
+      // LOCKED: a lock cancelled the call (the core drops a KDF's result when
+      // a lock lands during it). The lock itself clears the screen; no error.
+      else if (failure?.code !== 'LOCKED' && version === generation.current) setError(message(failure));
     }
-    scanned.current = false;
+    finally { pending.current = false; setBusy(null); }
+  }, [generation]);
+  return { busy, error, setError, run };
+}
+
+function Vault() {
+  const c = useTheme();
+  const generation = useRef(0);
+  const idle = useRef(null);
+  const toastTimer = useRef(null);
+  const { busy, error, setError, run } = useRunner(generation);
+  const [phase, setPhase] = useState('loading'); // loading | noVault | locked | unlocked
+  const [route, setRoute] = useState(null);       // a screen over the phase's main screen
+  const [tab, setTab] = useState('logins');
+  const [kit, setKit] = useState(null);           // { kit, flow: 'setup' | 'view', note }
+  const [scan, setScan] = useState(null);         // { purpose, back, onCode }
+  const [toast, setToast] = useState('');
+  const [logins, setLogins] = useState([]);
+  const [sync, setSync] = useState(null);
+  const [paused, setPaused] = useState(false);
+  const [selected, setSelected] = useState(null);
+  // Bumped on every lock: the locked and setup screens remount, which drops
+  // anything typed into them (recovery key, setup code, passphrases).
+  const [epoch, setEpoch] = useState(0);
+  const revision = useRef(-1);
+  const external = useRef(null);
+  const pausedRef = useRef(false);
+  pausedRef.current = paused;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+
+  const notify = useCallback(text => {
+    clearTimeout(toastTimer.current);
+    setToast(text);
+    toastTimer.current = setTimeout(() => setToast(''), 3500);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const list = await Keyshoal.list();
+    setLogins(list);
+    return list;
+  }, []);
+
+  const reset = useCallback(() => {
+    generation.current++;
+    setEpoch(value => value + 1);
+    clearTimeout(idle.current);
+    setRoute(null);
+    setKit(null);
+    setScan(null);
+    setSelected(null);
+    setLogins([]);
+    setSync(null);
+    setTab('logins');
     setError('');
-    setMode('scan');
-  }
-  function scan(event) {
-    if (scanned.current || mode !== 'scan') return;
-    try {
-      decodeSetup(event.data);
-      scanned.current = true;
-      setSetupCode(event.data);
-      setMode('join');
-      setError('');
-    } catch { setError('That is not a Keyshoal setup QR.'); }
+    revision.current = -1;
+  }, [setError]);
+
+  const lock = useCallback(() => {
+    lastActive.current = 0;
+    reset();
+    setPhase(current => (current === 'unlocked' ? 'locked' : current));
+    Keyshoal.lock().catch(() => {});
+  }, [reset]);
+
+  // The timer can't count time the app was suspended, so compare the clock as well.
+  const lastActive = useRef(0);
+  const touch = useCallback(() => {
+    lastActive.current = Date.now();
+    clearTimeout(idle.current);
+    idle.current = setTimeout(lock, IDLE_LOCK_MS);
+  }, [lock]);
+
+  // Print and share sheets put the app in the background; keep the vault
+  // unlocked for them (sync still stops) until the app is back in front, or
+  // lock if that took longer than the idle limit. On iOS they stay inside
+  // the app, so nothing changes there. The screen turning off still locks,
+  // and a lock closes the sheet (native side).
+  const withExternal = useCallback(async work => {
+    if (Platform.OS !== 'android') return work();
+    external.current = Date.now();
+    Keyshoal.holdLock(true);
+    try { return await work(); }
+    catch (failure) {
+      external.current = null;
+      Keyshoal.holdLock(false);
+      throw failure;
+    }
+  }, []);
+
+  const opened = useCallback(async () => {
+    const version = generation.current;
+    setPhase('unlocked');
+    setRoute(null);
+    setTab('logins');
+    await refresh();
+    touch();
+    if (!paused) await Keyshoal.syncStart().catch(() => {});
+    // A new kit whose save check a lock interrupted: show it again first.
+    if (await Keyshoal.kitPending().catch(() => false)) {
+      const kit = await Keyshoal.emergencyKit();
+      if (version === generation.current) {
+        setKit({ kit, flow: 'setup', note: 'Finish saving your Emergency Kit: Keyshoal locked before you checked it.' });
+        setRoute('kit');
+      }
+    }
+  }, [paused, refresh, touch]);
+
+  useEffect(() => {
+    Keyshoal.state().then(state => setPhase(state === 'unlocked' ? 'locked' : state), failure => {
+      setError(message(failure));
+      setPhase('noVault');
+    });
+    const change = AppState.addEventListener('change', next => {
+      if (next === 'background' && !external.current) lock();
+      if (next === 'active') {
+        const sheet = external.current;
+        external.current = null;
+        if (sheet) Keyshoal.removeKitFiles().catch(() => {});
+        if (lastActive.current && Date.now() - Math.max(lastActive.current, sheet ?? 0) > IDLE_LOCK_MS) lock();
+        else if (sheet && phaseRef.current === 'unlocked') {
+          // Sync stopped while the sheet was in front.
+          touch();
+          if (!pausedRef.current) Keyshoal.syncStart().catch(() => {});
+        }
+      }
+    });
+    // The native side locks on its own when the app goes to the background
+    // or the screen turns off; clear every screen that may hold a secret.
+    const locked = Keyshoal.addLockListener(() => {
+      reset();
+      setPhase(current => (current === 'unlocked' ? 'locked' : current));
+    });
+    return () => { change.remove(); locked.remove(); };
+  }, [lock, reset, setError, touch]);
+
+  // While unlocked: poll sync status, and reload the list when sync brought changes.
+  useEffect(() => {
+    if (phase !== 'unlocked') return undefined;
+    let stopped = false;
+    const version = generation.current;
+    const poll = async () => {
+      try {
+        const status = await Keyshoal.syncStatus();
+        if (stopped || version !== generation.current) return;
+        setSync(status);
+        if (status.revision !== revision.current) {
+          revision.current = status.revision;
+          await refresh();
+        }
+      } catch { /* locked meanwhile */ }
+    };
+    poll();
+    const timer = setInterval(poll, 1500);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [phase, refresh]);
+
+  const showKit = (value, flow, note) => { setKit({ kit: value, flow, note }); setRoute('kit'); };
+  const openScan = (purpose, onCode) => { setScan({ purpose, back: route, onCode }); setRoute('scan'); };
+
+  let screen;
+  if (phase === 'loading') {
+    screen = <Page><Body muted>Opening Keyshoal…</Body></Page>;
+  } else if (route === 'scan' && scan) {
+    screen = <ScanScreen purpose={scan.purpose} onCancel={() => setRoute(scan.back)}
+      onCode={code => { scan.onCode(code); setRoute(scan.back); }} />;
+  } else if (phase === 'noVault') {
+    screen = <Welcome key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
+      openScan={openScan}
+      onCreated={value => { setPhase('unlocked'); showKit(value, 'setup'); refresh().catch(() => {}); touch(); if (!paused) Keyshoal.syncStart().catch(() => {}); }}
+      onJoined={async () => { await opened(); notify('Joined. Your logins arrive with the first sync.'); }} />;
+  } else if (phase === 'locked') {
+    screen = <Locked key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
+      openScan={openScan}
+      onUnlocked={opened}
+      onRecovered={async () => { await opened(); notify('Passphrase reset. Your other devices get it when they sync.'); }}
+      onDeleted={() => { reset(); setPhase('noVault'); notify('This device’s vault was deleted.'); }} />;
+  } else if (route === 'kit' && kit) {
+    screen = <KitScreen kit={kit.kit} flow={kit.flow} note={kit.note} run={run} busy={busy} error={error} external={withExternal}
+      onBack={kit.flow === 'view' ? () => setRoute(null) : null}
+      onContinue={() => setRoute('check')} />;
+  } else if (route === 'check' && kit) {
+    screen = <CheckScreen kit={kit.kit} onShowKit={() => setRoute('kit')}
+      onFinish={() => { Keyshoal.kitChecked().catch(() => {}); setRoute(null); setKit(null); setTab('logins'); notify('Emergency Kit checked.'); }} />;
+  } else if (route === 'changePassphrase') {
+    screen = <ChangePassphrase run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
+      onDone={() => { setRoute(null); notify('Passphrase changed. Your other devices get it when they sync.'); }} />;
+  } else if (route === 'rotate') {
+    screen = <Rotate run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
+      onDone={async result => {
+        await refresh();
+        showKit(result.kit, 'setup', 'Moved ' + result.moved + (result.moved === 1 ? ' login' : ' logins') +
+          ' into the new vault. Your other devices must delete their vault and join again.');
+      }} />;
+  } else if (route === 'editor') {
+    screen = <Editor login={selected?.edit} run={run} busy={busy} error={error} setError={setError}
+      onBack={() => { setError(''); setRoute(selected?.id ? 'detail' : null); }}
+      onSaved={async id => { await refresh(); setSelected({ id }); setRoute('detail'); notify('Saved.'); }} />;
+  } else if (route === 'detail' && selected) {
+    const login = logins.find(item => item.id === selected.id);
+    screen = !login ? <Page><AppBar title="Login" onBack={() => setRoute(null)} /><Body muted>This login was deleted.</Body></Page>
+      : login.conflict
+        ? <Conflict login={login} run={run} busy={busy} error={error} onBack={() => setRoute(null)}
+          onResolved={async () => { await refresh(); notify('Version kept. It syncs to your other devices.'); }} />
+        : <Detail login={login} run={run} busy={busy} error={error} notify={notify} onBack={() => { setError(''); setRoute(null); }}
+          onEdit={password => { setSelected({ id: login.id, edit: { ...login, password } }); setRoute('editor'); }}
+          onDeleted={async () => { await refresh(); setRoute(null); notify('Login deleted.'); }} />;
+  } else {
+    const conflicts = logins.filter(item => item.conflict).length;
+    screen = <View style={{ flex: 1 }}>
+      {tab === 'logins' && <Logins logins={logins} sync={sync} conflicts={conflicts} onLock={lock}
+        onOpen={login => { setError(''); setSelected({ id: login.id }); setRoute('detail'); }}
+        onNew={() => { setError(''); setSelected(null); setRoute('editor'); }} />}
+      {tab === 'devices' && <Devices sync={sync} paused={paused} run={run} busy={busy} error={error} notify={notify} onLock={lock}
+        onPause={async () => { setPaused(true); await Keyshoal.syncStop(); }}
+        onResume={async () => { setPaused(false); await Keyshoal.syncStart(); }} />}
+      {tab === 'settings' && <Settings run={run} busy={busy} error={error} onLock={lock} setRoute={setRoute}
+        onShowKit={value => showKit(value, 'view')} />}
+      <NavBar current={tab} onChange={next => { setError(''); setTab(next); }} tabs={[
+        { key: 'logins', label: 'Logins', glyph: '⚿', badge: conflicts || null },
+        { key: 'devices', label: 'Devices', glyph: '⇄' },
+        { key: 'settings', label: 'Settings', glyph: '\u2699\uFE0E' },
+      ]} />
+    </View>;
   }
 
-  function select(id) { touch(); hideSecret(); setDeleting(false); setSelected(id); setEditor(null); }
-  const row = list?.find(item => item.id === selected);
-  const variants = row?.conflict && opened.current ? opened.current.vault.variants(row.id) : [];
-  const conflictCount = list?.filter(item => item.conflict).length ?? 0;
-  const update = (name, value) => { touch(); setEditor(previous => ({ ...previous, [name]: value })); };
-  function reveal(id, version) {
-    touch();
-    hideSecret();
-    if (password?.id === id && password.version === version) return;
-    setPassword({ id, version, value: opened.current.vault.reveal(id, version) });
-    revealTimeout.current = setTimeout(hideSecret, 20_000);
+  return <View style={{ flex: 1, backgroundColor: android ? c.surface : c.groupedBackground }}
+    onTouchStart={touch}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {screen}
+    </KeyboardAvoidingView>
+    <Toast text={toast} />
+  </View>;
+}
+
+// ---------------------------------------------------------------------------
+// No vault: create or join
+
+function Welcome({ route, setRoute, run, busy, error, setError, openScan, onCreated, onJoined }) {
+  const [name, setName] = useState('Personal vault');
+  const [pass, setPass] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [code, setCode] = useState('');
+  const back = () => { setError(''); setPass(''); setConfirm(''); setRoute(null); };
+  const edit = set => value => { setError(''); set(value); };
+
+  if (route === 'create') {
+    const mismatch = confirm.length > 0 && confirm !== pass;
+    return <>
+      <AppBar title="Create a vault" onBack={back} />
+      <Page testID="create-screen" footer={<Button testID="create-submit" label="Create vault" busy={busy === 'create'}
+        disabled={pass.length < MIN_PASSPHRASE || pass !== confirm || !name.trim()}
+        onPress={() => run('create', async live => {
+          const kit = await Keyshoal.create(pass, name.trim());
+          live();
+          setPass(''); setConfirm('');
+          onCreated(kit);
+        })} />}>
+        <Body muted>Choose a passphrase you can remember. You’ll type it to unlock Keyshoal on every device. Next you’ll save an Emergency Kit, the only way back if you forget it.</Body>
+        <Banner text={error} />
+        <Field testID="create-name" label="Vault name" value={name} onChangeText={setName} maxLength={64} />
+        <Field testID="create-pass" label="Passphrase" secure value={pass} onChangeText={setPass} maxLength={1024}
+          help={`At least ${MIN_PASSPHRASE} characters. A few unrelated words work well.`} />
+        <Field testID="create-confirm" label="Confirm passphrase" secure value={confirm} onChangeText={setConfirm} maxLength={1024}
+          error={mismatch ? 'The passphrases don’t match.' : ''} />
+      </Page>
+    </>;
   }
-  function localChange(build, after) {
-    const current = opened.current;
-    void run(async live => {
-      const result = await saveFor(current, build);
+  if (route === 'join') {
+    return <>
+      <AppBar title="Join a vault" onBack={() => { setCode(''); back(); }} />
+      <Page testID="join-screen" footer={<Button testID="join-submit" label="Join vault" busy={busy === 'join'}
+        disabled={!code.trim() || pass.length === 0}
+        onPress={() => run('join', async live => {
+          await Keyshoal.checkSetupCode(code);
+          await Keyshoal.join(code, pass);
+          live();
+          setPass(''); setCode('');
+          await onJoined();
+        })} />}>
+        <Body muted>On a device that has your vault, open Devices and choose Show setup QR or Copy setup code. Then enter that vault’s passphrase here.</Body>
+        <Banner text={error} />
+        <Field testID="join-code" label="Setup code" secure value={code} onChangeText={edit(setCode)} maxLength={600} />
+        <Button testID="join-scan" kind="tonal" label="Scan setup QR" onPress={() => openScan('setup', setCode)} />
+        <Field testID="join-pass" label="Vault passphrase" secure value={pass} onChangeText={edit(setPass)} maxLength={1024} />
+      </Page>
+    </>;
+  }
+  return <>
+    <AppBar title="" />
+    <Page testID="welcome-screen">
+      <Hero title="Welcome to Keyshoal" subtitle="A password vault that lives on your devices and syncs between them on your own Wi-Fi. No account, no cloud." />
+      <Banner text={error} />
+      <Button testID="welcome-create" label="Create a vault" onPress={() => { setError(''); setRoute('create'); }} />
+      <Button testID="welcome-join" kind="tonal" label="Join with a setup code" onPress={() => { setError(''); setRoute('join'); }} />
+      <Body muted style={{ textAlign: 'center' }}>Already use Keyshoal on another device? Join it to get the same vault here.</Body>
+    </Page>
+  </>;
+}
+
+function Hero({ title, subtitle }) {
+  const c = useTheme();
+  return <View style={{ alignItems: 'center', gap: 12, paddingTop: 24, paddingBottom: 8 }}>
+    <View style={[st.logo, { backgroundColor: c.primaryContainer }]}>
+      <Text style={{ fontSize: 28, fontWeight: '800', color: c.onPrimaryContainer }}>KS</Text>
+    </View>
+    <Title>{title}</Title>
+    {!!subtitle && <Body muted style={{ textAlign: 'center' }}>{subtitle}</Body>}
+  </View>;
+}
+
+// ---------------------------------------------------------------------------
+// Locked: unlock, forgot passphrase, delete
+
+function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnlocked, onRecovered, onDeleted }) {
+  const c = useTheme();
+  const [pass, setPass] = useState('');
+  const [key, setKey] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [typed, setTyped] = useState('');
+  const back = () => { setError(''); setKey(''); setNext(''); setConfirm(''); setTyped(''); setRoute(null); };
+  // An error describes the last attempt; editing starts a new one.
+  const edit = set => value => { setError(''); set(value); };
+
+  if (route === 'forgot') {
+    const mismatch = confirm.length > 0 && confirm !== next;
+    return <>
+      <AppBar title="Forgot passphrase" onBack={back} />
+      <Page testID="forgot-screen" footer={<Button testID="forgot-submit" label="Set new passphrase" busy={busy === 'recover'}
+        disabled={!key.trim() || next.length < MIN_PASSPHRASE || next !== confirm}
+        onPress={() => run('recover', async live => {
+          await Keyshoal.checkRecoveryKey(key);
+          await Keyshoal.recover(key, next);
+          live();
+          setKey(''); setNext(''); setConfirm('');
+          await onRecovered();
+        })} />}>
+        <Body muted>Type the recovery key from your Emergency Kit, or scan its QR. Then choose a new passphrase. It stays the same vault: your other devices don’t need to join again, and they get the new passphrase when they sync.</Body>
+        <Banner text={error} />
+        <Field testID="forgot-key" label="Recovery key" secure value={key} onChangeText={edit(setKey)} maxLength={200}
+          autoCapitalize="characters" help="14 groups of 4 letters and digits. Dashes and spaces don’t matter." />
+        <Button testID="forgot-scan" kind="tonal" label="Scan Emergency Kit QR" onPress={() => openScan('recovery', setKey)} />
+        <Field testID="forgot-pass" label="New passphrase" secure value={next} onChangeText={edit(setNext)} maxLength={1024}
+          help={`At least ${MIN_PASSPHRASE} characters.`} />
+        <Field testID="forgot-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={edit(setConfirm)} maxLength={1024}
+          error={mismatch ? 'The passphrases don’t match.' : ''} />
+      </Page>
+    </>;
+  }
+  if (route === 'delete') {
+    return <>
+      <AppBar title="Delete vault" onBack={back} />
+      <Page testID="delete-screen" footer={<Button testID="delete-submit" kind="danger" label="Delete vault from this device"
+        busy={busy === 'delete'} disabled={typed.trim().toLowerCase() !== 'delete'}
+        onPress={() => run('delete', async live => {
+          await Keyshoal.deleteVault();
+          live();
+          setTyped('');
+          onDeleted();
+        })} />}>
+        <Banner tone="warn" text="This removes the vault and its key file from this device. Your other devices keep their copies, and you can join one of them again with a setup code." />
+        <Body muted>Without another device or your Emergency Kit and passphrase, the logins in this vault can’t be recovered.</Body>
+        <Banner text={error} />
+        <Field testID="delete-confirm" label="Type delete to confirm" value={typed} onChangeText={edit(setTyped)} maxLength={20} />
+      </Page>
+    </>;
+  }
+  return <>
+    <AppBar title="" />
+    <Page testID="unlock-screen">
+      <Hero title="Unlock Keyshoal" subtitle="Your vault on this device" />
+      <Banner text={error} testID="unlock-error" />
+      <Field testID="unlock-pass" label="Passphrase" secure value={pass} onChangeText={edit(setPass)} maxLength={1024}
+        returnKeyType="go" onSubmitEditing={() => pass && unlock()} />
+      <Button testID="unlock-submit" label="Unlock" busy={busy === 'unlock'} disabled={!pass} onPress={unlock} />
+      <View style={{ gap: 4 }}>
+        <Button testID="unlock-forgot" kind="text" label="Forgot passphrase?" onPress={() => { setError(''); setPass(''); setRoute('forgot'); }} />
+        <Button testID="unlock-delete" kind="dangerText" label="Delete vault…" onPress={() => { setError(''); setPass(''); setRoute('delete'); }} />
+      </View>
+    </Page>
+  </>;
+
+  function unlock() {
+    const input = pass;
+    run('unlock', async live => {
+      try { await Keyshoal.unlock(input); }
+      finally { setPass(''); }
       live();
-      changed();
-      after?.(result);
+      await onUnlocked();
     });
   }
-  return <SafeAreaView style={s.safe}>
-    <KeyboardAvoidingView behavior="padding" style={s.flex}>
-      <View style={s.header}><View><Text style={s.label}>LOCAL PASSWORD VAULT</Text><Text style={s.brand}>Keyshoal</Text></View>
-        {list && <View style={s.actions}>
-          <Button label={showDevices ? 'Vault' : 'Devices'} secondary onPress={() => { touch(); hideSecret(); hideQr(); setShowDevices(!showDevices); }} />
-          <Button label="Lock" secondary onPress={lock} />
-        </View>}</View>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
-        {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-        {!!notice && <Text style={s.note}>{notice}</Text>}
-        {!!list && <Text accessibilityLiveRegion="polite" style={s.sync}>{describe(sync)}{conflictCount ? ' · ' + conflictCount + ' conflict' + (conflictCount === 1 ? '' : 's') : ''}</Text>}
-        {!loaded ? <Text style={s.note}>Opening Keyshoal…</Text> : !list ? (
-          mode === 'scan' ? <View style={s.panel}>
-            <Text style={s.title}>Scan setup QR</Text><Text style={s.note}>Show a setup QR from any unlocked replica.</Text>
-            <CameraView style={s.camera} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={scan} />
-            <Button label="Cancel" secondary onPress={() => setMode('choose')} />
-          </View> : !known && mode === 'choose' ? <View style={s.panel}>
-            <Text style={s.title}>Set up Keyshoal</Text><Text style={s.note}>Create an offline vault, or join one from any existing replica.</Text>
-            <Button label="Create vault" onPress={() => setMode('create')} />
-            <Button label="Scan setup QR" secondary onPress={openCamera} />
-            <Button label="Use setup code" secondary onPress={() => { setMode('join'); setSetupCode(''); }} />
-          </View> : <View style={s.panel}>
-            <Text style={s.title}>{known ? 'Unlock your vault' : mode === 'create' ? 'Create your vault' : 'Join a vault'}</Text>
-            {!known && mode === 'join' && <Field label="Setup code" value={setupCode} secure maxLength={240} onChangeText={setSetupCode} />}
-            {known && keyMissing && <Field label="Security key" value={entryKey} secure maxLength={64} onChangeText={setEntryKey} />}
-            <Field label="Passphrase" value={pass} onChangeText={setPass} secure maxLength={1024} />
-            {!known && mode === 'create' && <Field label="Confirm passphrase" value={confirm} onChangeText={setConfirm} secure maxLength={1024} />}
-            <Button label={known ? 'Unlock vault' : mode === 'create' ? 'Create vault' : 'Join vault'}
-              disabled={busy || !pass} onPress={() => access(known ? 'unlock' : mode)} />
-            {!known && <Button label="Cancel" secondary disabled={busy} onPress={() => {
-              setMode('choose'); setPass(''); setConfirm(''); setSetupCode('');
-            }} />}
-            {known && !keyMissing && <Button label="Use saved offline security key instead" secondary onPress={() => setKeyMissing(true)} />}
-          </View>
-        ) : backupKey ? <View style={s.panel}>
-          <Text style={s.title}>Save your security key</Text>
-          <Text style={s.note}>Keep this key offline and separate from your passphrase. Both are needed to recover the encrypted vault.</Text>
-          <Text style={s.password} selectable>{backupKey}</Text>
-          <Button label="I saved my security key" onPress={() => setBackupKey(null)} />
-        </View> : showDevices ? <View style={s.panel}>
-          <Text style={s.title}>Peer sync</Text>
-          <Text style={s.note}>{lastSync ? 'Last synced at ' + new Date(lastSync).toLocaleTimeString() : 'No completed sync in this session.'}</Text>
-          <Text style={s.note}>Your vault is complete on this iPhone after sync. The app finds nearby peers while it’s open and unlocked.</Text>
-          <View style={s.actions}>
-            <Button label={!network.current ? 'Resume sync' : 'Pause sync'} onPress={() => {
-              touch(); if (network.current) stopPeers(); else void startPeers();
-            }} />
-            {!!network.current && <Button label="Sync now" secondary onPress={() => { touch(); void synchronize(); }} />}
-          </View>
-          <Text style={s.title}>Set up another device</Text>
-          <Text style={s.note}>Scan this privately. The QR contains your security key. The other device also needs the vault passphrase.</Text>
-          <View style={s.actions}>
-            <Button label={qr ? 'Hide setup QR' : 'Show setup QR'} secondary onPress={() => {
-              if (qr) return hideQr();
-              void run(async live => {
-                const { vault, key } = opened.current;
-                const image = await storage.qr(encodeSetup(key, vault.bootstrap()));
-                live();
-                setQr(image);
-                qrTimeout.current = setTimeout(hideQr, 90_000);
-              });
-            }} />
-            <Button label="Copy setup code" secondary onPress={() => run(async live => {
-              const { vault, key } = opened.current;
-              await storage.copy(encodeSetup(key, vault.bootstrap()));
-              live(); setNotice('Setup code copied. Treat it like your security key.');
-            })} />
-          </View>
-          {qr && <Image accessibilityLabel="Keyshoal setup QR" resizeMode="contain" source={{ uri: qr }} style={s.qr} />}
-        </View> : <>
-          <View style={s.actions}><Button label="New login" disabled={busy} onPress={() => { select(null); setEditor(blank()); }} /></View>
-          {editor ? <View style={s.panel}>
-            <Text style={s.title}>{editor.id ? 'Edit login' : 'New login'}</Text>
-            <Field label="Title" value={editor.title} maxLength={128} onChangeText={v => update('title', v)} />
-            <Field label="Website" value={editor.origin} placeholder="https://example.com" maxLength={2048} onChangeText={v => update('origin', v)} />
-            <Field label="Username" value={editor.username} maxLength={512} onChangeText={v => update('username', v)} />
-            <Field label="Password" value={editor.password} secure={!editingVisible} maxLength={1024} onChangeText={v => update('password', v)} />
-            <View style={s.actions}><Button label="Generate" secondary onPress={() => update('password', generatePassword(getRandomBytes))} />
-              <Button label={editingVisible ? 'Hide password' : 'Show password'} secondary onPress={() => {
-                if (editingVisible) return hideSecret();
-                hideSecret(); setEditingVisible(true); revealTimeout.current = setTimeout(hideSecret, 20_000);
-              }} /></View>
-            <View style={s.actions}><Button label="Save login" disabled={busy} onPress={() => localChange(vault => {
-              if (editor.id && editor.stamp !== vault.recordStamp(editor.id)) throw new Error('This login changed during sync. Reopen it before editing.');
-              return vault.withLogin(editor, editor.id);
-            }, next => { setEditor(null); setSelected(next.id); hideSecret(); })} />
-            <Button label="Cancel" secondary disabled={busy} onPress={() => { setEditor(null); hideSecret(); }} /></View>
-          </View> : row?.conflict ? <View style={s.panel}>
-            <Text style={s.title}>Review conflict</Text><Text style={s.note}>Choose a version now or later. You can resolve this offline.</Text>
-            {variants.map((variant, index) => <View key={variant.version} style={s.item}>
-              <Text style={s.itemTitle}>{'Version ' + (index + 1) + (variant.deleted ? ' · deleted' : ' · ' + variant.title)}</Text>
-              {!variant.deleted && <>
-                <Text style={s.note}>{variant.origin + ' · ' + (variant.username || 'No username')}</Text>
-                <Text style={s.password}>{password?.version === variant.version ? password.value : '••••••••••••'}</Text>
-                <Button label={'Reveal version ' + (index + 1)} secondary onPress={() => reveal(row.id, variant.version)} />
-              </>}
-              <Button label={variant.deleted ? 'Keep deletion' : 'Keep version ' + (index + 1)} disabled={busy}
-                onPress={() => localChange(vault => ({ bytes: vault.resolve(row.id, variant.version, row.stamp) }), hideSecret)} />
-            </View>)}
-          </View> : row ? <View style={s.panel}>
-            <Text style={s.title}>{row.title}</Text><Text style={s.note}>{row.origin}</Text><Text>{row.username || 'No username'}</Text>
-            <Text selectable={false} style={s.password}>{password?.id === row.id && !password.version ? password.value : '••••••••••••'}</Text>
-            <View style={s.actions}>
-              <Button label={password?.id === row.id ? 'Hide' : 'Reveal'} secondary onPress={() => reveal(row.id)} />
-              <Button label="Copy password" secondary disabled={busy} onPress={() => run(async live => {
-                await storage.copy(opened.current.vault.reveal(row.id));
-                live(); setNotice('Copied to this device for up to 30 seconds.');
-              })} />
-              <Button label="Edit" secondary disabled={busy} onPress={() => {
-                touch(); hideSecret(); setEditor({ ...row, password: opened.current.vault.reveal(row.id) });
-              }} />
-              <Button label="Delete" secondary disabled={busy} onPress={() => setDeleting(true)} />
-            </View>
-            {deleting && <View style={s.actions}><Button label="Delete login" disabled={busy} onPress={() => localChange(vault => {
-              if (row.stamp !== vault.recordStamp(row.id)) throw new Error('This login changed during sync. Reopen it before deleting.');
-              return { bytes: vault.withoutLogin(row.id) };
-            }, () => select(null))} /><Button label="Cancel" secondary onPress={() => setDeleting(false)} /></View>}
-          </View> : null}
-          <Text style={s.title}>Logins</Text>
-          <Field label="Search" value={query} maxLength={128} onChangeText={v => { touch(); setQuery(v); }} />
-          {!list.length && <Text style={s.note}>No logins yet. Add one now or sync with a nearby replica.</Text>}
-          {list.filter(item => [item.title, item.origin, item.username].some(value => value.toLowerCase().includes(query.trim().toLowerCase())))
-            .sort((a, b) => a.title.localeCompare(b.title)).map(item => (
-              <Pressable key={item.id} accessibilityRole="button" style={s.item} disabled={busy} onPress={() => select(item.id)}>
-                <Text style={s.itemTitle}>{item.title}</Text><Text style={s.note}>{item.conflict ? 'Conflict · choose a version' : item.origin}</Text>
-              </Pressable>
-          ))}
-        </>}
-      </ScrollView>
-    </KeyboardAvoidingView>
-  </SafeAreaView>;
 }
 
-function Button({ label, onPress, disabled, secondary }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: Boolean(disabled) }}
-    onPress={onPress} disabled={disabled} style={[s.button, secondary && s.secondary, disabled && s.disabled]}>
-    <Text style={[s.buttonText, secondary && s.secondaryText]}>{label}</Text>
-  </Pressable>;
+// ---------------------------------------------------------------------------
+// Camera
+
+function ScanScreen({ purpose, onCancel, onCode }) {
+  const [permission, requestPermission] = useCameraPermissions();
+  const [error, setError] = useState('');
+  const done = useRef(false);
+  useEffect(() => { if (permission && !permission.granted && permission.canAskAgain) requestPermission(); }, [permission, requestPermission]);
+  const check = purpose === 'setup' ? Keyshoal.checkSetupCode : Keyshoal.checkRecoveryKey;
+  const title = purpose === 'setup' ? 'Scan setup QR' : 'Scan Emergency Kit QR';
+  return <>
+    <AppBar title={title} onBack={onCancel} />
+    <Page testID="scan-screen">
+      <Body muted>{purpose === 'setup' ? 'Show the setup QR from Devices on another unlocked device.' : 'Point the camera at the QR on your printed or saved Emergency Kit.'}</Body>
+      <Banner text={error} />
+      {permission?.granted
+        ? <CameraView style={st.camera} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={event => {
+          if (done.current) return;
+          const data = String(event.data ?? '');
+          check(data).then(() => { if (!done.current) { done.current = true; onCode(data); } },
+            () => setError(purpose === 'setup' ? 'That isn’t a Keyshoal setup QR.' : 'That isn’t a Keyshoal Emergency Kit QR.'));
+        }} />
+        : <Banner tone="info" text={permission && !permission.canAskAgain ? 'Allow camera access in Settings, or type the code instead.' : 'Keyshoal needs the camera to scan the QR.'} />}
+      <Button kind="tonal" label="Type it instead" onPress={onCancel} />
+    </Page>
+  </>;
 }
-function Field({ label, secure, ...input }) {
-  return <View style={s.field}><Text style={s.fieldLabel}>{label}</Text>
-    <TextInput accessibilityLabel={label} autoCapitalize="none" autoCorrect={false} spellCheck={false}
-      secureTextEntry={Boolean(secure)} style={s.input} {...input} /></View>;
+
+// ---------------------------------------------------------------------------
+// Emergency Kit and the save check
+
+function KitScreen({ kit, flow, note, run, busy, error, external, onBack, onContinue }) {
+  const c = useTheme();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const change = AppState.addEventListener('change', next => { if (next === 'background') setShown(false); });
+    return () => change.remove();
+  }, []);
+  return <>
+    <AppBar title="Emergency Kit" onBack={onBack} />
+    <Page testID="kit-screen" footer={<>
+      <Button testID="kit-pdf" label="Save or share PDF" busy={busy === 'pdf'} onPress={() => run('pdf', () => external(() => shareKitPdf(kit)))} />
+      <Button testID="kit-print" kind="tonal" label="Print" busy={busy === 'print'} onPress={() => run('print', () => external(() => printKit(kit)))} />
+      {flow === 'setup'
+        ? <Button testID="kit-continue" kind="outlined" label="I saved it. Check my kit" onPress={onContinue} />
+        : <Button testID="kit-done" kind="text" label="Done" onPress={onBack} />}
+    </>}>
+      {!!note && <Banner tone="info" text={note} />}
+      <Body muted>{flow === 'setup'
+        ? 'Save this kit as a PDF or print it, and keep it somewhere offline, apart from your devices. If you forget your passphrase, its recovery key is the only way back into your vault.'
+        : 'Print or save your kit again. It holds the recovery key for the vault on this device.'}</Body>
+      <Banner text={error} />
+      <View testID="kit-sheet" style={[st.sheet, { backgroundColor: c.paper }]}>
+        <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[st.sheetTitle, { color: c.ink }]}>Keyshoal Emergency Kit</Text>
+            <Text testID="kit-vault" style={{ color: '#55605b', fontSize: 13 }}>{kit.vaultName} · created {kitDate(kit.createdAtMs)}</Text>
+          </View>
+          {shown ? <Qr value={kit.qrPayload} size={84} testID="kit-qr" accessibilityLabel="Recovery key QR" />
+            : <View style={[st.qrHidden]}><Text style={{ color: '#7a8580', fontSize: 11, textAlign: 'center' }}>QR hidden</Text></View>}
+        </View>
+        <Text style={{ color: c.ink, fontSize: 14, marginTop: 6 }}>Recovery key</Text>
+        {/* On iOS the shown key is one accessibility element (VoiceOver reads it in order; UI tests copy it). */}
+        <View testID="kit-key" style={st.keyBox} accessible={Platform.OS === 'ios' && shown}
+          accessibilityLabel={shown ? kit.groups.join('-') : 'Recovery key hidden'}>
+          {kit.groups.map((group, i) => <Text key={i} testID={shown ? 'kit-group-' + i : undefined}
+            selectable={false} style={[st.group, { color: c.ink }]}>{shown ? group : '••••'}</Text>)}
+        </View>
+        <Button testID="kit-show-key" kind="text" label={shown ? 'Hide recovery key' : 'Show recovery key'} onPress={() => setShown(!shown)} />
+        <Text style={{ color: '#55605b', fontSize: 12, lineHeight: 17 }}>The QR holds only the recovery key. Scan it on the Forgot passphrase screen.</Text>
+      </View>
+    </Page>
+  </>;
 }
-const s = StyleSheet.create({
-  safe:{flex:1,backgroundColor:'#f6f5ee'},flex:{flex:1},
-  header:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderBottomWidth:1,borderColor:'#ccd7cb',paddingHorizontal:19,paddingVertical:12},
-  brand:{fontSize:29,fontWeight:'800',color:'#182d26',letterSpacing:-1},
-  label:{fontSize:10,fontWeight:'700',letterSpacing:1.8,color:'#16624f'},
-  content:{padding:17,gap:12,width:'100%',maxWidth:650,alignSelf:'center'},
-  panel:{backgroundColor:'#fffdf8',borderColor:'#ccd7cb',borderWidth:1,borderRadius:12,padding:16,gap:10},
-  title:{fontSize:25,fontWeight:'800',letterSpacing:-0.7,color:'#182d26'},
-  note:{fontSize:14,color:'#4d655a',lineHeight:21},
-  error:{backgroundColor:'#fbe7e0',color:'#8a271e',padding:10,borderRadius:6},
-  button:{backgroundColor:'#16624f',minHeight:44,justifyContent:'center',alignItems:'center',borderRadius:7,paddingHorizontal:12,paddingVertical:8},
-  secondary:{backgroundColor:'#eaf0e8'},disabled:{opacity:0.55},
-  buttonText:{color:'#fff',fontSize:15,fontWeight:'700'},secondaryText:{color:'#16624f'},
-  field:{gap:4},fieldLabel:{fontWeight:'650',color:'#274739'},
-  input:{fontSize:16,padding:10,minHeight:44,borderRadius:6,borderWidth:1,borderColor:'#9aafa1',color:'#182d26',backgroundColor:'#fff'},
-  sync:{fontSize:13,color:'#16624f',backgroundColor:'#e5eee4',padding:9,borderRadius:6,fontWeight:'700'},
-  qr:{width:250,height:250,backgroundColor:'#fff',borderWidth:12,borderColor:'#fff'},
-  camera:{height:270,borderRadius:8,overflow:'hidden'},actions:{flexDirection:'row',flexWrap:'wrap',gap:8},
-  item:{backgroundColor:'#fffdf8',borderColor:'#ccd7cb',borderWidth:1,borderRadius:8,padding:12},
-  itemTitle:{fontSize:16,fontWeight:'750',color:'#182d26'},password:{color:'#182d26',fontFamily:'Menlo',paddingVertical:7}
+
+function CheckScreen({ kit, flowTitle = 'New vault', onShowKit, onFinish }) {
+  const [positions, setPositions] = useState(null);
+  const [typed, setTyped] = useState(['', '']);
+  const [matched, setMatched] = useState(false);
+  const [error, setError] = useState('');
+  const asked = useRef(null);
+  useEffect(() => {
+    if (asked.current) { setPositions(asked.current); return; }
+    Keyshoal.kitCheckPositions().then(p => {
+      const sorted = [...p].sort((a, b) => a - b);
+      asked.current = sorted;
+      setPositions(sorted);
+    }, failure => setError(message(failure)));
+  }, [kit]);
+  useEffect(() => {
+    if (!positions || typed.some(t => t.replace(/[\s-]/g, '').length !== 4)) { setMatched(false); return; }
+    let current = true;
+    Keyshoal.checkKitGroups(positions, typed.map(t => t.replace(/[\s-]/g, ''))).then(ok => current && setMatched(ok), () => current && setMatched(false));
+    return () => { current = false; };
+  }, [positions, typed]);
+  const complete = positions && typed.every(t => t.replace(/[\s-]/g, '').length === 4);
+  return <>
+    <AppBar title={flowTitle} />
+    <Page testID="check-screen" footer={<>
+      <Button testID="check-finish" label="Finish" disabled={!matched} onPress={onFinish} />
+      <Button testID="check-show-kit" kind="text" label="Show kit again" onPress={onShowKit} />
+    </>}>
+      <Title>Check your Emergency Kit</Title>
+      <Body muted testID="check-prompt">{positions ? `Type groups ${positions[0] + 1} and ${positions[1] + 1} from your kit.` : ' '}</Body>
+      <Banner text={error} />
+      {positions && positions.map((position, i) => <View key={position} style={{ gap: 4 }}>
+        <Field testID={'check-group-' + i} label={'Group ' + (position + 1)} value={typed[i]} maxLength={6}
+          autoCapitalize="characters" style={[st.input4]}
+          onChangeText={value => setTyped(previous => previous.map((t, j) => (j === i ? value.toUpperCase() : t)))} />
+      </View>)}
+      {complete && !matched && <Banner tone="warn" testID="check-mismatch" text="Those groups don’t match your kit. Check the kit and try again." />}
+      {matched && <Banner tone="info" testID="check-matched" text="Both groups match. Keep your kit safe." />}
+    </Page>
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Unlocked: logins
+
+function SyncChip({ sync, conflicts }) {
+  if (!sync) return null;
+  const people = n => n + (n === 1 ? ' device' : ' devices');
+  const text = {
+    paused: 'Locked', stopped: 'Sync paused', offline: 'Offline · saved on this device', unavailable: 'Nearby sync unavailable',
+    synced: 'Synced · ' + people(sync.peers), pending: 'Syncing · ' + people(sync.peers),
+  }[sync.mode] ?? 'Offline';
+  const tone = sync.mode === 'synced' ? 'ok' : sync.mode === 'unavailable' ? 'error' : sync.mode === 'pending' ? 'warn' : 'neutral';
+  return <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+    <Chip testID="sync-status" text={text} tone={tone} />
+    {!!conflicts && <Chip text={conflicts + (conflicts === 1 ? ' conflict' : ' conflicts')} tone="error" />}
+  </View>;
+}
+
+function Logins({ logins, sync, conflicts, onOpen, onNew, onLock }) {
+  const c = useTheme();
+  const [query, setQuery] = useState('');
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return logins.filter(item => !q || [item.title, item.origin, item.username].some(v => v.toLowerCase().includes(q)));
+  }, [logins, query]);
+  return <View style={{ flex: 1 }}>
+    <AppBar title="Logins" large actions={<IconButton testID="lock" label="Lock" onPress={onLock} />} />
+    <Page testID="logins-screen">
+      <SyncChip sync={sync} conflicts={conflicts} />
+      <SearchBar value={query} onChangeText={setQuery} />
+      {!logins.length && <Body muted testID="logins-empty">No logins yet. Add one, or sync with your other devices.</Body>}
+      {!!logins.length && !shown.length && <Body muted>No logins match “{query.trim()}”.</Body>}
+      {!!shown.length && <Section>
+        {shown.map((item, i) => <Row key={item.id} testID={'login-' + i} title={item.title} last={i === shown.length - 1}
+          subtitle={item.conflict ? '⚠ 2 versions · choose one' : [item.username, host(item.origin)].filter(Boolean).join(' · ')}
+          badge={item.conflict} onPress={() => onOpen(item)} />)}
+      </Section>}
+      <View style={{ height: 72 }} />
+    </Page>
+    {android ? <Fab testID="add-login" label="New login" onPress={onNew} />
+      : <View style={[st.iosAdd]}><Button testID="add-login" label="New login" onPress={onNew} /></View>}
+  </View>;
+}
+
+const host = origin => origin.replace(/^https?:\/\//, '');
+
+function SearchBar({ value, onChangeText }) {
+  const c = useTheme();
+  return <View style={[st.search, { backgroundColor: android ? c.surfaceContainerHigh : c.groupedCell, borderRadius: android ? 28 : 10 }]}>
+    <Text style={{ color: c.onSurfaceVariant, fontSize: 18 }}>⌕</Text>
+    <TextInput testID="search" accessibilityLabel="Search logins" placeholder="Search logins" placeholderTextColor={c.onSurfaceVariant}
+      value={value} onChangeText={onChangeText} maxLength={128} autoCapitalize="none" autoCorrect={false}
+      style={{ flex: 1, fontSize: 16, color: c.onSurface, paddingVertical: 0 }} />
+  </View>;
+}
+
+function Detail({ login, run, busy, error, notify, onBack, onEdit, onDeleted }) {
+  const [password, setPassword] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const hide = useRef(null);
+  useEffect(() => () => clearTimeout(hide.current), []);
+  useEffect(() => {
+    const change = AppState.addEventListener('change', next => { if (next !== 'active') setPassword(null); });
+    return () => change.remove();
+  }, []);
+  return <>
+    <AppBar title={login.title} onBack={onBack}
+      actions={<IconButton testID="detail-edit" label="Edit" onPress={() => run('edit', async live => { const p = await Keyshoal.reveal(login.id); live(); onEdit(p); })} />} />
+    <Page testID="detail-screen">
+      <Banner text={error} />
+      <Section>
+        <Row title="Website" subtitle={login.origin} />
+        <Row title="Username" subtitle={login.username || 'No username'} trailing={!!login.username &&
+          <Button kind="text" label="Copy" testID="copy-username" onPress={() => run('copyUser', async () => { await Keyshoal.copy(login.username); notify('Username copied.'); })} />} />
+        <Row last title="Password" subtitle={null} trailing={<View style={{ flexDirection: 'row' }}>
+          <Button testID="reveal" kind="text" label={password ? 'Hide' : 'Reveal'} onPress={() => {
+            clearTimeout(hide.current);
+            if (password) { setPassword(null); return; }
+            run('reveal', async live => {
+              const value = await Keyshoal.reveal(login.id);
+              live();
+              setPassword(value);
+              hide.current = setTimeout(() => setPassword(null), REVEAL_MS);
+            });
+          }} />
+          <Button testID="copy-password" kind="text" label="Copy" onPress={() => run('copy', async live => {
+            await Keyshoal.copy(await Keyshoal.reveal(login.id));
+            live();
+            notify('Password copied · clears in 30 s');
+          })} />
+        </View>} />
+      </Section>
+      <View style={{ paddingHorizontal: 16 }}><Secret testID="password" value={password} shown={!!password} /></View>
+      {!deleting ? <Button testID="delete-login" kind="dangerText" label="Delete login" onPress={() => setDeleting(true)} />
+        : <Section footer="Deleting syncs to your other devices.">
+          <Row title={'Delete “' + login.title + '”?'} />
+          <View style={{ flexDirection: 'row', gap: 8, padding: 12, justifyContent: 'flex-end' }}>
+            <Button kind="text" label="Cancel" onPress={() => setDeleting(false)} />
+            <Button testID="delete-login-confirm" kind="danger" label="Delete" busy={busy === 'deleteLogin'}
+              style={{ alignSelf: 'auto' }}
+              onPress={() => run('deleteLogin', async live => { await Keyshoal.deleteLogin(login.id); live(); await onDeleted(); })} />
+          </View>
+        </Section>}
+    </Page>
+  </>;
+}
+
+function Editor({ login, run, busy, error, setError, onBack, onSaved }) {
+  const [form, setForm] = useState(() => (login ? { title: login.title, origin: login.origin, username: login.username, password: login.password } : blankLogin()));
+  const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
+  return <>
+    <AppBar title={login ? 'Edit login' : 'New login'} onBack={onBack} />
+    <Page testID="editor-screen" footer={<Button testID="editor-save" label="Save" busy={busy === 'save'}
+      disabled={!form.title.trim() || !form.origin.trim() || !form.password}
+      onPress={() => run('save', async live => {
+        const id = await Keyshoal.save(form, login?.id ?? null);
+        live();
+        await onSaved(id);
+      })} />}>
+      <Banner text={error} />
+      <Field testID="editor-title" label="Title" value={form.title} onChangeText={v => set('title', v)} maxLength={128} />
+      <Field testID="editor-origin" label="Website" value={form.origin} onChangeText={v => set('origin', v)} maxLength={2048}
+        placeholder="https://example.com" keyboardType="url" />
+      <Field testID="editor-username" label="Username" value={form.username} onChangeText={v => set('username', v)} maxLength={512} />
+      <Field testID="editor-password" label="Password" secure value={form.password} onChangeText={v => set('password', v)} maxLength={1024} />
+      <Button testID="editor-generate" kind="tonal" label="Generate a password" onPress={() => run('generate', async () => {
+        set('password', await Keyshoal.generatePassword(24));
+        setError('');
+      })} />
+    </Page>
+  </>;
+}
+
+function Conflict({ login, run, busy, error, onBack, onResolved }) {
+  const [versions, setVersions] = useState([]);
+  const [password, setPassword] = useState(null);
+  const hide = useRef(null);
+  useEffect(() => { Keyshoal.versions(login.id).then(setVersions, () => setVersions([])); }, [login.id, login.stamp]);
+  useEffect(() => () => clearTimeout(hide.current), []);
+  return <>
+    <AppBar title="Choose a version" onBack={onBack} />
+    <Page testID="conflict-screen">
+      <Body muted>“{login.title}” was changed on two devices before they synced. Pick the version to keep. You can do it now or later, offline too; your choice syncs to your other devices.</Body>
+      <Banner text={error} />
+      {versions.map((v, i) => <Section key={v.version} title={'Version ' + (i + 1)}>
+        {v.deleted ? <Row title="Deleted" subtitle="This version deletes the login." />
+          : <>
+            <Row title={v.title} subtitle={v.origin} />
+            <Row title="Username" subtitle={v.username || 'No username'} />
+            <Row title="Password" trailing={<Button kind="text" label={password?.version === v.version ? 'Hide' : 'Reveal'}
+              testID={'conflict-reveal-' + i} onPress={() => {
+                clearTimeout(hide.current);
+                if (password?.version === v.version) { setPassword(null); return; }
+                run('reveal', async live => {
+                  const value = await Keyshoal.reveal(login.id, v.version);
+                  live();
+                  setPassword({ version: v.version, value });
+                  hide.current = setTimeout(() => setPassword(null), REVEAL_MS);
+                });
+              }} />} />
+            <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}><Secret value={password?.value} shown={password?.version === v.version} /></View>
+          </>}
+        <View style={{ padding: 12 }}>
+          <Button testID={'conflict-keep-' + i} kind={i === 0 ? 'filled' : 'tonal'} label={v.deleted ? 'Keep the deletion' : 'Keep version ' + (i + 1)}
+            busy={busy === 'resolve'} onPress={() => run('resolve', async live => {
+              await Keyshoal.resolveConflict(login.id, v.version, login.stamp);
+              live();
+              setPassword(null);
+              await onResolved();
+            })} />
+        </View>
+      </Section>)}
+    </Page>
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Unlocked: devices and settings
+
+function Devices({ sync, paused, run, busy, error, notify, onPause, onResume, onLock }) {
+  const [code, setCode] = useState(null);
+  const hide = useRef(null);
+  useEffect(() => () => clearTimeout(hide.current), []);
+  useEffect(() => {
+    const change = AppState.addEventListener('change', next => { if (next !== 'active') setCode(null); });
+    return () => change.remove();
+  }, []);
+  const last = sync?.lastSyncMs ? new Date(sync.lastSyncMs).toLocaleTimeString() : null;
+  return <>
+    <AppBar title="Devices" large actions={<IconButton testID="lock" label="Lock" onPress={onLock} />} />
+    <Page testID="devices-screen">
+      <Banner text={error} />
+      <Section title="Sync" footer="Keyshoal finds your other devices on this Wi-Fi while it’s open and unlocked, and swaps encrypted changes with them. It stops when the app is locked or in the background.">
+        <Row title="Status" trailing={<SyncChip sync={sync} />} />
+        <Row title="Devices nearby" subtitle={sync ? String(sync.neighbors) + ' found · ' + sync.peers + ' synced in the last 30 s' : '–'} testID="devices-nearby" />
+        <Row title="Last synced" subtitle={last ?? 'Not yet in this session'} testID="devices-last" last />
+      </Section>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Button testID="sync-toggle" kind="tonal" style={{ flex: 1 }} label={paused ? 'Resume sync' : 'Pause sync'}
+          onPress={() => run('toggle', paused ? onResume : onPause)} />
+        <Button testID="sync-now" style={{ flex: 1 }} label="Sync now" disabled={paused}
+          onPress={() => run('syncNow', async () => { await Keyshoal.syncNow(); notify('Syncing with nearby devices…'); })} />
+      </View>
+      <Section title="Add a device" footer="On the new device, choose Join with a setup code and scan this QR or paste the code. It also needs your passphrase. The code never contains your recovery key, but treat it as private.">
+        {code ? <View style={{ alignItems: 'center', padding: 16, gap: 12 }}>
+          <Qr value={code} size={230} testID="setup-qr" accessibilityLabel="Keyshoal setup QR" />
+          <Body muted>Hides in 90 seconds.</Body>
+        </View> : null}
+        <View style={{ padding: 12, gap: 8 }}>
+          <Button testID="setup-qr-toggle" kind={code ? 'tonal' : 'filled'} label={code ? 'Hide setup QR' : 'Show setup QR'} onPress={() => {
+            clearTimeout(hide.current);
+            if (code) { setCode(null); return; }
+            run('setup', async live => {
+              const value = await Keyshoal.setupCode();
+              live();
+              setCode(value);
+              hide.current = setTimeout(() => setCode(null), SETUP_QR_MS);
+            });
+          }} />
+          <Button testID="setup-copy" kind="text" label="Copy setup code" onPress={() => run('copySetup', async live => {
+            await Keyshoal.copy(await Keyshoal.setupCode());
+            live();
+            notify('Setup code copied · clears in 30 s');
+          })} />
+        </View>
+      </Section>
+    </Page>
+  </>;
+}
+
+function Settings({ run, busy, error, onLock, setRoute, onShowKit }) {
+  const [status, setStatus] = useState(null);
+  useEffect(() => { Keyshoal.passphraseStatus().then(setStatus, () => {}); }, []);
+  const changed = status?.changedAtMs ? new Date(status.changedAtMs).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  return <>
+    <AppBar title="Settings" large />
+    <Page testID="settings-screen">
+      <Banner text={error} />
+      {status?.updatedFromSync && <Banner tone="info" testID="passphrase-synced" text="Your passphrase was changed on another device. Use the new one to unlock." />}
+      {status?.invalidChanges > 0 && <Body muted testID="passphrase-invalid">{status.invalidChanges === 1
+        ? 'One passphrase change from another device couldn’t be read and was ignored. Your next passphrase change replaces it.'
+        : status.invalidChanges + ' passphrase changes from other devices couldn’t be read and were ignored. Your next passphrase change replaces them.'}</Body>}
+      <Section title="Passphrase and recovery">
+        <Row testID="settings-change-passphrase" title="Change passphrase" subtitle={changed ? 'Set ' + changed : 'Syncs to your other devices'}
+          onPress={() => setRoute('changePassphrase')} />
+        <Row testID="settings-show-kit" title="Show Emergency Kit" subtitle="Print or save it again" onPress={() => run('kit', async live => {
+          const kit = await Keyshoal.emergencyKit();
+          live();
+          onShowKit(kit);
+        })} />
+        <Row testID="settings-rotate" title="Rotate recovery key" subtitle="If your kit was lost or seen by someone else" last
+          onPress={() => setRoute('rotate')} />
+      </Section>
+      <Section title="This device">
+        <Row testID="settings-lock" title="Lock now" subtitle="Keyshoal also locks after 5 minutes idle or in the background" onPress={onLock} last />
+      </Section>
+      <Body muted style={{ textAlign: 'center' }}>Keyshoal {safe(Keyshoal.coreVersion)} · core on this device</Body>
+    </Page>
+  </>;
+}
+
+const safe = fn => { try { return fn(); } catch { return ''; } };
+
+function ChangePassphrase({ run, busy, error, onBack, onDone }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const mismatch = confirm.length > 0 && confirm !== next;
+  return <>
+    <AppBar title="Change passphrase" onBack={onBack} />
+    <Page testID="change-screen" footer={<Button testID="change-submit" label="Change passphrase" busy={busy === 'change'}
+      disabled={!current || next.length < MIN_PASSPHRASE || next !== confirm}
+      onPress={() => run('change', async live => {
+        await Keyshoal.changePassphrase(current, next);
+        live();
+        setCurrent(''); setNext(''); setConfirm('');
+        onDone();
+      })} />}>
+      <Body muted>Your other devices get the new passphrase when they sync. Your Emergency Kit stays valid.</Body>
+      <Banner text={error} />
+      <Field testID="change-current" label="Current passphrase" secure value={current} onChangeText={setCurrent} maxLength={1024} />
+      <Field testID="change-new" label="New passphrase" secure value={next} onChangeText={setNext} maxLength={1024}
+        help={`At least ${MIN_PASSPHRASE} characters.`} />
+      <Field testID="change-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={setConfirm} maxLength={1024}
+        error={mismatch ? 'The passphrases don’t match.' : ''} />
+    </Page>
+  </>;
+}
+
+function Rotate({ run, busy, error, onBack, onDone }) {
+  const [pass, setPass] = useState('');
+  return <>
+    <AppBar title="Rotate recovery key" onBack={onBack} />
+    <Page testID="rotate-screen" footer={<Button testID="rotate-submit" kind="danger" label="Make a new vault and kit" busy={busy === 'rotate'}
+      disabled={!pass} onPress={() => run('rotate', async live => {
+        const result = await Keyshoal.rotateRecoveryKey(pass);
+        live();
+        setPass('');
+        await onDone(result);
+      })} />}>
+      <Banner tone="warn" text="This moves your logins into a new vault with a new recovery key, and shows a new Emergency Kit. Your other devices then have to delete their vault and join again." />
+      <Body muted>Do this if your Emergency Kit was lost or someone else saw it, or if you lost a device. Your old kit stops working.</Body>
+      <Banner text={error} />
+      <Field testID="rotate-pass" label="Passphrase" secure value={pass} onChangeText={setPass} maxLength={1024} />
+    </Page>
+  </>;
+}
+
+const st = StyleSheet.create({
+  logo: { width: 72, height: 72, borderRadius: android ? 20 : 18, alignItems: 'center', justifyContent: 'center' },
+  camera: { height: 300, borderRadius: 12, overflow: 'hidden' },
+  sheet: { padding: 18, borderRadius: 4, gap: 6, borderWidth: 1, borderColor: '#cfd6d2', elevation: 1, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 2 } },
+  sheetTitle: { fontSize: 18, fontWeight: '700' },
+  qrHidden: { width: 84, height: 84, borderWidth: 1, borderColor: '#cfd6d2', borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', borderRadius: 6 },
+  keyBox: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#8a948f', borderRadius: 4, paddingVertical: 10, paddingHorizontal: 6, columnGap: 10, rowGap: 6 },
+  group: { fontFamily: mono, fontSize: 17, fontWeight: '600', letterSpacing: 1, width: 56, textAlign: 'center' },
+  input4: { fontFamily: mono, fontSize: 20, letterSpacing: 3 },
+  iosAdd: { position: 'absolute', left: 16, right: 16, bottom: 12 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, height: android ? 56 : 44 },
 });
