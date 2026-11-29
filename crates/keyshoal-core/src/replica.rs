@@ -1,0 +1,465 @@
+//! One device's copy of a vault: its keys and its journal.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use zeroize::Zeroizing;
+
+use crate::{
+    Error, Random, Result,
+    crypto::{self, hex, sha256, unhex},
+    journal::{self, Event, EventId, Journal, Kind},
+    keys::{VaultId, VaultKeys},
+    limits::{MAX_LOGINS, MAX_TITLE_CHARS},
+    random::array,
+    record::{self, Catalogue, LoginFields, RecordId},
+};
+
+/// One login as a list shows it. It never holds the password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// 32 lowercase hex digits.
+    pub id: String,
+    pub title: String,
+    pub origin: String,
+    pub username: String,
+    /// The login has more than one current version.
+    pub conflict: bool,
+    /// Changes whenever the login's current versions change. A conflict
+    /// resolution must name the stamp the user saw.
+    pub stamp: String,
+}
+
+/// One current version of a conflicted login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variant {
+    /// 64 lowercase hex digits: the event ID.
+    pub version: String,
+    /// `None` when this version deletes the login.
+    pub catalogue: Option<Catalogue>,
+}
+
+/// The synced passphrase wrap (see `keyring`).
+pub const SETTING_PASSPHRASE: RecordId = setting_id(1);
+/// The vault's name and creation time.
+pub const SETTING_INFO: RecordId = setting_id(2);
+
+const fn setting_id(n: u8) -> RecordId {
+    let mut id = [0u8; 16];
+    id[15] = n;
+    id
+}
+
+/// The current value of a vault setting.
+#[derive(Debug, Clone)]
+pub struct SettingValue {
+    /// The event that holds it.
+    pub event: EventId,
+    pub changed_at_ms: u64,
+    pub payload: Zeroizing<Vec<u8>>,
+    /// Change times of competing values that lost to this one.
+    pub superseded: Vec<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Replica {
+    keys: Arc<VaultKeys>,
+    journal: Journal,
+}
+
+fn setting_aad(vault: &VaultId, id: &RecordId) -> Vec<u8> {
+    let mut out = crypto::label("setting");
+    out.extend_from_slice(vault);
+    out.extend_from_slice(id);
+    out
+}
+
+pub fn parse_record_id(id: &str) -> Result<RecordId> {
+    unhex::<16>(id)
+        .filter(|_| id.bytes().all(|b| !b.is_ascii_uppercase()))
+        .ok_or(Error::NotFound)
+}
+
+fn parse_version(id: &str) -> Result<EventId> {
+    unhex::<32>(id)
+        .filter(|_| id.bytes().all(|b| !b.is_ascii_uppercase()))
+        .ok_or(Error::Conflict("This version is no longer current."))
+}
+
+impl Replica {
+    /// An empty replica of the vault these keys belong to.
+    pub fn new(keys: Arc<VaultKeys>) -> Self {
+        Self {
+            keys,
+            journal: Journal::default(),
+        }
+    }
+
+    /// Opens a store file. Fails if the keys are for another vault or the file was changed.
+    pub fn open(keys: Arc<VaultKeys>, store: &[u8]) -> Result<Self> {
+        let journal = journal::decode_store(&keys, store)?;
+        Ok(Self { keys, journal })
+    }
+
+    /// The store file to write to disk.
+    pub fn store_bytes(&self) -> Vec<u8> {
+        journal::encode_store(&self.keys, &self.journal)
+    }
+
+    pub fn vault_id(&self) -> &VaultId {
+        self.keys.vault_id()
+    }
+    pub fn keys(&self) -> &Arc<VaultKeys> {
+        &self.keys
+    }
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+    /// SHA-256 of the event inventory. Equal digests mean equal replicas.
+    pub fn digest(&self) -> [u8; 32] {
+        self.journal.digest()
+    }
+
+    fn heads(&self, id: &RecordId) -> Result<&BTreeSet<EventId>> {
+        self.journal.heads().get(id).ok_or(Error::NotFound)
+    }
+
+    fn event(&self, id: &EventId) -> &Event {
+        self.journal
+            .get(id)
+            .expect("heads only name events in the journal")
+    }
+
+    fn stamp_of(heads: &BTreeSet<EventId>) -> String {
+        let joined: Vec<u8> = heads.iter().flatten().copied().collect();
+        hex(&sha256(&[&joined]))
+    }
+
+    /// The stamp of a login's current versions.
+    pub fn stamp(&self, id: &str) -> Result<String> {
+        Ok(Self::stamp_of(self.heads(&parse_record_id(id)?)?))
+    }
+
+    /// Every visible login, sorted by title and then ID. Deleted logins are
+    /// hidden unless a deletion competes with another version.
+    pub fn catalogue(&self) -> Result<Vec<Entry>> {
+        let mut items = Vec::new();
+        for (record, heads) in self.journal.heads() {
+            let visible = heads
+                .iter()
+                .map(|head| self.event(head))
+                .find(|event| !event.is_deletion());
+            if visible.is_none() && heads.len() == 1 {
+                continue;
+            }
+            let meta = match visible {
+                Some(event) => record::open_catalogue(&self.keys, record, event.catalogue_box())?,
+                None => Catalogue {
+                    title: "Deleted login".into(),
+                    origin: String::new(),
+                    username: String::new(),
+                },
+            };
+            items.push(Entry {
+                id: hex(record),
+                title: meta.title,
+                origin: meta.origin,
+                username: meta.username,
+                conflict: heads.len() > 1,
+                stamp: Self::stamp_of(heads),
+            });
+        }
+        items.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(items)
+    }
+
+    /// Logins whose title, origin or username contains the query, ignoring case.
+    pub fn search(&self, query: &str) -> Result<Vec<Entry>> {
+        let needle = query.trim().to_lowercase();
+        let mut items = self.catalogue()?;
+        if !needle.is_empty() {
+            items.retain(|item| {
+                [&item.title, &item.origin, &item.username]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+            });
+        }
+        Ok(items)
+    }
+
+    /// A login's current versions, without passwords.
+    pub fn variants(&self, id: &str) -> Result<Vec<Variant>> {
+        let record = parse_record_id(id)?;
+        self.heads(&record)?
+            .iter()
+            .map(|head| {
+                let event = self.event(head);
+                Ok(Variant {
+                    version: hex(head),
+                    catalogue: if event.is_deletion() {
+                        None
+                    } else {
+                        Some(record::open_catalogue(
+                            &self.keys,
+                            &record,
+                            event.catalogue_box(),
+                        )?)
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Opens a password. Without `version` the login must have one current version.
+    pub fn reveal(&self, id: &str, version: Option<&str>) -> Result<Zeroizing<String>> {
+        let record = parse_record_id(id)?;
+        let heads = self.heads(&record)?;
+        let chosen = match version {
+            Some(version) => {
+                let version = parse_version(version)?;
+                if !heads.contains(&version) {
+                    return Err(Error::Conflict("This version is no longer current."));
+                }
+                version
+            }
+            None if heads.len() == 1 => *heads.first().expect("one head"),
+            None => {
+                return Err(Error::Conflict(
+                    "Resolve or select a specific conflicting version.",
+                ));
+            }
+        };
+        let event = self.event(&chosen);
+        if event.is_deletion() {
+            return Err(if version.is_some() {
+                Error::Conflict("This version deletes the login.")
+            } else {
+                Error::NotFound
+            });
+        }
+        record::open_password(&self.keys, &record, event.password_box())
+    }
+
+    fn single_live_head(&self, record: &RecordId, verb: &'static str) -> Result<BTreeSet<EventId>> {
+        let heads = self.heads(record)?;
+        if heads.len() != 1 {
+            return Err(Error::Conflict(verb));
+        }
+        if self.event(heads.first().expect("one head")).is_deletion() {
+            return Err(Error::NotFound);
+        }
+        Ok(heads.clone())
+    }
+
+    fn append(&mut self, event: Event) -> Result<()> {
+        self.journal.merge([event]).map(|_| ())
+    }
+
+    /// Saves a new login (`id = None`) or a new version of one. Returns its ID.
+    pub fn save(
+        &mut self,
+        rng: &mut dyn Random,
+        fields: &LoginFields,
+        id: Option<&str>,
+    ) -> Result<String> {
+        let (record, parents) = match id {
+            Some(id) => {
+                let record = parse_record_id(id)?;
+                (
+                    record,
+                    self.single_live_head(
+                        &record,
+                        "Resolve the conflicting login before editing.",
+                    )?,
+                )
+            }
+            None => {
+                if self.catalogue_len() >= MAX_LOGINS {
+                    return Err(Error::Limit("The vault has too many logins."));
+                }
+                let mut record: RecordId = array(rng)?;
+                while self.journal.heads().contains_key(&record) {
+                    record = array(rng)?;
+                }
+                (record, BTreeSet::new())
+            }
+        };
+        let sealed = record::seal(rng, &self.keys, &record, fields)?;
+        self.append(Event::new(
+            &self.keys,
+            Kind::Login,
+            record,
+            &parents,
+            &sealed.catalogue,
+            &sealed.password,
+        )?)?;
+        Ok(hex(&record))
+    }
+
+    fn catalogue_len(&self) -> usize {
+        self.journal
+            .heads()
+            .values()
+            .filter(|heads| {
+                heads.len() > 1 || !self.event(heads.first().expect("non-empty")).is_deletion()
+            })
+            .count()
+    }
+
+    /// Deletes a login by appending a deletion of its current version.
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        let record = parse_record_id(id)?;
+        let parents =
+            self.single_live_head(&record, "Resolve the conflicting login before deleting.")?;
+        self.append(Event::new(
+            &self.keys,
+            Kind::Login,
+            record,
+            &parents,
+            &[],
+            &[],
+        )?)
+    }
+
+    /// Keeps one version of a conflicted login, which may be a deletion.
+    /// `stamp` must be the stamp the user saw, so a version that arrived
+    /// meanwhile is not dropped unseen.
+    pub fn resolve(&mut self, id: &str, version: &str, stamp: &str) -> Result<()> {
+        let record = parse_record_id(id)?;
+        let stale = Error::Conflict("These versions changed. Review the conflict again.");
+        let heads = self.heads(&record)?.clone();
+        let version = parse_version(version).map_err(|_| stale.clone())?;
+        if heads.len() < 2 || !heads.contains(&version) || Self::stamp_of(&heads) != stamp {
+            return Err(stale);
+        }
+        let chosen = self.event(&version);
+        let (catalogue, password) = (
+            chosen.catalogue_box().to_vec(),
+            chosen.password_box().to_vec(),
+        );
+        self.append(Event::new(
+            &self.keys,
+            Kind::Login,
+            record,
+            &heads,
+            &catalogue,
+            &password,
+        )?)
+    }
+
+    fn open_setting(&self, id: &RecordId, event: &Event) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        let err = Error::Damaged("Damaged vault setting.");
+        let plain = crypto::open(
+            &self.keys.setting,
+            &setting_aad(self.keys.vault_id(), id),
+            event.catalogue_box(),
+        )
+        .ok_or(err.clone())?;
+        if plain.len() < 8 {
+            return Err(err);
+        }
+        let changed = u64::from_be_bytes(plain[..8].try_into().expect("8 bytes"));
+        Ok((changed, Zeroizing::new(plain[8..].to_vec())))
+    }
+
+    /// The current value of a setting. When changes were concurrent, the one
+    /// with the latest change time wins, and then the greatest event ID.
+    pub fn setting(&self, id: &RecordId) -> Result<Option<SettingValue>> {
+        let Some(heads) = self.journal.settings().get(id) else {
+            return Ok(None);
+        };
+        let mut values = heads
+            .iter()
+            .map(|head| {
+                self.open_setting(id, self.event(head))
+                    .map(|(changed, payload)| (changed, *head, payload))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        values.sort_by_key(|value| (value.0, value.1));
+        let (changed_at_ms, event, payload) = values.pop().expect("a setting has a head");
+        Ok(Some(SettingValue {
+            event,
+            changed_at_ms,
+            payload,
+            superseded: values.iter().map(|value| value.0).collect(),
+        }))
+    }
+
+    /// Records a new value of a setting that replaces every current one.
+    pub fn put_setting(
+        &mut self,
+        rng: &mut dyn Random,
+        id: &RecordId,
+        changed_at_ms: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let mut plain = Zeroizing::new(changed_at_ms.to_be_bytes().to_vec());
+        plain.extend_from_slice(payload);
+        let sealed = crypto::seal(
+            rng,
+            &self.keys.setting,
+            &setting_aad(self.keys.vault_id(), id),
+            &plain,
+        )?;
+        if sealed.len() > crate::limits::MAX_BOX {
+            return Err(Error::Limit("This setting is too large."));
+        }
+        let parents = self.journal.settings().get(id).cloned().unwrap_or_default();
+        self.append(Event::new(
+            &self.keys,
+            Kind::Setting,
+            *id,
+            &parents,
+            &sealed,
+            &[],
+        )?)
+    }
+
+    /// Adds events from a peer. Returns how many were new.
+    pub fn merge(&mut self, events: Vec<Event>) -> Result<usize> {
+        self.journal.merge(events)
+    }
+
+    /// Every current, non-deleted version of every login, for recovery.
+    /// Each side of a conflict becomes its own login, with "(version N)" added
+    /// to its title.
+    pub fn current_logins(&self) -> Result<Vec<LoginFields>> {
+        let mut out = Vec::new();
+        for (record, heads) in self.journal.heads() {
+            let live: Vec<&Event> = heads
+                .iter()
+                .map(|head| self.event(head))
+                .filter(|event| !event.is_deletion())
+                .collect();
+            for (index, event) in live.iter().enumerate() {
+                let meta = record::open_catalogue(&self.keys, record, event.catalogue_box())?;
+                let suffix = if live.len() > 1 {
+                    format!(" (version {})", index + 1)
+                } else {
+                    String::new()
+                };
+                let keep = MAX_TITLE_CHARS - suffix.chars().count();
+                let title: String = meta
+                    .title
+                    .chars()
+                    .take(keep)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+                    + &suffix;
+                out.push(LoginFields {
+                    title,
+                    origin: meta.origin,
+                    username: meta.username,
+                    password: record::open_password(&self.keys, record, event.password_box())?,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
