@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3584e4"/>
+      <stop offset="1" stop-color="#1a5fb4"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c4f91"/>
+      <stop offset="1" stop-color="#143a6b"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="16" width="104" height="104" rx="22" fill="url(#side)"/>
+  <rect x="12" y="10" width="104" height="104" rx="22" fill="url(#sea)"/>
+  <path d="M12 86 q13 -8 26 0 t26 0 t26 0 t26 0 v6 q0 22 -22 22 h-60 q-22 0 -22 -22z" fill="#62a0ea" opacity=".55"/>
+  <path d="M12 96 q13 -8 26 0 t26 0 t26 0 t26 0 v-2 q0 20 -22 20 h-60 q-22 0 -22 -20z" fill="#99c1f1" opacity=".6"/>
+  <circle cx="64" cy="46" r="17" fill="#ffffff"/>
+  <path d="M57 56 h14 l5 30 h-24z" fill="#ffffff"/>
+  <circle cx="64" cy="46" r="6" fill="#1a5fb4"/>
+  <path d="M38 34 l-6 -3 l2 6z M90 34 l6 -3 l-2 6z" fill="#ffffff" opacity=".8"/>
+</svg>

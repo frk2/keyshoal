@@ -1,0 +1,30 @@
+[package]
+name = "keyshoal-gtk"
+description = "Keyshoal for Ubuntu and other GNOME desktops: GTK 4 and libadwaita on the Rust core."
+version.workspace = true
+edition.workspace = true
+# gtk-rs 0.22 (gtk4 0.11, libadwaita 0.9) needs Rust 1.92.
+rust-version = "1.92"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "keyshoal"
+path = "src/main.rs"
+
+[dependencies]
+keyshoal-ffi = { path = "../keyshoal-ffi", features = ["lan"] }
+# Ubuntu 24.04 LTS ships GTK 4.14 and libadwaita 1.5: use nothing newer.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5", "gtk_v4_10"] }
+pangocairo = "0.22"
+qrcode = { version = "0.14", default-features = false }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+rqrr = "0.11"
+
+[lints]
+workspace = true
