@@ -1,5 +1,5 @@
 // Android smoke test on one emulator, through the real UI of an installed
-// build made with KEYSHOAL_ALLOW_SCREENSHOTS=1: create a vault, save the
+// build made with -PkeyshoalAllowScreenshots=true: create a vault, save the
 // Emergency Kit as a PDF, pass the save check, add a login, lock and unlock,
 // change the passphrase, recover with the recovery key, lock on background,
 // and delete the vault. Screenshots go to $KEYSHOAL_EVIDENCE.
@@ -241,6 +241,24 @@ async function main() {
     await d.tap('kit-done');
   });
 
+  await step('Screen off while the print dialog shows the kit closes it and locks', async () => {
+    await d.tap('tab-settings');
+    await d.tap('settings-show-kit');
+    await d.tap('kit-print');
+    await d.waitFor('com.android.printspooler:id/destination_spinner', { timeout: 30_000, scroll: false });
+    await d.shell('input', 'keyevent', 'KEYCODE_SLEEP');
+    await new Promise(r => setTimeout(r, 2500));
+    await d.shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+    await d.shell('wm', 'dismiss-keyguard');
+    await new Promise(r => setTimeout(r, 1500));
+    const activities = await d.shell('dumpsys activity activities | grep -E "PrintActivity|app.keyshoal.vault" || true');
+    assert(!activities.includes('PrintActivity'), 'the print dialog is closed');
+    await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
+    await d.waitFor('unlock-screen', { scroll: false });
+    await d.screenshot('17-locked-after-screen-off');
+    await unlock(d, PASS_3);
+  });
+
   await step('Going to the background locks the vault', async () => {
     await d.shell('input', 'keyevent', 'KEYCODE_HOME');
     await new Promise(r => setTimeout(r, 1500));
@@ -253,10 +271,10 @@ async function main() {
     await d.waitFor('delete-screen', { scroll: false });
     assert(!(await d.enabled('delete-submit')), 'Delete is disabled before typing delete');
     await d.type('delete-confirm', 'delete');
-    await d.screenshot('17-delete');
+    await d.screenshot('18-delete');
     await d.tap('delete-submit');
     await d.waitFor('welcome-create', { scroll: false });
-    await d.screenshot('18-deleted');
+    await d.screenshot('19-deleted');
     // The core reports NoVault only when both of its files are gone.
     await d.launch();
     await d.waitFor('welcome-create', { scroll: false });

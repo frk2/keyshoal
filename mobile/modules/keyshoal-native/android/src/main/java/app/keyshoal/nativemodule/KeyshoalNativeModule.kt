@@ -2,14 +2,18 @@ package app.keyshoal.nativemodule
 
 import android.content.ClipData
 import android.content.ClipDescription
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.view.WindowManager
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -30,6 +34,8 @@ import uniffi.keyshoal_ffi.coreVersion
 import uniffi.keyshoal_ffi.generatePassword
 
 private const val CLEAR_AFTER_MS = 30_000L
+private const val IDLE_LOCK_MS = 5 * 60_000L
+private const val CHECK_MS = 5_000L
 private const val ALLOW_SCREENSHOTS = "app.keyshoal.ALLOW_SCREENSHOTS"
 
 /**
@@ -43,10 +49,14 @@ class KeyshoalNativeModule : Module() {
   private var nearby: NearbySync? = null
   private val main = Handler(Looper.getMainLooper())
   private var copied: ClipData? = null
+  /** When the clip was copied, in elapsedRealtime: it counts time asleep. */
+  private var copiedAt = 0L
   private var clipChangedSinceCopy = false
   private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
   /** Set while a print or share screen the app opened is in front: background then stops sync only. */
   @Volatile private var holding = false
+  private var holdSince = 0L
+  private var screenOff: BroadcastReceiver? = null
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -75,19 +85,82 @@ class KeyshoalNativeModule : Module() {
     activity.runOnUiThread { activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
   }
 
-  /** Locks the vault and stops nearby sync, as when the app leaves the foreground. */
+  /**
+   * Locks the vault, stops nearby sync and deletes kit PDFs from the cache.
+   * Print, share and file screens open over the app in its own task and may
+   * show the Emergency Kit: if another app's screen is on top of the task,
+   * the whole task is finished so nothing of the kit stays on screen.
+   * JavaScript hears `onLock` and clears its screens.
+   */
   private fun lockNow() {
     nearby?.stop()
     keyshoal?.lock()
+    removeCachedPdfs()
+    holding = false
+    main.removeCallbacks(holdWatch)
+    if (foreignScreenOnTop()) {
+      appContext.currentActivity?.let { activity -> activity.runOnUiThread { activity.finishAndRemoveTask() } }
+    }
+    runCatching { sendEvent("onLock") }
+  }
+
+  private fun foreignScreenOnTop(): Boolean = runCatching {
+    val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+    manager.appTasks.any { task ->
+      val top = task.taskInfo?.topActivity
+      top != null && top.packageName != context.packageName
+    }
+  }.getOrDefault(false)
+
+  private fun removeCachedPdfs() {
+    runCatching {
+      context.cacheDir.walkTopDown().filter { it.isFile && it.name.endsWith(".pdf") }.forEach { it.delete() }
+    }
+  }
+
+  /** While a sheet is open, the idle limit still applies, counted in real time. */
+  private val holdWatch = object : Runnable {
+    override fun run() {
+      if (!holding) return
+      if (SystemClock.elapsedRealtime() - holdSince > IDLE_LOCK_MS) lockNow() else main.postDelayed(this, CHECK_MS)
+    }
+  }
+
+  private fun watchScreen() {
+    if (screenOff != null) return
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_SCREEN_OFF) lockNow()
+      }
+    }
+    val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+    if (Build.VERSION.SDK_INT >= 33) {
+      context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    } else {
+      context.registerReceiver(receiver, filter)
+    }
+    screenOff = receiver
   }
 
   override fun definition() = ModuleDefinition {
     Name("KeyshoalNative")
 
-    OnCreate { protectWindow() }
-    OnActivityEntersForeground { protectWindow() }
+    Events("onLock")
+
+    // The screen turning off (sleep, power button, device lock) always locks,
+    // even with a print or share sheet open.
+    OnCreate {
+      protectWindow()
+      runCatching { watchScreen() }
+    }
+    OnActivityEntersForeground {
+      protectWindow()
+      expireClip()
+    }
     OnActivityEntersBackground { if (holding) nearby?.stop() else lockNow() }
     OnDestroy {
+      screenOff?.let { runCatching { context.unregisterReceiver(it) } }
+      screenOff = null
       nearby?.stop()
       keyshoal?.lock()
     }
@@ -110,7 +183,14 @@ class KeyshoalNativeModule : Module() {
       nearby?.wake()
     }
     AsyncFunction("lock") { lockNow() }
-    Function("holdLock") { hold: Boolean -> holding = hold }
+    Function("holdLock") { hold: Boolean ->
+      holding = hold
+      main.removeCallbacks(holdWatch)
+      if (hold) {
+        holdSince = SystemClock.elapsedRealtime()
+        main.postDelayed(holdWatch, CHECK_MS)
+      }
+    }
     AsyncFunction("deleteVault") {
       nearby?.stop()
       wrap { core().deleteVault() }
@@ -217,24 +297,40 @@ class KeyshoalNativeModule : Module() {
     clipListener?.let { clipboard.removePrimaryClipChangedListener(it) }
     clipboard.setPrimaryClip(clip)
     copied = clip
+    copiedAt = SystemClock.elapsedRealtime()
     clipChangedSinceCopy = false
     // Registered after our own change, so it fires only for later copies.
     val listener = ClipboardManager.OnPrimaryClipChangedListener { clipChangedSinceCopy = true }
     main.post { clipboard.addPrimaryClipChangedListener(listener) }
     clipListener = listener
-    main.removeCallbacksAndMessages(clipboard)
-    main.postAtTime({
-      clipboard.removePrimaryClipChangedListener(listener)
-      if (clipListener === listener) clipListener = null
-      if (copied === clip && !clipChangedSinceCopy) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-          clipboard.clearPrimaryClip()
-        } else {
-          clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-        }
+    main.removeCallbacks(clipWatch)
+    main.postDelayed(clipWatch, CHECK_MS)
+  }
+
+  /** Checks in real time (elapsedRealtime counts sleep), so time asleep counts toward the 30 s. */
+  private val clipWatch = object : Runnable {
+    override fun run() {
+      if (copied == null) return
+      if (!expireClip()) main.postDelayed(this, CHECK_MS)
+    }
+  }
+
+  /** Clears our clip once it is 30 s old, unless something else was copied since. True when done. */
+  private fun expireClip(): Boolean {
+    val clip = copied ?: return true
+    if (SystemClock.elapsedRealtime() - copiedAt < CLEAR_AFTER_MS) return false
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipListener?.let { clipboard.removePrimaryClipChangedListener(it) }
+    clipListener = null
+    if (copied === clip && !clipChangedSinceCopy) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        clipboard.clearPrimaryClip()
+      } else {
+        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
       }
-      if (copied === clip) copied = null
-    }, clipboard, android.os.SystemClock.uptimeMillis() + CLEAR_AFTER_MS)
+    }
+    copied = null
+    return true
   }
 
   /** Deletes a file that expo-print wrote into this app's cache, such as a kit PDF. */

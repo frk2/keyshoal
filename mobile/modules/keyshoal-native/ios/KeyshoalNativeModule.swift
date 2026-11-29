@@ -11,8 +11,6 @@ public final class KeyshoalNativeModule: Module {
     private let queue = DispatchQueue(label: "app.keyshoal.core", qos: .userInitiated)
     private var keyshoal: Keyshoal?
     private var nearby: NearbySync?
-    /// Set while a print or share sheet the app opened is in front: background then stops sync only.
-    private var holding = false
 
     private func core() throws -> Keyshoal {
         if let keyshoal { return keyshoal }
@@ -28,9 +26,22 @@ public final class KeyshoalNativeModule: Module {
         return made
     }
 
+    /// Locks the vault, stops nearby sync, closes any share or print sheet
+    /// (they may show the Emergency Kit) and deletes kit PDFs from the cache.
+    /// JavaScript hears `onLock` and clears its screens.
     private func lockNow() {
         nearby?.stop()
         keyshoal?.lock()
+        removeCachedPdfs()
+        DispatchQueue.main.async {
+            UIPrintInteractionController.shared.dismiss(animated: false)
+            for scene in UIApplication.shared.connectedScenes {
+                for window in (scene as? UIWindowScene)?.windows ?? [] {
+                    window.rootViewController?.presentedViewController?.dismiss(animated: false)
+                }
+            }
+        }
+        sendEvent("onLock")
     }
 
     public func definition() -> ModuleDefinition {
@@ -43,10 +54,13 @@ public final class KeyshoalNativeModule: Module {
             SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
         }
 
+        Events("onLock")
+
+        // Share and print sheets stay in the app on iOS, so going to the
+        // background (home, app switch, device lock or sleep) always locks.
         OnAppEntersBackground { [weak self] in
             guard let self else { return }
-            let hold = self.holding
-            self.queue.async { if hold { self.nearby?.stop() } else { self.lockNow() } }
+            self.queue.async { self.lockNow() }
         }
         OnDestroy { [weak self] in self?.lockNow() }
 
@@ -79,7 +93,8 @@ public final class KeyshoalNativeModule: Module {
             self.nearby?.wake()
         }.runOnQueue(queue)
         AsyncFunction("lock") { () -> Void in self.lockNow() }.runOnQueue(queue)
-        Function("holdLock") { (hold: Bool) in self.holding = hold }
+        // Android only: there, print and share sheets put the app in the background.
+        Function("holdLock") { (_: Bool) in }
         AsyncFunction("deleteVault") { () throws in
             self.nearby?.stop()
             try wrap { try self.core().deleteVault() }
@@ -220,8 +235,21 @@ private func dataDirectory() throws -> URL {
     return directory
 }
 
+/// Info.plist's KeyshoalAllowScreenshots is $(KEYSHOAL_ALLOW_SCREENSHOTS): YES
+/// only in UI-test builds, empty otherwise.
 private func allowsScreenshots() -> Bool {
-    Bundle.main.object(forInfoDictionaryKey: "KeyshoalAllowScreenshots") as? Bool ?? false
+    let value = Bundle.main.object(forInfoDictionaryKey: "KeyshoalAllowScreenshots")
+    if let flag = value as? Bool { return flag }
+    return (value as? String)?.uppercased() == "YES"
+}
+
+private func removeCachedPdfs() {
+    let fm = FileManager.default
+    guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first,
+          let files = fm.enumerator(at: caches, includingPropertiesForKeys: nil) else { return }
+    for case let file as URL in files where file.pathExtension.lowercased() == "pdf" {
+        try? fm.removeItem(at: file)
+    }
 }
 
 private func kitRecord(_ kit: EmergencyKit) -> [String: Any] {

@@ -178,7 +178,8 @@ export function NavBar({ tabs, current, onChange }) {
       const on = tab.key === current;
       return <Pressable key={tab.key} testID={'tab-' + tab.key} accessibilityRole="tab" accessibilityState={{ selected: on }}
         accessibilityLabel={tab.label} onPress={() => onChange(tab.key)} style={s.navItem}>
-        <View style={[s.navIndicator, android && on && { backgroundColor: c.secondaryContainer }]}>
+        {/* Always give it a background: Android drops the corner radius when one is added later. */}
+        <View style={[s.navIndicator, { backgroundColor: android && on ? c.secondaryContainer : 'transparent' }]}>
           <Text style={{ fontSize: 18, color: on ? (android ? c.onSecondaryContainer : c.primary) : c.onSurfaceVariant }}>{tab.glyph}</Text>
           {!!tab.badge && <View style={[s.badge, { backgroundColor: c.error }]}><Text style={{ color: c.onError, fontSize: 10, fontWeight: '700' }}>{tab.badge}</Text></View>}
         </View>

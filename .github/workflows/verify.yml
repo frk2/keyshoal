@@ -105,9 +105,6 @@ jobs:
       - name: Build the Rust core as an XCFramework, with its Swift bindings
         run: npm -w @keyshoal/mobile run rust:ios
       - name: Generate the iOS project
-        # Screenshots allowed: the simulator smoke test captures the screen.
-        env:
-          KEYSHOAL_ALLOW_SCREENSHOTS: '1'
         run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform ios --no-install
       - run: pod install
         working-directory: mobile/ios
@@ -160,7 +157,7 @@ jobs:
       - name: Install the NDK, platform and emulator
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-37.0" \
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmdline-tools;latest" "ndk;$NDK_VERSION" "platforms;android-37.0" \
             "build-tools;37.0.0" emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
@@ -169,9 +166,6 @@ jobs:
       - name: Build the Rust core for arm64-v8a and x86_64, and its Kotlin bindings
         run: npm -w @keyshoal/mobile run rust:android
       - name: Generate the Android project
-        # Screenshots allowed: the smoke tests capture the screen. Other builds keep FLAG_SECURE.
-        env:
-          KEYSHOAL_ALLOW_SCREENSHOTS: '1'
         run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform android --no-install
       - name: Build the APK (release build type, signed with the debug key)
         working-directory: mobile/android
@@ -179,9 +173,14 @@ jobs:
       - name: Collect the APK
         run: |
           mkdir -p dist
-          cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/keyshoal-android-test.apk
-          unzip -l dist/keyshoal-android-test.apk | grep -E 'lib/(arm64-v8a|x86_64)/libkeyshoal_ffi.so'
-          (cd dist && sha256sum keyshoal-android-test.apk > SHA256SUMS)
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/keyshoal-android.apk
+          unzip -l dist/keyshoal-android.apk | grep -E 'lib/(arm64-v8a|x86_64)/libkeyshoal_ffi.so'
+          (cd dist && sha256sum keyshoal-android.apk > SHA256SUMS)
+      - name: Build the same APK with screen capture allowed, for the UI tests only
+        working-directory: mobile/android
+        run: |
+          ./gradlew assembleRelease -PkeyshoalAllowScreenshots=true --console=plain --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/keyshoal-android-screenshots.apk"
       - name: Start two emulators
         env:
           KEYSHOAL_EMULATOR_LOGS: ${{ runner.temp }}
@@ -190,7 +189,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          sh mobile/tests/android-emulators.sh dist/keyshoal-android-test.apk 2 "$SYSTEM_IMAGE"
+          sh mobile/tests/android-emulators.sh "$RUNNER_TEMP/keyshoal-android-screenshots.apk" 2 "$SYSTEM_IMAGE"
       - name: Smoke test on one emulator
         run: |
           set -o pipefail
@@ -200,6 +199,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          mkdir -p "$KEYSHOAL_EVIDENCE"
           node mobile/tests/android-sync.mjs emulator-5554 emulator-5556 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-sync.log"
       - name: Check the screenshots
         if: ${{ !cancelled() }}
@@ -208,14 +208,23 @@ jobs:
             android-01-welcome android-02-create android-03-kit android-04-check android-05-vault-empty \
             android-06-detail android-07-detail-revealed android-08-list android-09-devices android-10-unlock \
             android-11-unlock-wrong android-12-settings android-13-change-passphrase android-14-forgot \
-            android-15-recovered android-16-kit-again android-17-delete android-18-deleted \
+            android-15-recovered android-16-kit-again android-17-locked-after-screen-off android-18-delete android-19-deleted \
             sync-b-01-join sync-b-02-synced-list sync-a-03-devices-synced sync-a-04-paused sync-b-05-conflict-list \
             sync-a-06-conflict-chooser sync-a-07-resolved sync-b-08-converged sync-b-09-passphrase-synced sync-a-10-list-from-b
+      - name: The shipped APK keeps FLAG_SECURE (its screen captures blank)
+        if: ${{ !cancelled() }}
+        run: |
+          adb -s emulator-5554 install -r dist/keyshoal-android.apk
+          adb -s emulator-5554 shell pm clear app.keyshoal.vault
+          adb -s emulator-5554 shell am start -W -n app.keyshoal.vault/.MainActivity
+          sleep 5
+          adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/protected.png"
+          node mobile/tests/check-screens.mjs --blank "$RUNNER_TEMP" protected
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: keyshoal-android
           path: |
-            dist/keyshoal-android-test.apk
+            dist/keyshoal-android.apk
             dist/SHA256SUMS
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -105,28 +105,38 @@ function Vault() {
   }, [setError]);
 
   const lock = useCallback(() => {
+    lastActive.current = 0;
     reset();
     setPhase(current => (current === 'unlocked' ? 'locked' : current));
     Keyshoal.lock().catch(() => {});
   }, [reset]);
 
+  // The timer can't count time the app was suspended, so compare the clock as well.
+  const lastActive = useRef(0);
   const touch = useCallback(() => {
+    lastActive.current = Date.now();
     clearTimeout(idle.current);
     idle.current = setTimeout(lock, IDLE_LOCK_MS);
   }, [lock]);
 
   // Print and share sheets put the app in the background; keep the vault
   // unlocked for them (sync still stops) unless they outlast the idle limit.
+  // On iOS they stay inside the app, so nothing changes there. The screen
+  // turning off still locks, and a lock closes the sheet (native side).
   const withExternal = useCallback(async work => {
+    if (Platform.OS !== 'android') return work();
     const started = Date.now();
+    const version = generation.current;
     external.current = started;
     Keyshoal.holdLock(true);
     try { return await work(); }
     finally {
       Keyshoal.holdLock(false);
       external.current = null;
-      if (Date.now() - started > IDLE_LOCK_MS) lock();
-      else { touch(); if (!pausedRef.current) Keyshoal.syncStart().catch(() => {}); }
+      if (version === generation.current) {
+        if (Date.now() - started > IDLE_LOCK_MS) lock();
+        else { touch(); if (!pausedRef.current) Keyshoal.syncStart().catch(() => {}); }
+      }
     }
   }, [lock, touch]);
 
@@ -146,9 +156,16 @@ function Vault() {
     });
     const change = AppState.addEventListener('change', next => {
       if (next === 'background' && !external.current) lock();
+      if (next === 'active' && lastActive.current && Date.now() - lastActive.current > IDLE_LOCK_MS) lock();
     });
-    return () => change.remove();
-  }, [lock, setError]);
+    // The native side locks on its own when the app goes to the background
+    // or the screen turns off; clear every screen that may hold a secret.
+    const locked = Keyshoal.addLockListener(() => {
+      reset();
+      setPhase(current => (current === 'unlocked' ? 'locked' : current));
+    });
+    return () => { change.remove(); locked.remove(); };
+  }, [lock, reset, setError]);
 
   // While unlocked: poll sync status, and reload the list when sync brought changes.
   useEffect(() => {

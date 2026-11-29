@@ -63,5 +63,8 @@ export const syncNow = () => native.syncNow();
 /** { mode: paused|stopped|offline|synced|pending|unavailable, peers, matched, lastSyncMs, revision, running, neighbors } */
 export const syncStatus = () => native.syncStatus();
 
+/** Called when the native side locks: background, screen off, or an idle print sheet. */
+export const addLockListener = listener => module.addListener('onLock', listener);
+
 export const copy = text => native.copy(text);
 export const removeCacheFile = uri => native.removeCacheFile(uri);

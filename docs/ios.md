@@ -44,14 +44,14 @@ credentials.
   The JS-core preview's `mobile.vault` in the same folder is removed on first
   launch; the v3 format does not read it.
 - Screen capture protection (expo-screen-capture) blanks screenshots and
-  recordings and covers the app switcher. Builds made with
-  `KEYSHOAL_ALLOW_SCREENSHOTS=1` at prebuild leave it off; only the UI tests
-  use them.
+  recordings and covers the app switcher. Only a build made with
+  `xcodebuild … KEYSHOAL_ALLOW_SCREENSHOTS=YES` leaves it off, for UI tests.
 - Copied passwords and setup codes are local to the device and expire after
   30 seconds.
-- The vault locks after 5 minutes idle and when the app goes to the
-  background, except while a print or share sheet for the Emergency Kit is
-  open.
+- The vault locks after 5 minutes idle (counting time the app was
+  suspended) and whenever the app goes to the background, which includes
+  the device locking or sleeping. A lock closes any share or print sheet
+  that may show the Emergency Kit and deletes cached kit PDFs.
 
 ## Nearby sync
 

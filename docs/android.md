@@ -17,27 +17,33 @@ npm -w @keyshoal/mobile run rust:android     # .so files and Kotlin bindings int
 cd mobile
 npx expo prebuild --platform android --no-install
 cd android && ./gradlew assembleRelease      # app/build/outputs/apk/release/app-release.apk
+# For the UI tests: the same build with screen capture allowed
+./gradlew assembleRelease -PkeyshoalAllowScreenshots=true
 ```
 
 The Rust core is built for `arm64-v8a` (phones) and `x86_64` (the emulator)
 only, and the app is limited to those two ABIs. The release build type is
 signed with the debug key, so the APK installs with `adb install` but is not
-for a store. The CI job **android** publishes it as `keyshoal-android-test`.
+for a store. The CI job **android** publishes the protected build as
+`keyshoal-android.apk`; the screenshot build is used only by the tests.
 
 ## Data and privacy
 
 - The core owns `filesDir/keyshoal`: the vault file and this device's key
   file. Android backup is off (`allowBackup="false"`).
 - The window has `FLAG_SECURE`, so screenshots, screen recording and the
-  recents thumbnail show nothing. Builds made with
-  `KEYSHOAL_ALLOW_SCREENSHOTS=1` at prebuild leave it off; only the UI tests
-  use them.
+  recents thumbnail show nothing. Only a build made with
+  `./gradlew assembleRelease -PkeyshoalAllowScreenshots=true` leaves it off;
+  the UI tests use that build, and CI checks that the other one captures
+  blank.
 - Copying a password or setup code marks the clip sensitive and clears it
   after 30 seconds unless something else was copied since.
-- The vault locks after 5 minutes idle and when the app goes to the
-  background. Print and share sheets the app opens for the Emergency Kit are
-  the exception: they stop sync but keep the vault unlocked until you return,
-  unless they stay open past the idle limit.
+- The vault locks after 5 minutes idle, when the app goes to the background
+  and when the screen turns off. Idle and clipboard times count time the
+  device slept. Print and share sheets the app opens for the Emergency Kit
+  put it in the background but keep the vault unlocked until you return; the
+  screen turning off or 5 minutes in the sheet lock it and close the sheet
+  (the app's task is finished), and cached kit PDFs are deleted.
 
 ## Nearby sync and permissions
 
@@ -58,7 +64,7 @@ incoming connections. See [Local network permission](https://developer.android.c
 
 `mobile/tests/android-driver.mjs` drives the installed app through `adb` and
 `uiautomator`. React Native `testID`s appear as resource IDs; the app has no
-test hooks. Build with `KEYSHOAL_ALLOW_SCREENSHOTS=1` for these tests.
+test hooks. Install the build made with `-PkeyshoalAllowScreenshots=true`.
 
 ```sh
 KEYSHOAL_EVIDENCE=build/android-evidence node mobile/tests/android-smoke.mjs emulator-5554
@@ -69,7 +75,9 @@ KEYSHOAL_EVIDENCE=build/android-evidence node mobile/tests/android-sync.mjs emul
   through the system print dialog to Downloads (then deleted); the save check
   with wrong and right groups; a login with reveal; lock, a wrong passphrase,
   unlock; change passphrase; forgot passphrase with the recovery key (same
-  vault, same logins); the kit again; lock on background; delete vault.
+  vault, same logins); the kit again; the screen turning off while the print
+  dialog shows the kit (the dialog closes and the vault locks); lock on
+  background; delete vault.
 - **Sync** (two emulators on the emulator's shared virtual Wi-Fi, emulator
   36.5 or later): join with the setup QR (decoded from an unsaved capture),
   sync, an offline conflict resolved on one device and converged on the
