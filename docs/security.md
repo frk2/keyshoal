@@ -89,7 +89,7 @@ The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` wi
 - One exchange is three XChaCha20-Poly1305 packets (hello, offer, fill) under the sync key. Each is bound to the vault ID and to a hash of the packets before it, so a packet cannot be replayed into another exchange.
 - After one exchange both sides hold the union. Each packet's size is checked before it is decrypted.
 - Desktop discovery is DNS-SD `_keyshoal-v3._tcp`, with the address, frame and time limits of the JS transport. Mobile apps use their own discovery and move the same packets.
-- A whole exchange must finish within 30 s. A neighbour that fails 3 exchanges in a row is dropped for 10 minutes. Listening and advertising stop while the vault is locked.
+- A whole exchange must finish within 30 s. A neighbour that fails 3 exchanges in a row is dropped for 10 minutes. Listening and advertising stop while the vault is locked. Lock drops the keys before the transport stops, and a stopping transport answers nothing.
 - As before, this is vault-group authentication without forward secrecy. Any device with the root key is a full member.
 
 **Implementation**
@@ -98,5 +98,5 @@ The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` wi
 - Keys, passphrases and recovery keys are held in `zeroize`/`secrecy` types that clear on drop, and are built in place without stack copies. They print as `..` in debug output, as do `LoginInput`'s password and the Emergency Kit's recovery key in the FFI records.
 - `keyshoal-core` and `keyshoal-net` have `#![forbid(unsafe_code)]`. The UniFFI layer generates the only `unsafe` code.
 - A password crosses the FFI boundary only through `reveal` and `fill_answer`, and leaves Rust's control there. The foreign runtime (Swift, Kotlin, C#) does not guarantee erasure.
-- Files are written to a new, exclusively created temporary file with a random name, flushed and renamed. A change of vault ID goes through a pending key file. A sync step is all or nothing. See spec.md, “Files on a device”.
+- Files are written to a new, exclusively created temporary file with a random name, flushed and renamed. They are read without following links, and only as regular files. A change of vault ID goes through a pending key file. A sync step is all or nothing. See spec.md, “Files on a device”.
 - Not covered: rollback by replacing both files with older authentic copies, compaction of the journal, and secure erasure of old ciphertext on disk.

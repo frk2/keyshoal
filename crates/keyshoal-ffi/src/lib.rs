@@ -288,7 +288,8 @@ struct Inner {
     last_sync_ms: Option<u64>,
     passphrase_from_sync: bool,
     lan_unavailable: bool,
-    lan_running: bool,
+    #[cfg(feature = "lan")]
+    lan_generation: u64,
     lan_neighbors: u32,
 }
 
@@ -363,6 +364,16 @@ pub struct Keyshoal {
     /// The app called `lan_start` and not `lan_stop`.
     #[cfg(feature = "lan")]
     lan_wanted: std::sync::atomic::AtomicBool,
+    /// A transport is running (the `lan` slot is full).
+    #[cfg(feature = "lan")]
+    lan_active: std::sync::atomic::AtomicBool,
+    /// The DNS-SD instance name, kept for the life of this object so that a
+    /// pause and resume looks like the same peer to the others.
+    #[cfg(feature = "lan")]
+    lan_instance: String,
+    /// The background thread stopping the previous transport, if any.
+    #[cfg(feature = "lan")]
+    lan_stopping: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Keyshoal {
@@ -393,12 +404,27 @@ impl Keyshoal {
     }
 
     /// Stops the LAN transport, if running, with no lock held while it stops.
+    /// Stops the LAN transport, if running, without blocking the caller:
+    /// unregistering from DNS-SD and joining its threads can take a couple
+    /// of seconds, so that happens on a background thread. A stopping
+    /// transport answers nothing, because its host finds no open vault or a
+    /// newer generation.
     fn lan_down(&self) {
         #[cfg(feature = "lan")]
         {
             let running = self.lan.lock().unwrap_or_else(|p| p.into_inner()).take();
+            self.lan_active
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(lan) = running {
-                lan.stop();
+                self.lock_inner().lan_neighbors = 0;
+                // If no thread can be made, the closure and the `Lan` in it are
+                // dropped here, and dropping a `Lan` stops it.
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("keyshoal-lan-stop".into())
+                    .spawn(move || lan.stop())
+                {
+                    *self.lan_stopping.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+                }
             }
         }
     }
@@ -409,14 +435,36 @@ impl Keyshoal {
         if slot.is_some() {
             return Ok(());
         }
+        // The new transport re-uses the instance name, so let the old one
+        // finish sending its DNS-SD goodbye first. The stopping thread takes
+        // only `inner`, so waiting while holding `lan` keeps the lock order.
+        let stopping = self
+            .lan_stopping
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(handle) = stopping {
+            let _ = handle.join();
+        }
         // Lan::start reports `Started` to the host, which takes `inner`:
-        // allowed, because `lan` comes first in the lock order.
+        // allowed, because `lan` comes first in the lock order. Events from an
+        // older transport that is still stopping carry an older generation.
+        let generation = {
+            let mut inner = self.lock_inner();
+            inner.lan_generation += 1;
+            inner.lan_generation
+        };
         match keyshoal_net::Lan::start(
-            Arc::new(lan::Host(Arc::downgrade(&self.inner))),
-            keyshoal_net::LanOptions::default(),
+            Arc::new(lan::Host(Arc::downgrade(&self.inner), generation)),
+            keyshoal_net::LanOptions {
+                instance: Some(self.lan_instance.clone()),
+                ..Default::default()
+            },
         ) {
             Ok(started) => {
                 *slot = Some(started);
+                self.lan_active
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
             Err(error) => {
@@ -447,13 +495,20 @@ impl Keyshoal {
                 last_sync_ms: None,
                 passphrase_from_sync: false,
                 lan_unavailable: false,
-                lan_running: false,
+                #[cfg(feature = "lan")]
+                lan_generation: 0,
                 lan_neighbors: 0,
             })),
             #[cfg(feature = "lan")]
             lan: Mutex::new(None),
             #[cfg(feature = "lan")]
             lan_wanted: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "lan")]
+            lan_active: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "lan")]
+            lan_instance: keyshoal_net::instance_name(),
+            #[cfg(feature = "lan")]
+            lan_stopping: Mutex::new(None),
         }))
     }
 
@@ -564,23 +619,30 @@ impl Keyshoal {
     /// Forgets the keys in memory. LAN sync stops advertising until the next
     /// unlock, and restarts then if `lan_start` was called.
     pub fn lock(&self) {
+        // Drop (and so zeroize) the keys first: from here on no fill or sync
+        // is answered. LAN then stops in the background.
+        {
+            let mut inner = self.lock_inner();
+            inner.session = None;
+            inner.peers.clear();
+            inner.revision += 1;
+        }
         self.lan_down();
-        let mut inner = self.lock_inner();
-        inner.session = None;
-        inner.peers.clear();
-        inner.revision += 1;
     }
 
     /// Locks and removes this device's vault file and key file.
     pub fn delete_vault(&self) -> Result<()> {
-        self.lan_down();
         // One lock for both steps, so no unlock or sync can write in between.
-        let mut inner = self.lock_inner();
-        inner.session = None;
-        inner.peers.clear();
-        inner.revision += 1;
-        inner.files.delete()?;
-        Ok(())
+        // The keys are dropped before LAN stops, in the background.
+        let deleted = {
+            let mut inner = self.lock_inner();
+            inner.session = None;
+            inner.peers.clear();
+            inner.revision += 1;
+            inner.files.delete()
+        };
+        self.lan_down();
+        Ok(deleted?)
     }
 
     /// Changes the passphrase. It syncs, so every device keeps one passphrase.
@@ -808,8 +870,11 @@ impl Keyshoal {
             .collect();
         let matched = recent.iter().filter(|p| p.matched).count() as u32;
         let peers = recent.len() as u32;
-        // Read from `inner` only: taking `lan` here would invert the lock order.
-        let lan_running = inner.lan_running;
+        // An atomic, not the `lan` mutex: taking `lan` here would invert the lock order.
+        #[cfg(feature = "lan")]
+        let lan_running = self.lan_active.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "lan"))]
+        let lan_running = false;
         let mode = if inner.session.is_none() {
             SyncMode::Paused
         } else if inner.lan_unavailable {
@@ -934,7 +999,8 @@ mod lan {
     use super::*;
     use keyshoal_net::{LanEvent, PeerHost, PeerSession};
 
-    pub(super) struct Host(pub Weak<Mutex<Inner>>);
+    /// The vault state, and the generation of the transport this host serves.
+    pub(super) struct Host(pub Weak<Mutex<Inner>>, pub u64);
 
     struct Peer(Driver);
 
@@ -957,6 +1023,9 @@ mod lan {
         fn initiate(&self, peer: &str) -> Option<Box<dyn PeerSession>> {
             let inner = self.0.upgrade()?;
             let guard = inner.lock().ok()?;
+            if guard.lan_generation != self.1 {
+                return None;
+            }
             let session =
                 CoreSyncSession::initiate(&guard.session.as_ref()?.replica, &mut OsRandom).ok()?;
             Some(Box::new(Peer(Driver {
@@ -968,6 +1037,9 @@ mod lan {
         fn respond(&self) -> Option<Box<dyn PeerSession>> {
             let inner = self.0.upgrade()?;
             let guard = inner.lock().ok()?;
+            if guard.lan_generation != self.1 {
+                return None;
+            }
             let session = CoreSyncSession::respond(&guard.session.as_ref()?.replica);
             Some(Box::new(Peer(Driver {
                 inner: self.0.clone(),
@@ -980,15 +1052,12 @@ mod lan {
                 return;
             };
             let mut inner = inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.lan_generation != self.1 {
+                return; // An older transport that is still stopping.
+            }
             match event {
-                LanEvent::Started { .. } => {
-                    inner.lan_unavailable = false;
-                    inner.lan_running = true;
-                }
-                LanEvent::Stopped => {
-                    inner.lan_running = false;
-                    inner.lan_neighbors = 0;
-                }
+                LanEvent::Started { .. } => inner.lan_unavailable = false,
+                LanEvent::Stopped => inner.lan_neighbors = 0,
                 LanEvent::Unavailable(_) => inner.lan_unavailable = true,
                 LanEvent::Neighbors(n) => inner.lan_neighbors = n as u32,
             }

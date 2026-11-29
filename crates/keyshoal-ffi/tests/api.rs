@@ -469,3 +469,114 @@ fn polling_status_while_starting_and_stopping_lan_does_not_deadlock() {
             .expect("deadlock: a thread did not finish");
     }
 }
+
+#[cfg(feature = "lan")]
+#[test]
+fn lock_and_delete_drop_the_keys_at_once_and_stop_lan_in_the_background() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    app.lan_start().unwrap();
+    assert!(app.sync_status().lan_running);
+    let started = std::time::Instant::now();
+    app.lock();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(300),
+        "lock blocked for {:?}",
+        started.elapsed()
+    );
+    assert!(
+        app.fill_answer(r#"{"action":"list","origin":"https://login.example.test"}"#.into())
+            .contains("unlock")
+    );
+    assert!(!app.sync_status().lan_running);
+    // Unlocking right away starts a new transport while the old one stops.
+    app.unlock(PASS.into()).unwrap();
+    assert!(app.sync_status().lan_running);
+    let started = std::time::Instant::now();
+    app.delete_vault().unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(300),
+        "delete blocked for {:?}",
+        started.elapsed()
+    );
+    assert_eq!(app.state(), VaultState::NoVault);
+    assert!(!app.sync_status().lan_running);
+}
+
+#[test]
+fn vault_files_are_never_read_through_a_link_or_from_a_non_regular_file() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    app.lock();
+    let vault = d.path().join("vault");
+    #[cfg(unix)]
+    {
+        let moved = d.path().join("elsewhere.vault");
+        std::fs::rename(vault.join("keyshoal-v3.vault"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, vault.join("keyshoal-v3.vault")).unwrap();
+        assert!(matches!(
+            app.unlock(PASS.into()),
+            Err(KeyshoalError::Storage(_))
+        ));
+        std::fs::remove_file(vault.join("keyshoal-v3.vault")).unwrap();
+        std::fs::rename(&moved, vault.join("keyshoal-v3.vault")).unwrap();
+        app.unlock(PASS.into()).unwrap();
+        app.lock();
+    }
+    // A directory where the key file belongs is refused too.
+    let keys = std::fs::read(vault.join("keyshoal-v3.keys")).unwrap();
+    std::fs::remove_file(vault.join("keyshoal-v3.keys")).unwrap();
+    std::fs::create_dir(vault.join("keyshoal-v3.keys")).unwrap();
+    assert!(matches!(
+        app.unlock(PASS.into()),
+        Err(KeyshoalError::Storage(_))
+    ));
+    std::fs::remove_dir(vault.join("keyshoal-v3.keys")).unwrap();
+    std::fs::write(vault.join("keyshoal-v3.keys"), keys).unwrap();
+    app.unlock(PASS.into()).unwrap();
+}
+
+#[cfg(feature = "lan")]
+#[test]
+#[ignore = "needs multicast on the host; run with --ignored"]
+fn pausing_and_resuming_lan_is_counted_as_the_same_peer() {
+    use std::time::{Duration, Instant};
+    let (da, db) = (dir(), dir());
+    let (a, b) = (open(&da), open(&db));
+    a.create(PASS.into(), "Home".into()).unwrap();
+    b.join(a.setup_code().unwrap(), PASS.into()).unwrap();
+    a.lan_start().unwrap();
+    b.lan_start().unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            a.lan_sync_now();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    wait("A to sync with B", &|| {
+        a.sync_status().peers == 1 && a.sync_status().mode == SyncMode::Synced
+    });
+    // Pause and resume B: A must still count one peer, not two.
+    b.lan_stop();
+    b.lan_start().unwrap();
+    b.save(login("After resume", "x"), None).unwrap();
+    wait("A to get B's change after the resume", &|| {
+        a.list().unwrap().len() == 1
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        let peers = a.sync_status().peers;
+        assert!(
+            peers <= 1,
+            "B counted {peers} times after a pause and resume"
+        );
+        a.lan_sync_now();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    a.lan_stop();
+    b.lan_stop();
+}

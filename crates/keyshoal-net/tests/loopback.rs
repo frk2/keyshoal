@@ -190,6 +190,7 @@ fn three_lan_instances_converge_with_static_peers() {
                 LanOptions {
                     port: ports[i],
                     static_peers: Some(peers),
+                    ..Default::default()
                 },
             )
             .unwrap()
@@ -305,6 +306,7 @@ fn a_stalled_neighbour_does_not_hold_up_the_others_and_failing_ones_are_evicted(
         LanOptions {
             port: pb,
             static_peers: Some(vec![]),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -318,6 +320,7 @@ fn a_stalled_neighbour_does_not_hold_up_the_others_and_failing_ones_are_evicted(
         LanOptions {
             port: pa,
             static_peers: Some(peers),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -342,4 +345,29 @@ fn a_stalled_neighbour_does_not_hold_up_the_others_and_failing_ones_are_evicted(
     assert!(started.elapsed() < Duration::from_secs(25));
     la.stop();
     lb.stop();
+}
+
+#[test]
+fn a_chosen_instance_name_is_kept_and_an_invalid_one_refused() {
+    let name = format!("ks-{}", "ab".repeat(12));
+    let lan = Lan::start(
+        Arc::new(HostRef(host())),
+        LanOptions {
+            static_peers: Some(vec![]),
+            instance: Some(name.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(lan.instance(), name);
+    lan.stop();
+    let bad = Lan::start(
+        Arc::new(HostRef(host())),
+        LanOptions {
+            static_peers: Some(vec![]),
+            instance: Some("not-an-instance".into()),
+            ..Default::default()
+        },
+    );
+    assert!(bad.is_err());
 }
