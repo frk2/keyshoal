@@ -49,22 +49,20 @@ internal sealed class KitPrinter
         manager.PrintTaskRequested += OnTaskRequested;
         try
         {
-            // The dialog's own result is not awaited: on Windows Server 2025 its
-            // GetResults fails with 0x80010115 while the dialog is open. The
-            // dialog counts as shown once Windows asks for the print task.
-            var operation = PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd);
-            operation.Completed = (_, status) => ui.TryEnqueue(() =>
-            {
-                App.Log("print: dialog operation " + status);
-                Unhook();
-            });
+            return await PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd);
         }
-        catch (Exception)
+        catch (System.Runtime.InteropServices.COMException error) when (requested.Task.IsCompleted)
+        {
+            // On Windows Server 2025 the dialog's result can fail with
+            // 0x80010115 while the dialog is open; Windows already asked for
+            // the document, so the dialog is showing.
+            App.Log("print: dialog result failed after the request: " + error.HResult);
+            return true;
+        }
+        finally
         {
             Unhook();
-            throw;
         }
-        return await Task.WhenAny(requested.Task, Task.Delay(TimeSpan.FromSeconds(15))) == requested.Task;
     }
 
     private void Unhook()

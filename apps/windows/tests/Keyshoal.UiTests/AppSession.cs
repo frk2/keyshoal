@@ -15,6 +15,9 @@ namespace Keyshoal.UiTests;
 /// <summary>Test failure with a message for the log.</summary>
 internal sealed class CheckFailed(string message) : Exception(message);
 
+/// <summary>The runner cannot run this check; reported as SKIPPED, never as passed.</summary>
+internal sealed class Skipped(string message) : Exception(message);
+
 /// <summary>Where the packaged app is and where evidence goes.</summary>
 internal sealed record TestContext(string AppExe, string Evidence, string Work)
 {

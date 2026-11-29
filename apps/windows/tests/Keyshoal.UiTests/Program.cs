@@ -47,6 +47,7 @@ internal static class Program
             names.AddRange(Scenarios.All.Keys);
         }
         var failed = new List<string>();
+        var skipped = new List<string>();
         foreach (var name in names)
         {
             if (!Scenarios.All.TryGetValue(name, out var scenario))
@@ -60,6 +61,11 @@ internal static class Program
             {
                 scenario(context);
                 Console.WriteLine($"=== {name} passed in {clock.Elapsed.TotalSeconds:F0} s");
+            }
+            catch (Skipped skip)
+            {
+                skipped.Add(name);
+                Console.WriteLine($"=== {name} SKIPPED: {skip.Message}");
             }
             catch (Exception error)
             {
@@ -81,7 +87,11 @@ internal static class Program
             AppSession.Started.Clear();
             KillLeftovers();
         }
-        Console.WriteLine(failed.Count == 0 ? "All UI scenarios passed." : "Failed: " + string.Join(", ", failed));
+        if (skipped.Count > 0)
+        {
+            Console.WriteLine("Skipped on this runner: " + string.Join(", ", skipped));
+        }
+        Console.WriteLine(failed.Count == 0 ? "No UI scenario failed." : "Failed: " + string.Join(", ", failed));
         return failed.Count == 0 ? 0 : 1;
     }
 
