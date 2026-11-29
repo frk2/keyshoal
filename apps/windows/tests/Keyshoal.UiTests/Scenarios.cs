@@ -280,8 +280,8 @@ internal static class Scenarios
         element.Patterns.Text.PatternOrDefault is { } text && text.SupportedTextSelection != FlaUI.Core.Definitions.SupportedTextSelection.None;
 
     /// <summary>
-    /// The vault folder and files match the Electron rules, the existing ACL
-    /// checks accept them, and the app refuses a vault whose file grants others.
+    /// The vault folder and files are private to the user, the relay's
+    /// --private-directory and --check-vault accept them, and the app refuses a vault whose file grants others.
     /// </summary>
     private static void Acl(TestContext context)
     {

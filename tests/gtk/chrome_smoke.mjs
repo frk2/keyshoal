@@ -1,13 +1,14 @@
-// The Chrome autofill smoke test (tests/chrome-smoke.mjs) pointed at the GTK
-// app: the real extension's action popup, the unchanged C relay, and the
-// app's Unix socket bridge answering with the core's fill_answer.
+// The Chrome autofill smoke test against the GTK app: the real extension's
+// action popup, the Rust relay (crates/keyshoal-chrome-host), and the app's
+// Unix socket bridge answering with the core's fill_answer.
 //
 // Run under a private D-Bus session:
 //   dbus-run-session -- node tests/gtk/chrome_smoke.mjs
 // KEYSHOAL_TEST_BINARY: the app (default target/debug/keyshoal).
 // KEYSHOAL_TEST_CHROME_DIR: the packaged chrome folder (extension, relay and
 //   installer), such as /usr/lib/keyshoal/chrome. Without it the test uses
-//   extension/ and compiles desktop/chrome-host.c.
+//   extension/ and builds the relay with cargo
+//   (target/debug/keyshoal-chrome-host).
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -96,8 +97,8 @@ try {
     cpSync(path.join(packaged, 'keyshoal-chrome-host'), path.join(hostDir, 'keyshoal-chrome-host'));
     cpSync(path.join(packaged, 'install-chrome-host.sh'), path.join(hostDir, 'install-chrome-host.sh'));
   } else {
-    execFileSync(process.env.CC || 'cc', ['-O2', '-Wall', '-o', path.join(hostDir, 'keyshoal-chrome-host'),
-      path.join(repo, 'desktop', 'chrome-host.c')]);
+    execFileSync('cargo', ['build', '--locked', '-p', 'keyshoal-chrome-host'], { cwd: repo, stdio: 'inherit' });
+    cpSync(path.join(repo, 'target', 'debug', 'keyshoal-chrome-host'), path.join(hostDir, 'keyshoal-chrome-host'));
     cpSync(path.join(repo, 'scripts', 'install-chrome-host.sh'), path.join(hostDir, 'install-chrome-host.sh'));
   }
   execFileSync(path.join(hostDir, 'install-chrome-host.sh'), [id, 'google-chrome-for-testing', profile]);
@@ -207,7 +208,7 @@ try {
   await popup.close();
   assert.equal(await page.getByLabel('Password').getAttribute('type'), 'password');
   await shot('chrome-03-filled-form-masked.png');
-  console.log('ok - the GTK app fills an exact HTTPS origin through the C relay, without submitting');
+  console.log('ok - the GTK app fills an exact HTTPS origin through the Rust relay, without submitting');
   popup = await action('https://localhost:' + port + '/', 'No saved login for this exact website.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('04-wrong-origin');
@@ -266,7 +267,7 @@ try {
   await popup.screenshot('10-locked-vault');
   await popup.close();
   console.log('ok - a deleted login and a locked vault fill nothing');
-  console.log('GTK Chrome smoke passed: real action popup, native messaging through the unchanged C relay, exact-origin fill without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault.');
+  console.log('GTK Chrome smoke passed: real action popup, native messaging through the Rust relay (keyshoal-chrome-host), exact-origin fill without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault.');
 } finally {
   await browser?.close();
   await server?.close();

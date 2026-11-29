@@ -1,12 +1,12 @@
 #!/bin/sh
 # Builds keyshoal_VERSION_ARCH.deb: the GTK 4 app on the Rust core, the
-# Chrome extension, and the unchanged C native-messaging relay.
+# Chrome extension, and its native-messaging relay (crates/keyshoal-chrome-host).
 #
 #   scripts/package-gtk-deb.sh [OUT_DIR]
 #
-# It builds target/release/keyshoal itself (set KEYSHOAL_SKIP_BUILD=1 to use
-# an existing one). Needs cargo, a C compiler, dpkg-deb, and the GTK 4 and
-# libadwaita development packages.
+# It builds target/release/keyshoal and target/release/keyshoal-chrome-host
+# itself (set KEYSHOAL_SKIP_BUILD=1 to use existing ones). Needs cargo,
+# dpkg-deb, and the GTK 4 and libadwaita development packages.
 #
 # Layout:
 #   /usr/bin/keyshoal
@@ -14,9 +14,10 @@
 #   /usr/share/icons/hicolor/{scalable,symbolic}/apps/app.keyshoal.Vault*.svg
 #   /usr/lib/keyshoal/chrome/{keyshoal-chrome-host,install-chrome-host.sh,extension/}
 #
-# No AppArmor profile: there is no Chromium sandbox to enable (maintainer
-# scripts only retire the old Electron package's profile). The package
-# conflicts with keyshoal-electron, which ships /usr/bin/keyshoal too.
+# No AppArmor profile: there is no Chromium sandbox to enable. The maintainer
+# scripts only retire the profile of the Electron app that came before
+# (see "Upgrades from the Electron app" in docs/linux.md). The package
+# conflicts with keyshoal-electron, which shipped /usr/bin/keyshoal too.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 out=${1:-$root/dist}
@@ -25,10 +26,13 @@ cd "$root"
 version=$(cargo pkgid -p keyshoal-gtk | sed 's/.*[#@]//')
 arch=$(dpkg --print-architecture)
 if [ "${KEYSHOAL_SKIP_BUILD:-}" != 1 ]; then
-  cargo build --release --locked -p keyshoal-gtk
+  cargo build --release --locked -p keyshoal-gtk -p keyshoal-chrome-host
 fi
 binary=$root/target/release/keyshoal
-[ -x "$binary" ] || { echo "No $binary" >&2; exit 1; }
+relay=$root/target/release/keyshoal-chrome-host
+for file in "$binary" "$relay"; do
+  [ -x "$file" ] || { echo "No $file" >&2; exit 1; }
+done
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -44,12 +48,9 @@ install -m 0644 "$data/app.keyshoal.Vault.desktop" "$pkg/usr/share/applications/
 install -m 0644 "$data/icons/hicolor/scalable/apps/app.keyshoal.Vault.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/"
 install -m 0644 "$data/icons/hicolor/symbolic/apps/app.keyshoal.Vault-symbolic.svg" "$pkg/usr/share/icons/hicolor/symbolic/apps/"
 
-# The Chrome companion, as scripts/package.mjs builds it for Electron.
+# The Chrome companion: the relay, its installer and the extension.
 chrome=$pkg/usr/lib/keyshoal/chrome
-# The same flags as scripts/build-desktop.mjs.
-${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
-  -fPIE -pie -Wl,-z,relro,-z,now -s desktop/chrome-host.c -o "$chrome/keyshoal-chrome-host"
-chmod 0755 "$chrome/keyshoal-chrome-host"
+install -m 0755 -s "$relay" "$chrome/keyshoal-chrome-host"
 install -m 0755 scripts/install-chrome-host.sh "$chrome/install-chrome-host.sh"
 mkdir -p "$chrome/extension"
 for file in extension/*; do
@@ -97,10 +98,16 @@ Description: Local-first password manager with peer-to-peer sync
 EOF
 chmod 0644 "$pkg/DEBIAN/control"
 
-# Before 0.3.0, `keyshoal` was the Electron app (PR #3), with the conffile
-# /etc/apparmor.d/keyshoal. On that upgrade, unload its profile and remove
-# the file (dpkg would keep an obsolete conffile), and say where the Chrome
-# extension went.
+# The Electron app, now removed, came in two packages with the conffile
+# /etc/apparmor.d/keyshoal (docs/linux.md, "Upgrades from the Electron app"):
+# - `keyshoal` before 0.3.0. On that upgrade, unload its profile and remove
+#   the file (dpkg would keep an obsolete conffile).
+# - `keyshoal-electron`, which this package replaces. apt removes it, and its
+#   prerm unloads the profile; the file stays with the removed package until
+#   it is purged. That is harmless (the profile only lets the missing
+#   /opt/keyshoal/keyshoal create user namespaces), and this package does
+#   not delete another package's conffile: postinst says how to purge it.
+# Both times, say where the Chrome extension went.
 cat > "$pkg/DEBIAN/preinst" <<'SCRIPT'
 #!/bin/sh
 set -e
@@ -117,8 +124,7 @@ cat > "$pkg/DEBIAN/postinst" <<'SCRIPT'
 #!/bin/sh
 set -e
 dpkg-maintscript-helper rm_conffile /etc/apparmor.d/keyshoal 0.3.0~ -- "$@"
-if [ "$1" = configure ] && [ -n "$2" ] && dpkg --compare-versions "$2" lt 0.3.0~; then
-  rm -f /etc/apparmor.d/cache/keyshoal /var/cache/apparmor/*/keyshoal
+moved() {
   cat >&2 <<'MSG'
 keyshoal: this is now the native GTK app. The Chrome extension moved from
 /opt/keyshoal/chrome to /usr/lib/keyshoal/chrome. In chrome://extensions,
@@ -126,6 +132,19 @@ remove the old Keyshoal extension, choose Load unpacked with
 /usr/lib/keyshoal/chrome/extension, then run
   /usr/lib/keyshoal/chrome/install-chrome-host.sh NEW_EXTENSION_ID
 The new app uses a new vault format: create or join a vault in it.
+MSG
+}
+if [ "$1" = configure ] && [ -n "$2" ] && dpkg --compare-versions "$2" lt 0.3.0~; then
+  rm -f /etc/apparmor.d/cache/keyshoal /var/cache/apparmor/*/keyshoal
+  moved
+elif [ "$1" = configure ] &&
+     [ "$(dpkg-query -W -f='${db:Status-Status}' keyshoal-electron 2>/dev/null)" = config-files ]; then
+  moved
+  cat >&2 <<'MSG'
+keyshoal: the Electron app's package, keyshoal-electron, is removed. Its
+AppArmor profile /etc/apparmor.d/keyshoal is unloaded but stays on disk
+until you purge that package:
+  sudo apt purge keyshoal-electron
 MSG
 fi
 SCRIPT

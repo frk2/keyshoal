@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/keyshoal-core", "crates/keyshoal-net", "crates/keyshoal-ffi", "crates/keyshoal-bindgen", "crates/keyshoal-gtk"]
+members = ["crates/keyshoal-core", "crates/keyshoal-net", "crates/keyshoal-ffi", "crates/keyshoal-bindgen", "crates/keyshoal-gtk", "crates/keyshoal-chrome-host"]
 
 [workspace.package]
 version = "0.3.0"

@@ -1,7 +1,7 @@
 // The Chrome half of the autofill smoke tests: a synthetic HTTPS login page,
 // a disposable Chrome profile with the unpacked extension, the native host
-// registration, and a driver for the real action popup. The Electron test
-// (chrome-smoke.mjs) and the WinUI test (chrome-smoke-winui.mjs) share it.
+// registration, and a driver for the real action popup. The GTK test
+// (gtk/chrome_smoke.mjs) and the WinUI test (chrome-smoke-winui.mjs) share it.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -62,11 +62,12 @@ export async function fixtureServer(folder) {
 /**
  * Registers the packaged native host for the extension and opens Chrome with
  * it. `packagedChrome` is the package's chrome folder (extension, relay and
- * installer), or undefined to use the development build.
+ * installer), or undefined to use the repository's extension and the relay
+ * from `cargo build -p keyshoal-chrome-host` (target/debug).
  */
 export async function openChrome({ folder, env, packagedChrome }) {
   const extension = packagedChrome ? path.join(packagedChrome, 'extension') : path.resolve('extension');
-  const hostFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('build', name);
+  const hostFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('target', 'debug', name);
   const installerFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('scripts', name);
   const cdpAction = windows || process.env.KEYSHOAL_TEST_CDP_ACTION === '1';
   let id = createHash('sha256').update(extension).digest('hex').slice(0, 32)

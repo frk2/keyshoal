@@ -1,6 +1,6 @@
-//! The Chrome bridge: a Unix socket that `desktop/chrome-host.c` relays the
-//! extension's native messages to, as `desktop/bridge.js` serves it for
-//! Electron.
+//! The Chrome bridge: a Unix socket that the native-messaging relay
+//! (`crates/keyshoal-chrome-host`) passes the extension's messages to.
+//! `docs/spec.md` ("Chrome native-messaging relay") describes both ends.
 //!
 //! Wire format, both ways: a 4-byte little-endian length, then that many
 //! bytes of JSON. One request per connection; the reply ends it. Requests
@@ -182,7 +182,7 @@ fn serve(
     }
     let mut request = vec![0u8; length];
     transfer(&mut stream, &mut request, deadline, false)?;
-    // bridge.js closes a connection that sends more than one frame.
+    // One frame per connection: anything after it is never read.
     let reply = match std::str::from_utf8(&request) {
         Ok(text) => answer(text),
         Err(_) => REJECTED.to_owned(),
@@ -205,7 +205,6 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
 
     fn runtime() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -327,26 +326,10 @@ mod tests {
         assert_eq!(fs::read(&socket).unwrap(), b"not a socket");
     }
 
-    /// The unchanged C relay from `desktop/` talks to this bridge.
+    /// The relay Chrome starts (`crates/keyshoal-chrome-host`) reaches this
+    /// bridge, and answers with its own error before the bridge runs.
     #[test]
-    fn the_c_relay_reaches_the_bridge() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/chrome-host.c");
-        let build = tempfile::tempdir().unwrap();
-        let relay = build.path().join("keyshoal-chrome-host");
-        let compiled = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()))
-            .args(["-O2", "-o"])
-            .arg(&relay)
-            .arg(&source)
-            .status();
-        match compiled {
-            Ok(status) if status.success() => {}
-            // CI always has a compiler; skip only where none is installed.
-            _ if std::env::var_os("CI").is_none() => {
-                eprintln!("skipping: no C compiler");
-                return;
-            }
-            other => panic!("could not compile the relay: {other:?}"),
-        }
+    fn the_relay_reaches_the_bridge() {
         let run = runtime();
         let socket = paths::bridge_socket(run.path().to_str()).unwrap();
         let relay_answer: Answer = Arc::new(|request: &str| {
@@ -357,33 +340,33 @@ mod tests {
             r#"{"entries":[]}"#.to_owned()
         });
         let call = |extension: &str| {
-            let mut child = Command::new(&relay)
-                .arg(extension)
-                .env("XDG_RUNTIME_DIR", run.path())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
             let body = br#"{"action":"list","origin":"https://example.com"}"#;
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
-            stdin.write_all(body).unwrap();
-            drop(stdin);
-            let out = child.wait_with_output().unwrap();
-            (out.status.success(), out.stdout)
+            let input = [&(body.len() as u32).to_le_bytes()[..], body].concat();
+            let mut out = Vec::new();
+            let code = keyshoal_chrome_host::unix::relay(
+                extension.as_ref(),
+                Some(run.path().as_os_str()),
+                &mut &input[..],
+                &mut out,
+            );
+            (code, out)
         };
         let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
         // Before the app runs, the relay answers with its own error.
-        let (ok, out) = call(origin);
-        assert!(ok);
+        let (code, out) = call(origin);
+        assert_eq!(code, 0);
         assert!(String::from_utf8_lossy(&out[4..]).contains("Open the Keyshoal desktop app"));
         let _bridge = Bridge::start(&socket, relay_answer).unwrap();
-        let (ok, out) = call(origin);
-        assert!(ok);
+        let (code, out) = call(origin);
+        assert_eq!(code, 0);
         assert_eq!(
             u32::from_le_bytes(out[..4].try_into().unwrap()) as usize,
             out.len() - 4
         );
         assert_eq!(&out[4..], br#"{"entries":[]}"#);
+        // A request from something that is not an extension never gets here.
+        let (code, out) = call("https://example.com/");
+        assert_eq!(code, 1);
+        assert!(out.is_empty());
     }
 }

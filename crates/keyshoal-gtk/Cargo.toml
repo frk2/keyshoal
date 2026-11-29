@@ -27,6 +27,7 @@ qrcode = { version = "0.14", default-features = false }
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+keyshoal-chrome-host = { path = "../keyshoal-chrome-host" }
 tempfile = "3"
 rqrr = "0.11"
 

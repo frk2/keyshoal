@@ -1055,6 +1055,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyshoal-chrome-host"
+version = "0.3.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "keyshoal-core"
 version = "0.3.0"
 dependencies = [
@@ -1093,6 +1103,7 @@ name = "keyshoal-gtk"
 version = "0.3.0"
 dependencies = [
  "gtk4",
+ "keyshoal-chrome-host",
  "keyshoal-ffi",
  "libadwaita",
  "pangocairo",
