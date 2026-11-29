@@ -69,6 +69,45 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     public static partial uint GetDpiForWindow(nint hwnd);
 
+    private delegate bool EnumWindowsProc(nint hwnd, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnumWindows(EnumWindowsProc proc, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetWindow(nint hwnd, uint command);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)]
+    private static unsafe partial int GetClassName(nint hwnd, char* name, int max);
+
+    [LibraryImport("user32.dll", EntryPoint = "PostMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
+
+    /// <summary>
+    /// Closes the Windows print dialog this window opened: the top-level
+    /// ApplicationFrameWindow that this window owns.
+    /// </summary>
+    public static void CloseOwnedPrintDialogs(nint owner)
+    {
+        EnumWindows((hwnd, _) =>
+        {
+            if (GetWindow(hwnd, 4 /* GW_OWNER */) == owner && ClassName(hwnd) == "ApplicationFrameWindow")
+            {
+                PostMessage(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
+            }
+            return true;
+        }, 0);
+    }
+
+    private static unsafe string ClassName(nint hwnd)
+    {
+        var buffer = stackalloc char[256];
+        var length = GetClassName(hwnd, buffer, 256);
+        return new string(buffer, 0, Math.Max(length, 0));
+    }
+
     /// <summary>Replaces the window procedure; returns the previous one for <see cref="CallPrevious"/>.</summary>
     public static nint Subclass(nint hwnd, WndProc proc) =>
         SetWindowLongPtr(hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(proc));

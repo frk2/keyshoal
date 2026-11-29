@@ -33,7 +33,9 @@ internal sealed class KitViews(MainWindow window, AppController app)
             app.Touch();
             try
             {
-                var shown = await new KitPrinter(window.Handle, kit).ShowAsync();
+                var printer = new KitPrinter(window.Handle, kit);
+                window.ActivePrinter = printer;
+                var shown = await printer.ShowAsync();
                 App.Log("print: dialog result " + shown);
                 if (!shown)
                 {

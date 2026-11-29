@@ -20,7 +20,7 @@ const PASSWORD = 'fixture-password-chrome';
 
 /** Starts Keyshoal.exe with its own vault folder; returns { pid, drive, close }. */
 function launch(folder, name) {
-  const env = { ...process.env, KEYSHOAL_DATA_DIR: path.join(folder, name, 'Keyshoal'), KEYSHOAL_LOG: path.join(folder, name + '.log') };
+  const env = { ...process.env, KEYSHOAL_DATA_DIR: path.join(folder, name, 'Keyshoal') };
   mkdirSync(path.join(folder, name), { recursive: true });
   const child = spawn(executable, [], { env, stdio: 'ignore', cwd: path.dirname(executable) });
   const drive = (...args) => {

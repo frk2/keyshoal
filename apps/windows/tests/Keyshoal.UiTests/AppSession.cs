@@ -86,7 +86,6 @@ internal sealed class AppSession : IDisposable
     {
         var info = new ProcessStartInfo(context.AppExe) { UseShellExecute = false, WorkingDirectory = context.AppDir };
         info.Environment["KEYSHOAL_DATA_DIR"] = DataDir;
-        info.Environment["KEYSHOAL_LOG"] = LogFile;
         foreach (var (key, value) in Env)
         {
             info.Environment[key] = value;
@@ -298,7 +297,7 @@ internal sealed class AppSession : IDisposable
         Front();
         Thread.Sleep(350);
         var window = VisibleFrame(Handle) ?? Window.BoundingRectangle;
-        if (!SafeCapture.Region(window, Path.Combine(context.Evidence, file)))
+        if (!SafeCapture.Window(Handle, window, Path.Combine(context.Evidence, file)))
         {
             throw new CheckFailed($"{Name}: could not take {file} safely.");
         }

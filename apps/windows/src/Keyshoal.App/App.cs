@@ -46,9 +46,11 @@ internal sealed partial class App : Application, IXamlMetadataProvider
     }
 
     /// <summary>
-    /// Test runs set KEYSHOAL_LOG to collect crashes. Messages never hold
-    /// secrets: vault errors carry only fixed texts.
+    /// Debug builds only: breadcrumbs to the file KEYSHOAL_LOG names. Release
+    /// builds have no test hooks; .NET writes their crashes to the Windows
+    /// Application event log. Messages never hold secrets.
     /// </summary>
+    [System.Diagnostics.Conditional("DEBUG")]
     internal static void Log(string message)
     {
         var path = Environment.GetEnvironmentVariable("KEYSHOAL_LOG");

@@ -21,8 +21,10 @@ What the app does on Windows:
 - **Unlock** asks only for the passphrase, with **Forgot passphrase?** (the Emergency Kit's recovery key, typed or pasted, then a new passphrase; same vault) and **Delete vault from this PC…** (type `delete`).
 - **Create** shows the Emergency Kit: 14 groups of 4 characters and a QR code that holds only the recovery key. **Print or save as PDF…** opens Windows printing, where **Microsoft Print to PDF** saves a PDF. Finish stays disabled until two groups the core picks match.
 - **Settings** has Change passphrase (it reaches other devices by sync), Rotate recovery key (a new vault and kit; other devices delete and join again), Show Emergency Kit, and Lock now.
-- **Copy** puts the value on the clipboard with the formats that keep it out of clipboard history, cloud clipboard and clipboard monitors (`CanIncludeInClipboardHistory` = 0, `CanUploadToCloudClipboard` = 0, `ExcludeClipboardContentFromMonitorProcessing`), and empties the clipboard after 30 seconds, or on lock, if its sequence number shows nothing replaced it.
-- **Locks** after 5 minutes without input in the window, on a session lock (`WM_WTSSESSION_CHANGE`) and on sleep (`WM_POWERBROADCAST`/`PBT_APMSUSPEND`, registered for modern standby too). Locking stops LAN sync.
+- **Copy** puts the value on the clipboard with the formats that keep it out of clipboard history, cloud clipboard and clipboard monitors (`CanIncludeInClipboardHistory` = 0, `CanUploadToCloudClipboard` = 0, `ExcludeClipboardContentFromMonitorProcessing`), and empties the clipboard after 30 seconds, or on lock, if its sequence number shows nothing replaced it. The 30 seconds are wall-clock time, so time asleep counts.
+- **Locks** after 5 minutes without input in the window (wall-clock time, so time asleep counts), on a session lock (`WM_WTSSESSION_CHANGE`) and before sleep or hibernation (`WM_POWERBROADCAST`/`PBT_APMSUSPEND`, registered for modern standby too). The core stops LAN sync while locked.
+- **On lock** the screen that was showing is emptied (revealed passwords, the kit, setup codes) before it is dropped; an open print dialog for the kit is closed and its document becomes a blank "locked" page; and a slow call still running (unlock, create, join, recover, change passphrase, rotate) has its result dropped and the vault locked again, through a lock counter (`LockGate`).
+- **Release builds have no test hooks.** `KEYSHOAL_DATA_DIR` picks another vault folder (portable setups and tests); the same ACL rules apply to it.
 - **Devices** shows sync status, **Pause sync**/**Resume sync** (stops and starts the LAN transport) and **Sync now** (`lan_sync_now`). The title bar shows the status, such as "Synced · 2 devices".
 
 Strings that cross the C# boundary (a revealed password, `fill_answer` replies) are .NET strings, which cannot be wiped; byte buffers the app owns are zeroed after use.
@@ -66,13 +68,13 @@ node tests/chrome-smoke-winui.mjs
 The UI tests drive the packaged app through UI Automation with FlaUI, each app with its own vault folder:
 
 - `main`: create, the kit and its save check, add/edit/delete logins, reveal, search, copy (history and cloud formats, cleared after 30 s, a changed clipboard left alone), lock and a wrong passphrase, forgot passphrase, change passphrase, Show Emergency Kit, rotate the recovery key, delete the vault.
-- `lock`: lock after idle time (`KEYSHOAL_IDLE_LOCK_SECONDS`, 5–299 s, for tests), on a session-lock message and on a suspend message.
+- `lock`: lock after the real 5 idle minutes, and on a session-lock message and a suspend message; the revealed password leaves the UI and the copied one leaves the clipboard.
 - `acl`: the folder and files pass `tests/check-windows-vault-acl.ps1` and `keyshoal-chrome-host.exe --private-directory/--check-vault`; with a Users grant on the key file, or an inheriting folder, the app refuses to open.
 - `sync`: three replicas join with a setup code and sync over the LAN transport, then a conflict from two paused edits is resolved, a passphrase change reaches the others, and a delete propagates.
-- `print`: the kit through Windows printing to Microsoft Print to PDF.
+- `print`: Windows printing opens for the kit and closes when the vault locks; then the kit is printed to Microsoft Print to PDF when the runner lets the test reach the dialog's Print button.
 - `tests/chrome-smoke-winui.mjs`: the Chrome autofill smoke test (its Chrome half is `tests/chrome-fixture.mjs`, shared with the Electron test) with the WinUI app answering through the broker.
 
-Screenshots go to the evidence folder. Recovery keys and setup codes are painted over before a screenshot is saved; only the fixed test passwords appear.
+Screenshots go to the evidence folder. Every capture goes through `SafeCapture`, which paints over the kit, QR codes, setup codes and recovery-key fields in Keyshoal windows and the print dialog's preview, and saves nothing when it cannot find them; only the fixed test passwords appear.
 
 ## Electron preview
 

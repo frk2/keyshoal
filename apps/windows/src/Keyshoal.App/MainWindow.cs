@@ -108,6 +108,9 @@ internal sealed class MainWindow : Window
 
     public nint Handle { get; }
 
+    /// <summary>The kit's print job, if one was started; revoked on lock.</summary>
+    public KitPrinter? ActivePrinter { get; set; }
+
     /// <summary>Locks on session lock and on sleep, as Electron's powerMonitor did.</summary>
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
@@ -177,7 +180,38 @@ internal sealed class MainWindow : Window
     {
         if (app.State != VaultState.Unlocked)
         {
+            ActivePrinter?.Revoke();
+            ActivePrinter = null;
+            Scrub(host.Content as DependencyObject);
+            host.Content = null;
             ShowStart();
+        }
+    }
+
+    /// <summary>
+    /// Empties every text in a screen that is going away, so a revealed
+    /// password, the kit or a setup code does not stay in a live control.
+    /// </summary>
+    private static void Scrub(DependencyObject? element)
+    {
+        switch (element)
+        {
+            case null:
+                return;
+            case TextBlock text:
+                text.Text = "";
+                break;
+            case TextBox box:
+                box.Text = "";
+                break;
+            case PasswordBox password:
+                password.Password = "";
+                break;
+        }
+        var count = VisualTreeHelper.GetChildrenCount(element);
+        for (var i = 0; i < count; i++)
+        {
+            Scrub(VisualTreeHelper.GetChild(element, i));
         }
     }
 

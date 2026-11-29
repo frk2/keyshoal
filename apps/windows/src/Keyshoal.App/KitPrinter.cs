@@ -13,18 +13,26 @@ namespace Keyshoal.App;
 internal sealed class KitPrinter
 {
     private readonly nint hwnd;
-    private readonly EmergencyKit kit;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue ui;
+    private readonly TaskCompletionSource<bool> requested = new();
+    private EmergencyKit? kit;
     private PrintDocument? document;
     private IPrintDocumentSource? source;
-    private FrameworkElement? page;
+    private PrintManager? manager;
+    private Grid? page;
+    private bool revoked;
 
     public KitPrinter(nint hwnd, EmergencyKit kit)
     {
         this.hwnd = hwnd;
         this.kit = kit;
+        ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     }
 
-    /// <summary>Opens the print dialog. Returns false if Windows has no print support here.</summary>
+    /// <summary>
+    /// Opens the print dialog. Returns false if Windows has no print support
+    /// here or never asked for the document.
+    /// </summary>
     public async Task<bool> ShowAsync()
     {
         if (!PrintManager.IsSupported())
@@ -37,18 +45,68 @@ internal sealed class KitPrinter
         document.Paginate += OnPaginate;
         document.GetPreviewPage += OnPreviewPage;
         document.AddPages += OnAddPages;
-
-        var manager = PrintManagerInterop.GetForWindow(hwnd);
+        manager = PrintManagerInterop.GetForWindow(hwnd);
         manager.PrintTaskRequested += OnTaskRequested;
         try
         {
-            return await PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd);
+            // The dialog's own result is not awaited: on Windows Server 2025 its
+            // GetResults fails with 0x80010115 while the dialog is open. The
+            // dialog counts as shown once Windows asks for the print task.
+            var operation = PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd);
+            operation.Completed = (_, status) => ui.TryEnqueue(() =>
+            {
+                App.Log("print: dialog operation " + status);
+                Unhook();
+            });
         }
-        finally
+        catch (Exception)
+        {
+            Unhook();
+            throw;
+        }
+        return await Task.WhenAny(requested.Task, Task.Delay(TimeSpan.FromSeconds(15))) == requested.Task;
+    }
+
+    private void Unhook()
+    {
+        if (manager is not null)
         {
             manager.PrintTaskRequested -= OnTaskRequested;
+            manager = null;
         }
     }
+
+    /// <summary>
+    /// The vault locked: the document becomes a blank "locked" page, the
+    /// preview is redrawn, nothing more is printed, and the dialog is closed.
+    /// </summary>
+    public void Revoke()
+    {
+        revoked = true;
+        kit = null;
+        if (page is not null)
+        {
+            page.Children.Clear();
+            page.Children.Add(LockedText());
+        }
+        try
+        {
+            document?.InvalidatePreview();
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+        }
+        Native.CloseOwnedPrintDialogs(hwnd);
+        Unhook();
+    }
+
+    private static TextBlock LockedText() => new()
+    {
+        Text = "Keyshoal is locked. Unlock it and choose Show Emergency Kit to print the kit.",
+        Margin = new Thickness(72),
+        Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Black),
+        TextWrapping = TextWrapping.Wrap,
+    };
 
     private void OnTaskRequested(PrintManager sender, PrintTaskRequestedEventArgs args)
     {
@@ -56,9 +114,10 @@ internal sealed class KitPrinter
         var task = args.Request.CreatePrintTask("Keyshoal Emergency Kit", request => request.SetSource(source));
         task.Options.MediaSize = PrintMediaSize.Default;
         task.Options.Orientation = PrintOrientation.Portrait;
+        requested.TrySetResult(true);
     }
 
-    private FrameworkElement Page(PrintPageDescription description)
+    private Grid Page(PrintPageDescription description)
     {
         // 96 device-independent pixels per inch; the printable area comes from the printer.
         var width = description.PageSize.Width;
@@ -71,6 +130,11 @@ internal sealed class KitPrinter
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White),
             RequestedTheme = ElementTheme.Light,
         };
+        if (kit is null)
+        {
+            root.Children.Add(LockedText());
+            return root;
+        }
         var card = KitCard.Create(kit, forPrint: true);
         card.Margin = new Thickness(margin);
         card.VerticalAlignment = VerticalAlignment.Top;
@@ -90,8 +154,11 @@ internal sealed class KitPrinter
 
     private void OnAddPages(object sender, AddPagesEventArgs e)
     {
-        page ??= Page(e.PrintTaskOptions.GetPageDescription(0));
-        document!.AddPage(page);
-        document.AddPagesComplete();
+        if (!revoked)
+        {
+            page ??= Page(e.PrintTaskOptions.GetPageDescription(0));
+            document!.AddPage(page);
+        }
+        document!.AddPagesComplete();
     }
 }

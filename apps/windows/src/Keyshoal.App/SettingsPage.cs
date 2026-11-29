@@ -126,6 +126,9 @@ internal sealed class SettingsPage
                 changeForm.Children.Add(done);
                 Update();
             }
+            catch (LockedMeanwhileException)
+            {
+            }
             catch (KeyshoalException error)
             {
                 message.Show(error.Message);
@@ -158,6 +161,9 @@ internal sealed class SettingsPage
                 passphrase.Password = "";
                 window.ShowKit(result.Kit, KitMode.Rotated,
                     result.Moved == 1 ? "1 login moved to the new vault." : $"{result.Moved} logins moved to the new vault.");
+            }
+            catch (LockedMeanwhileException)
+            {
             }
             catch (KeyshoalException error)
             {

@@ -42,6 +42,10 @@ internal sealed class StartViews(MainWindow window, AppController app)
             await work();
             return true;
         }
+        catch (LockedMeanwhileException)
+        {
+            // The window already shows the unlock screen.
+        }
         catch (KeyshoalException error)
         {
             message.Show(error.Message);

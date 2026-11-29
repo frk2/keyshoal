@@ -5,6 +5,9 @@ using Vault = Keyshoal.Ffi.Keyshoal;
 
 namespace Keyshoal.App;
 
+/// <summary>The vault locked while a slow call ran; its result was dropped.</summary>
+internal sealed class LockedMeanwhileException() : Exception("Keyshoal locked before this finished.");
+
 /// <summary>
 /// Owns the one vault object and the platform glue around it: the vault ACL,
 /// LAN sync, the Chrome broker, the clipboard and automatic locking. Lives on
@@ -20,10 +23,11 @@ internal sealed class AppController : IDisposable
     private ChromeBroker? broker;
     private nint hwnd;
     private uint clipboardSequence;
-    private DispatcherQueueTimer? clipboardTimer;
     private DateTime lastActivity = DateTime.UtcNow;
     private ulong lastRevision = ulong.MaxValue;
     private int polling;
+    private readonly LockGate gate = new();
+    private DateTime? clipboardDeadline;
 
     public AppController(DispatcherQueue ui)
     {
@@ -135,12 +139,29 @@ internal sealed class AppController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs a slow vault call off the UI thread. If the vault locked while it
+    /// ran (idle, session lock, sleep), its result is dropped: the vault is
+    /// locked again and <see cref="LockedMeanwhileException"/> is thrown, so
+    /// no screen shows what the call returned.
+    /// </summary>
+    private async Task<T> Guarded<T>(Func<T> work)
+    {
+        var ticket = gate.Begin();
+        var result = await Task.Run(work);
+        if (!gate.StillOpen(ticket))
+        {
+            Vault?.Lock();
+            StateChanged?.Invoke();
+            throw new LockedMeanwhileException();
+        }
+        return result;
+    }
+
     public async Task<EmergencyKit> CreateAsync(string passphrase, string name)
     {
         var vault = Require();
-        App.Log("create: start");
-        var kit = await Task.Run(() => vault.Create(passphrase, name));
-        App.Log("create: done");
+        var kit = await Guarded(() => vault.Create(passphrase, name));
         Opened();
         return kit;
     }
@@ -148,10 +169,11 @@ internal sealed class AppController : IDisposable
     public async Task JoinAsync(string setupCode, string passphrase)
     {
         var vault = Require();
-        await Task.Run(() =>
+        await Guarded(() =>
         {
             KeyshoalFfiMethods.CheckSetupCode(setupCode.Trim());
             vault.Join(setupCode.Trim(), passphrase);
+            return true;
         });
         Opened();
     }
@@ -159,10 +181,11 @@ internal sealed class AppController : IDisposable
     public async Task UnlockAsync(string passphrase)
     {
         var vault = Require();
-        await Task.Run(() =>
+        await Guarded(() =>
         {
             CheckFiles();
             vault.Unlock(passphrase);
+            return true;
         });
         Opened();
     }
@@ -170,11 +193,12 @@ internal sealed class AppController : IDisposable
     public async Task RecoverAsync(string recoveryKey, string newPassphrase)
     {
         var vault = Require();
-        await Task.Run(() =>
+        await Guarded(() =>
         {
             CheckFiles();
             KeyshoalFfiMethods.CheckRecoveryKey(recoveryKey.Trim());
             vault.Recover(recoveryKey.Trim(), newPassphrase);
+            return true;
         });
         Opened();
     }
@@ -182,13 +206,17 @@ internal sealed class AppController : IDisposable
     public Task ChangePassphraseAsync(string current, string next)
     {
         var vault = Require();
-        return Task.Run(() => vault.ChangePassphrase(current, next));
+        return Guarded(() =>
+        {
+            vault.ChangePassphrase(current, next);
+            return true;
+        });
     }
 
     public async Task<RotationResult> RotateAsync(string passphrase)
     {
         var vault = Require();
-        var result = await Task.Run(() => vault.RotateRecoveryKey(passphrase));
+        var result = await Guarded(() => vault.RotateRecoveryKey(passphrase));
         Changed();
         return result;
     }
@@ -196,6 +224,7 @@ internal sealed class AppController : IDisposable
     public void DeleteVault()
     {
         var vault = Require();
+        gate.Lock();
         ClearClipboardNow();
         // The core stops LAN sync with the vault; a new vault starts it again.
         vault.DeleteVault();
@@ -217,10 +246,13 @@ internal sealed class AppController : IDisposable
 
     /// <summary>
     /// Locks now: forgets the keys and clears our clipboard value. The core
-    /// stops LAN sync while locked and restarts it at the next unlock.
+    /// stops LAN sync while locked and restarts it at the next unlock. Any
+    /// slow call still running has its result dropped (see Guarded), even
+    /// when the vault was not unlocked yet.
     /// </summary>
     public void Lock()
     {
+        gate.Lock();
         if (Vault is null || Vault.State() != VaultState.Unlocked)
         {
             return;
@@ -331,18 +363,13 @@ internal sealed class AppController : IDisposable
         Touch();
         ClearClipboardNow();
         clipboardSequence = Native.SetPrivateClipboardText(hwnd, text);
-        clipboardTimer?.Stop();
-        clipboardTimer = ui.CreateTimer();
-        clipboardTimer.Interval = ClipboardClear;
-        clipboardTimer.IsRepeating = false;
-        clipboardTimer.Tick += (_, _) => ClearClipboardNow();
-        clipboardTimer.Start();
+        // Wall-clock time, checked every second, so time asleep counts too.
+        clipboardDeadline = DateTime.UtcNow + ClipboardClear;
     }
 
     private void ClearClipboardNow()
     {
-        clipboardTimer?.Stop();
-        clipboardTimer = null;
+        clipboardDeadline = null;
         if (clipboardSequence != 0)
         {
             Native.ClearClipboardIfUnchanged(hwnd, clipboardSequence);
@@ -352,23 +379,21 @@ internal sealed class AppController : IDisposable
 
     // --- Automatic lock ------------------------------------------------------
 
-    /// <summary>Five minutes, as the Electron app; tests may shorten it with KEYSHOAL_IDLE_LOCK_SECONDS.</summary>
-    private static TimeSpan IdleLimitFromEnvironment()
-    {
-        var value = Environment.GetEnvironmentVariable("KEYSHOAL_IDLE_LOCK_SECONDS");
-        if (int.TryParse(value, out var seconds) && seconds is >= 5 and < 300)
-        {
-            return TimeSpan.FromSeconds(seconds);
-        }
-        return TimeSpan.FromMinutes(5);
-    }
+    /// <summary>Five minutes, as the Electron app.</summary>
+    private static TimeSpan IdleLimitFromEnvironment() => TimeSpan.FromMinutes(5);
 
     /// <summary>Called for input in the window and for each vault action.</summary>
     public void Touch() => lastActivity = DateTime.UtcNow;
 
+    /// <summary>Every second: wall-clock checks, so time the PC was asleep counts.</summary>
     private void CheckIdle()
     {
-        if (State == VaultState.Unlocked && DateTime.UtcNow - lastActivity > IdleLimit)
+        var now = DateTime.UtcNow;
+        if (clipboardDeadline is { } deadline && now >= deadline)
+        {
+            ClearClipboardNow();
+        }
+        if (State == VaultState.Unlocked && now - lastActivity > IdleLimit)
         {
             Lock();
         }

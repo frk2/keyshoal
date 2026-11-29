@@ -182,17 +182,28 @@ internal static class Scenarios
     /// <summary>Locks after idle time, on a session lock message and on a suspend message.</summary>
     private static void AutoLock(TestContext context)
     {
-        using var s = new AppSession(context, "lock", env: new Dictionary<string, string> { ["KEYSHOAL_IDLE_LOCK_SECONDS"] = "8" });
+        using var s = new AppSession(context, "lock");
         var groups = CreateVault(s);
         PassKitCheck(s, groups);
-        s.Log("idle for 12 s");
-        Thread.Sleep(TimeSpan.FromSeconds(12));
+
+        AddLogin(s, "Idle test", "https://idle.example", "demo-login", "fixture-password-idle");
+
+        // The release build has no test hook: wait out the real 5 minutes.
+        s.Log("idle for 5 min 15 s");
+        Thread.Sleep(TimeSpan.FromSeconds(315));
         s.Find("UnlockPassphrase");
         s.Shot("lock-01-after-idle.png");
 
         Unlock(s, AppSession.Pass);
+        s.SelectLogin("Idle test");
+        s.Click("RevealPassword");
+        s.WaitText("PasswordValue", "fixture-password-idle");
+        s.Click("CopyPassword");
+        Check(ClipboardProbe.Read().Text == "fixture-password-idle", "The password was not copied.");
         PostMessage(s.Handle, 0x02B1 /* WM_WTSSESSION_CHANGE */, 0x7 /* WTS_SESSION_LOCK */, 0);
         s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
+        Check(s.Window.FindFirstDescendant(cf => cf.ByName("fixture-password-idle")) is null, "A revealed password is still in the UI tree after lock.");
+        Check(ClipboardProbe.Read().Text is null, "The lock left the copied password on the clipboard.");
 
         Unlock(s, AppSession.Pass);
         PostMessage(s.Handle, 0x0218 /* WM_POWERBROADCAST */, 0x4 /* PBT_APMSUSPEND */, 0);
@@ -367,75 +378,97 @@ internal static class Scenarios
     }
 
     /// <summary>
-    /// Opens Windows printing for the kit and prints it with Microsoft Print
-    /// to PDF. The print dialog is Windows' own; its UI tree is logged.
+    /// Opens Windows printing for the kit, checks that a lock closes the
+    /// dialog, then prints the kit with Microsoft Print to PDF.
     /// </summary>
     private static void Print(TestContext context)
     {
         using var s = new AppSession(context, "print");
-        CreateVault(s);
-        var pid = s.ProcessId;
-        var before = Process.GetProcesses().Select(p => p.Id).ToHashSet();
-        var dialogApps = Directory.Exists(@"C:\Windows\SystemApps")
-            ? Directory.GetDirectories(@"C:\Windows\SystemApps", "*Print*").Select(Path.GetFileName) : [];
-        s.Log("print dialog apps installed: " + string.Join(", ", dialogApps));
-        s.Click("PrintKit");
+        PassKitCheck(s, CreateVault(s));
         using var automation = new UIA3Automation();
         var desktop = automation.GetDesktop();
         var tree = Path.Combine(context.Evidence, "logs", "print-dialog-tree.txt");
-        Thread.Sleep(6000);
-        s.Log("processes started since the click: " + string.Join(", ",
-            Process.GetProcesses().Where(p => !before.Contains(p.Id)).Select(p => p.ProcessName).Distinct()));
+        AutomationElement? Dialog() => desktop.FindFirstChild(cf => cf.ByClassName("ApplicationFrameWindow")
+            .And(cf.ByControlType(ControlType.Window)))?.FindFirstChild(cf => cf.ByName("Windows Print")) is not null
+            ? desktop.FindFirstChild(cf => cf.ByClassName("ApplicationFrameWindow")) : null;
+        void Open()
+        {
+            s.Nav("Settings");
+            s.Click("ShowKit");
+            s.Find("KitCard");
+            s.Click("PrintKit");
+            s.Until(Dialog, TimeSpan.FromSeconds(60), "the Windows print dialog");
+            Check(s.TryFind("KitMessage") is not { } bar || !AppSession.Read(bar).Contains("could not", StringComparison.Ordinal),
+                "The app reported a print error.");
+        }
+
+        // A lock closes the dialog: its preview showed the kit.
+        Open();
+        Thread.Sleep(5000);
         SafeCapture.Screen(Path.Combine(context.Evidence, "print-01-dialog.png"));
-        File.WriteAllText(tree, "Desktop:" + Environment.NewLine + Dump(desktop, 0, 2) + Environment.NewLine + "Keyshoal window:" + Environment.NewLine + Dump(s.Window, 0, 5));
+        PostMessage(s.Handle, 0x02B1 /* WM_WTSSESSION_CHANGE */, 0x7 /* WTS_SESSION_LOCK */, 0);
+        s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
+        s.WaitUntil(() => Dialog() is null, "the print dialog to close on lock", TimeSpan.FromSeconds(15));
+        SafeCapture.Screen(Path.Combine(context.Evidence, "print-02-closed-on-lock.png"));
 
-        // The dialog is Windows' own: a top-level window, or one the app window hosts.
-        AutomationElement? Dialog() =>
-            desktop.FindAllChildren().FirstOrDefault(w => w.Properties.ProcessId.ValueOrDefault != pid &&
-                w.FindFirstDescendant(cf => cf.ByName("Microsoft Print to PDF").Or(cf.ByName("Print").And(cf.ByControlType(ControlType.Button)))) is not null)
-            ?? (s.Window.FindFirstDescendant(cf => cf.ByName("Print").And(cf.ByControlType(ControlType.Button))) is { } button
-                ? button.Parent : null);
-        AutomationElement? dialog;
-        try
+        // Print to Microsoft Print to PDF. The dialog's content is not in the
+        // UI Automation tree, so it is driven with the keyboard.
+        Unlock(s, AppSession.Pass);
+        Open();
+        Thread.Sleep(8000);
+        var dialog = Dialog();
+        if (dialog is not null)
         {
-            dialog = s.Until(Dialog, TimeSpan.FromSeconds(90), "the Windows print dialog");
-        }
-        finally
-        {
-            File.AppendAllText(tree, Environment.NewLine + "Print dialog windows (Win32):" + Environment.NewLine + PrintDialogWindows());
-        }
-        File.AppendAllText(tree, Environment.NewLine + "Dialog:" + Environment.NewLine + Dump(dialog, 0, 8));
-
-        // Choose Microsoft Print to PDF and print to a file.
-        var pdf = Path.Combine(context.Work, "emergency-kit.pdf");
-        var printer = dialog.FindFirstDescendant(cf => cf.ByControlType(ControlType.ComboBox));
-        if (printer is not null)
-        {
-            printer.Patterns.ExpandCollapse.PatternOrDefault?.Expand();
-            Thread.Sleep(800);
-            var option = dialog.FindFirstDescendant(cf => cf.ByName("Microsoft Print to PDF"))
-                ?? desktop.FindFirstDescendant(cf => cf.ByName("Microsoft Print to PDF"));
-            if (option is not null)
+            try
             {
-                AppSession.Invoke(option);
+                dialog.SetForeground();
             }
-            Thread.Sleep(1500);
+            catch (Exception)
+            {
+            }
         }
-        var print = dialog.FindFirstDescendant(cf => cf.ByName("Print").And(cf.ByControlType(ControlType.Button)));
-        Check(print is not null, "The print dialog has no Print button.");
-        AppSession.Invoke(print!);
-        var save = s.Until(() => desktop.FindFirstDescendant(cf => cf.ByName("Save Print Output As")), TimeSpan.FromSeconds(30), "the Save Print Output As dialog");
+        Keyboard.Press(VirtualKeyShort.RETURN);
+        var save = Retry(() => desktop.FindFirstDescendant(cf => cf.ByName("Save Print Output As")), TimeSpan.FromSeconds(20));
+        File.WriteAllText(tree, "Print dialog windows (Win32):" + Environment.NewLine + PrintDialogWindows());
+        if (save is null)
+        {
+            Console.WriteLine("  NOT VERIFIED: the PDF. The print dialog opened and closed on lock, but its Print button is not reachable on this runner.");
+            return;
+        }
+        var pdf = Path.Combine(context.Work, "emergency-kit.pdf");
         var name = save.FindFirstDescendant(cf => cf.ByAutomationId("1001")) ?? save.FindFirstDescendant(cf => cf.ByControlType(ControlType.Edit));
         name!.Patterns.Value.Pattern.SetValue(pdf);
         Keyboard.Press(VirtualKeyShort.RETURN);
         s.WaitUntil(() => File.Exists(pdf) && new FileInfo(pdf).Length > 1000, "the PDF to be written", TimeSpan.FromSeconds(60));
+        Thread.Sleep(2000);
         var head = new byte[5];
         using (var file = File.OpenRead(pdf))
         {
             file.ReadExactly(head);
         }
         Check(System.Text.Encoding.ASCII.GetString(head) == "%PDF-", "The printed file is not a PDF.");
-        Console.WriteLine($"  printed {new FileInfo(pdf).Length} bytes to a PDF");
+        Console.WriteLine($"  printed the kit to a {new FileInfo(pdf).Length}-byte PDF with Microsoft Print to PDF");
+        File.Delete(pdf);
+    }
+
+    private static T? Retry<T>(Func<T?> probe, TimeSpan timeout) where T : class
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (probe() is { } found)
+                {
+                    return found;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            Thread.Sleep(300);
+        }
+        return null;
     }
 
     private delegate bool EnumProc(nint hwnd, nint lParam);
