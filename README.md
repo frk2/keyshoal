@@ -6,9 +6,11 @@ A local-first password manager for website logins. Keyshoal generates passwords,
 
 ## Linux
 
-On Ubuntu or Debian, install the `.deb` from the review build with `sudo apt install ./keyshoal_0.1.0_amd64.deb`. It installs a root-owned copy in `/opt/keyshoal` and a per-app AppArmor profile, so Chromium's sandbox works on Ubuntu 23.10 and later without a setuid helper. On other distributions you can use the portable `keyshoal-linux-x64.tar.xz` instead: extract it and run `./keyshoal`. See [Linux installation](docs/linux.md) for what the package changes and why. Do not use `--no-sandbox` with a vault. Neither build is signed, and there is no auto-updater.
+On Ubuntu 24.04 or newer, install the native app from the review build (CI artifact `keyshoal-linux-x64`) with `sudo apt install ./keyshoal_0.3.0_amd64.deb`. It is a GTK 4 and libadwaita app on the Rust core, with the Chrome extension and relay in `/usr/lib/keyshoal/chrome`. It needs no AppArmor profile. To build it, run `scripts/package-gtk-deb.sh dist` with Rust, a C compiler, `dpkg-dev`, `libgtk-4-dev` and `libadwaita-1-dev`. See [Linux installation](docs/linux.md).
 
-To build both with Node 22.22+, a C compiler, `dpkg-deb`, and the usual Electron GTK/NSS desktop libraries:
+The Electron app is still built, as the package `keyshoal-electron` (`keyshoal-electron_0.1.0_amd64.deb`, CI artifact `keyshoal-electron-linux-x64`), until it is removed. The two packages conflict. The Electron package installs a root-owned copy in `/opt/keyshoal` and a per-app AppArmor profile, so Chromium's sandbox works on Ubuntu 23.10 and later without a setuid helper. On other distributions you can use the portable `keyshoal-linux-x64.tar.xz` instead: extract it and run `./keyshoal`. Do not use `--no-sandbox` with a vault. Neither build is signed, and there is no auto-updater.
+
+To build the Electron `.deb` and archive with Node 22.22+, a C compiler, `dpkg-deb`, and the usual Electron GTK/NSS desktop libraries:
 
 ```sh
 npm ci
@@ -31,8 +33,8 @@ Download and extract the Windows x64 ZIP from the review build, then open `keysh
 
 ## Chrome extension on Linux
 
-1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/opt/keyshoal/chrome/extension` after installing the `.deb`, or the `chrome/extension` folder of the extracted archive.
-2. Copy the extension ID from Chrome. Run `/opt/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`, or `./chrome/install-chrome-host.sh YOUR_EXTENSION_ID` in the extracted archive. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
+1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension` after installing the native `.deb` (`/opt/keyshoal/chrome/extension` for `keyshoal-electron`), or the `chrome/extension` folder of the extracted archive.
+2. Copy the extension ID from Chrome. Run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID` (`/opt/keyshoal/chrome/…` for `keyshoal-electron`), or `./chrome/install-chrome-host.sh YOUR_EXTENSION_ID` in the extracted archive. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
 3. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
 
 The desktop must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. If you use the portable archive, keep it at the same location. If you move it, reload the unpacked extension and re-run the installer with its current ID. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
@@ -66,6 +68,7 @@ The native apps share one Rust core, in a Cargo workspace under `crates/`:
 - `keyshoal-core`: the vault, key file, journal, merge, sync protocol, setup codes, password generator and Chrome fill rules. It does no I/O of its own.
 - `keyshoal-net`: the LAN transport for Linux and Windows (framed TCP and DNS-SD).
 - `keyshoal-ffi`: the app API, with UniFFI.
+- `keyshoal-gtk`: the Ubuntu app (GTK 4 and libadwaita), which calls `keyshoal-ffi` directly. It builds only on Linux, with `libgtk-4-dev` and `libadwaita-1-dev`; on other systems it compiles to a stub.
 
 [docs/spec.md](docs/spec.md) gives the v3 format, key hierarchy and protocol, with test vectors. The v3 format does not sync with the Electron app.
 
