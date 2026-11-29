@@ -280,7 +280,7 @@ function Vault() {
       <NavBar current={tab} onChange={next => { setError(''); setTab(next); }} tabs={[
         { key: 'logins', label: 'Logins', glyph: '⚿', badge: conflicts || null },
         { key: 'devices', label: 'Devices', glyph: '⇄' },
-        { key: 'settings', label: 'Settings', glyph: '⚙' },
+        { key: 'settings', label: 'Settings', glyph: '\u2699\uFE0E' },
       ]} />
     </View>;
   }

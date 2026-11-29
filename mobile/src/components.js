@@ -229,6 +229,6 @@ const s = StyleSheet.create({
   navItem: { flex: 1, alignItems: 'center', gap: 4 },
   navIndicator: { width: 64, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   badge: { position: 'absolute', top: 0, right: 12, minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
-  toast: { position: 'absolute', left: 16, right: 16, bottom: android ? 180 : 110, padding: 14, borderRadius: android ? 4 : 12, alignItems: 'flex-start' },
+  toast: { position: 'absolute', left: 16, right: 16, bottom: 180, padding: 14, borderRadius: android ? 4 : 12, alignItems: 'flex-start' },
   chip: { alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
 });

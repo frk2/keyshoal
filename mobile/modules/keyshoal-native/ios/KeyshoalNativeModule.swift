@@ -302,9 +302,11 @@ private func summaryRecord(_ login: LoginSummary) -> [String: Any] {
 }
 
 /// A core error as a coded JS error whose message the app can show as it is.
-struct CoreError: CodedError {
+struct CoreError: CodedError, LocalizedError {
     let code: String
     let description: String
+    // Expo passes localizedDescription to JavaScript as the message.
+    var errorDescription: String? { description }
 }
 
 func wrap<T>(_ body: () throws -> T) throws -> T {
