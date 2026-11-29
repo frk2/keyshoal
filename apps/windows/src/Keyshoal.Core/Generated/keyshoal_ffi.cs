@@ -2447,8 +2447,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer();
-            if (checksum != 5372) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer` checksum `5372`, library returned `{checksum}`");
+            if (checksum != 24935) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer` checksum `24935`, library returned `{checksum}`");
             }
         }
         {
@@ -2807,7 +2807,7 @@ public interface IKeyshoal {
     EmergencyKit EmergencyKit();
     /// <summary>
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
-    /// rules of `desktop/bridge.js`. Works while locked: it answers with an error.
+    /// rules in `docs/spec.md`. Works while locked: it answers with an error.
     /// </summary>
     string FillAnswer(string @requestJson);
     /// <summary>
@@ -3095,7 +3095,7 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     /// <summary>
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
-    /// rules of `desktop/bridge.js`. Works while locked: it answers with an error.
+    /// rules in `docs/spec.md`. Works while locked: it answers with an error.
     /// </summary>
     public string FillAnswer(string @requestJson) {
         return CallWithPointer(thisPtr => FfiConverterString.INSTANCE.Lift(

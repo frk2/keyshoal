@@ -1,6 +1,6 @@
 //! Keyshoal's desktop LAN transport for Linux and Windows.
 //!
-//! - Length-prefixed TCP framing with the limits of `desktop/sync.js`.
+//! - Length-prefixed TCP framing with the limits in `docs/spec.md` ("LAN transport").
 //! - Local-address rules: only private, loopback and link-local peers.
 //! - DNS-SD discovery of `_keyshoal-v3._tcp` with `mdns-sd`.
 //!

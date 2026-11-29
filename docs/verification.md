@@ -1,15 +1,24 @@
-# Desktop and Chrome visual verification
+# Verification in CI
 
-The **Build and verify** workflow publishes two evidence archives alongside the binaries. Open the relevant pull request’s latest run and download `keyshoal-linux-smoke-screens` or `keyshoal-windows-smoke-screens` under Artifacts. Each passing desktop job checks for the same 27 non-blank PNGs.
+The **Build and verify** workflow (`.github/workflows/verify.yml`) builds every app and runs its tests on each pull request. Open the pull request's latest run and download the evidence under Artifacts.
 
-| Screenshot group | What it records |
-| --- | --- |
-| `desktop-01` to `desktop-10` | Vault setup, composing and generating a login, saved and masked login, copy confirmation, Devices and Chrome bridge, lock, search, edit, delete confirmation, and the empty vault. |
-| `peer-01` to `peer-07` | Two peers caught up, a change made offline, the offline conflict picker, the choice persisting after locking and reopening offline, the choice arriving at another peer with the original device paused, an offline deletion, and that deletion reaching the original device. |
-| `chrome-01` to `chrome-10` | The real Chrome extension popup choosing a login, fill confirmation, the actual form with its password masked, wrong-origin refusal, unsafe-target and registration-form refusal, a conflict blocking autofill, autofill after resolving the conflict, and refusal after deletion or lock. |
+| Job | Runner | What it checks | Evidence artifact |
+| --- | --- | --- | --- |
+| `rust` | Ubuntu 24.04 | `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` (core, net, FFI, GTK glue, Chrome relay), DNS-SD between two instances, `cargo deny`, Android and Linux builds, the Kotlin bindings | `rust-evidence-linux` |
+| `rust-windows` | Windows Server 2025 | `cargo test --workspace`, including the Chrome relay's broker, pipe and ACL tests on real Windows; the MSVC build of the core | `rust-evidence-windows` |
+| `rust-apple` | macOS 26 | iOS builds and the Swift bindings | `rust-evidence-apple` |
+| `js` | Ubuntu 24.04 | `scripts/check-rust-vectors.mjs` recomputes `docs/spec.md`'s test vectors with `@noble/hashes` and `@noble/ciphers`, independently of the Rust code; the Expo app's JS bundle | `js-evidence` |
+| `linux-gtk` | Ubuntu 24.04 | Builds the `.deb`, checks its contents, installs it as an upgrade from the old Electron `keyshoal` package, runs the UI, three-replica sync and Chrome autofill tests against the installed app, purges it, then installs it in place of `keyshoal-electron` | `keyshoal-gtk-evidence`, `keyshoal-linux-x64` |
+| `windows-winui` | Windows Server 2025 | Builds the ZIP, the C# core and binding tests, the UI Automation tests (`main`, `lock`, `acl`, `sync`, `print`) and Chrome autofill against the packaged app | `keyshoal-winui-evidence`, `keyshoal-winui-x64` |
+| `ios-simulator` | macOS 26 | The simulator app and its Maestro smoke test | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
+| `android` | Ubuntu 24.04 | The APK, a smoke test on one emulator and a sync test between two, and that the shipped APK keeps `FLAG_SECURE` | `keyshoal-android-evidence`, `keyshoal-android` |
 
-Those flows exercise the actual packaged Linux and Windows executables and the extension and native messaging host bundled with them. Chrome is Chrome for Testing with a disposable profile and an isolated HTTPS fixture. Add, edit, delete, and conflict resolution happen in the desktop app. The extension offers autofill and reports when it cannot fill.
+## Chrome autofill
 
-Pairing tests decode the generated QR internally and use its setup code on another replica. No security key, setup QR, or revealed password is captured. The harness uses temporary vaults and Chromium’s loopback-only debugging channel to drive the packaged app. It does not alter packaging fuses or add a test interface to Keyshoal.
+`tests/gtk/chrome_smoke.mjs` (Linux) and `tests/chrome-smoke-winui.mjs` (Windows) drive the real extension popup in Chrome for Testing with a disposable profile and an HTTPS fixture site on 127.0.0.1. Chrome reaches the app through the packaged relay, `keyshoal-chrome-host`, registered by the packaged installer script. Their screenshots show choosing a login, the filled form with the password masked, a wrong-origin refusal, the unsafe-target and registration-form refusals, a conflict blocking autofill, autofill after resolving it, and refusals after a deletion and while locked.
 
-Each runner exercises multiple independent app processes and vault files using real Bonjour discovery and authenticated TCP exchange. Offline is simulated by pausing sync in the UI. This does not verify discovery across separate physical machines, Windows 11 firewall prompts, access-point isolation, or cross-platform Wi-Fi interoperability. Linux CI turns on Ubuntu's user namespace restriction, checks that the portable build refuses to start without its sandbox, then installs the `.deb` and runs every Linux check against it with the renderer sandbox in place. See [Linux setup](linux.md) and [Windows setup and test commands](windows.md).
+The relay's own tests (`crates/keyshoal-chrome-host`) run the built program: on Linux against a stand-in for the app's socket, on Windows as broker and relay together. They cover the framing limits, malformed input, exit codes, timeouts, and the folder, peer and pipe checks. `crates/keyshoal-gtk/src/bridge.rs` also tests the relay against the GTK app's real bridge.
+
+## What the tests do not cover
+
+The UI and sync tests run several app processes with their own vault folders on one runner, with real DNS-SD discovery and TCP. Offline is simulated by pausing sync. This does not verify discovery across separate machines, firewall prompts, access-point isolation, or Wi-Fi between platforms. Screenshots black out recovery keys, setup codes, QR codes and revealed passwords other than the fixed test passwords. See [Linux](linux.md#building-and-testing), [Windows](windows.md#tests), [Android](android.md) and [iOS](ios.md) for each app's tests.
