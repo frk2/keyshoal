@@ -205,7 +205,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           node mobile/tests/check-screens.mjs "$KEYSHOAL_EVIDENCE" \
-            android-01-welcome android-02-create android-03-kit android-04-check android-05-vault-empty \
+            android-01-welcome android-02-create android-03-kit android-03b-kit-after-lock android-04-check android-05-vault-empty \
             android-06-detail android-07-detail-revealed android-08-list android-09-devices android-10-unlock \
             android-11-unlock-wrong android-12-settings android-13-change-passphrase android-14-forgot \
             android-15-recovered android-16-kit-again android-17-locked-after-screen-off android-18-delete android-19-deleted \

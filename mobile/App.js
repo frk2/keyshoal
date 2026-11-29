@@ -51,7 +51,12 @@ function useRunner(generation) {
     const version = generation.current;
     const live = () => { if (version !== generation.current) throw Object.assign(new Error('Locked.'), { code: 'STALE' }); };
     try { await work(live); }
-    catch (failure) { if (failure?.code !== 'STALE' && version === generation.current) setError(message(failure)); }
+    catch (failure) {
+      // A lock came while this ran. If the core finished an unlock, create or
+      // recover meanwhile, lock it again so it matches the screen.
+      if (failure?.code === 'STALE') Keyshoal.lock().catch(() => {});
+      else if (version === generation.current) setError(message(failure));
+    }
     finally { pending.current = false; setBusy(null); }
   }, [generation]);
   return { busy, error, setError, run };
@@ -73,6 +78,9 @@ function Vault() {
   const [sync, setSync] = useState(null);
   const [paused, setPaused] = useState(false);
   const [selected, setSelected] = useState(null);
+  // Bumped on every lock: the locked and setup screens remount, which drops
+  // anything typed into them (recovery key, setup code, passphrases).
+  const [epoch, setEpoch] = useState(0);
   const revision = useRef(-1);
   const external = useRef(null);
   const pausedRef = useRef(false);
@@ -92,6 +100,7 @@ function Vault() {
 
   const reset = useCallback(() => {
     generation.current++;
+    setEpoch(value => value + 1);
     clearTimeout(idle.current);
     setRoute(null);
     setKit(null);
@@ -141,12 +150,21 @@ function Vault() {
   }, [lock, touch]);
 
   const opened = useCallback(async () => {
+    const version = generation.current;
     setPhase('unlocked');
     setRoute(null);
     setTab('logins');
     await refresh();
     touch();
     if (!paused) await Keyshoal.syncStart().catch(() => {});
+    // A new kit whose save check a lock interrupted: show it again first.
+    if (await Keyshoal.kitPending().catch(() => false)) {
+      const kit = await Keyshoal.emergencyKit();
+      if (version === generation.current) {
+        setKit({ kit, flow: 'setup', note: 'Finish saving your Emergency Kit: Keyshoal locked before you checked it.' });
+        setRoute('kit');
+      }
+    }
   }, [paused, refresh, touch]);
 
   useEffect(() => {
@@ -198,12 +216,12 @@ function Vault() {
     screen = <ScanScreen purpose={scan.purpose} onCancel={() => setRoute(scan.back)}
       onCode={code => { scan.onCode(code); setRoute(scan.back); }} />;
   } else if (phase === 'noVault') {
-    screen = <Welcome route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
+    screen = <Welcome key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
       openScan={openScan}
       onCreated={value => { setPhase('unlocked'); showKit(value, 'setup'); refresh().catch(() => {}); touch(); if (!paused) Keyshoal.syncStart().catch(() => {}); }}
       onJoined={async () => { await opened(); notify('Joined. Your logins arrive with the first sync.'); }} />;
   } else if (phase === 'locked') {
-    screen = <Locked route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
+    screen = <Locked key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
       openScan={openScan}
       onUnlocked={opened}
       onRecovered={async () => { await opened(); notify('Passphrase reset. Your other devices get it when they sync.'); }}
@@ -214,7 +232,7 @@ function Vault() {
       onContinue={() => setRoute('check')} />;
   } else if (route === 'check' && kit) {
     screen = <CheckScreen kit={kit.kit} onShowKit={() => setRoute('kit')}
-      onFinish={() => { setRoute(null); setKit(null); setTab('logins'); notify('Emergency Kit checked.'); }} />;
+      onFinish={() => { Keyshoal.kitChecked().catch(() => {}); setRoute(null); setKit(null); setTab('logins'); notify('Emergency Kit checked.'); }} />;
   } else if (route === 'changePassphrase') {
     screen = <ChangePassphrase run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
       onDone={() => { setRoute(null); notify('Passphrase changed. Your other devices get it when they sync.'); }} />;
@@ -258,7 +276,7 @@ function Vault() {
   }
 
   return <View style={{ flex: 1, backgroundColor: android ? c.surface : c.groupedBackground }}
-    onTouchStart={phase === 'unlocked' ? touch : undefined}>
+    onTouchStart={touch}>
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {screen}
     </KeyboardAvoidingView>
@@ -275,6 +293,7 @@ function Welcome({ route, setRoute, run, busy, error, setError, openScan, onCrea
   const [confirm, setConfirm] = useState('');
   const [code, setCode] = useState('');
   const back = () => { setError(''); setPass(''); setConfirm(''); setRoute(null); };
+  const edit = set => value => { setError(''); set(value); };
 
   if (route === 'create') {
     const mismatch = confirm.length > 0 && confirm !== pass;
@@ -312,9 +331,9 @@ function Welcome({ route, setRoute, run, busy, error, setError, openScan, onCrea
         })} />}>
         <Body muted>On a device that has your vault, open Devices and choose Show setup QR or Copy setup code. Then enter that vault’s passphrase here.</Body>
         <Banner text={error} />
-        <Field testID="join-code" label="Setup code" secure value={code} onChangeText={setCode} maxLength={600} />
+        <Field testID="join-code" label="Setup code" secure value={code} onChangeText={edit(setCode)} maxLength={600} />
         <Button testID="join-scan" kind="tonal" label="Scan setup QR" onPress={() => openScan('setup', setCode)} />
-        <Field testID="join-pass" label="Vault passphrase" secure value={pass} onChangeText={setPass} maxLength={1024} />
+        <Field testID="join-pass" label="Vault passphrase" secure value={pass} onChangeText={edit(setPass)} maxLength={1024} />
       </Page>
     </>;
   }
@@ -352,6 +371,8 @@ function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnloc
   const [confirm, setConfirm] = useState('');
   const [typed, setTyped] = useState('');
   const back = () => { setError(''); setKey(''); setNext(''); setConfirm(''); setTyped(''); setRoute(null); };
+  // An error describes the last attempt; editing starts a new one.
+  const edit = set => value => { setError(''); set(value); };
 
   if (route === 'forgot') {
     const mismatch = confirm.length > 0 && confirm !== next;
@@ -368,12 +389,12 @@ function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnloc
         })} />}>
         <Body muted>Type the recovery key from your Emergency Kit, or scan its QR. Then choose a new passphrase. It stays the same vault: your other devices don’t need to join again, and they get the new passphrase when they sync.</Body>
         <Banner text={error} />
-        <Field testID="forgot-key" label="Recovery key" secure value={key} onChangeText={setKey} maxLength={200}
+        <Field testID="forgot-key" label="Recovery key" secure value={key} onChangeText={edit(setKey)} maxLength={200}
           autoCapitalize="characters" help="14 groups of 4 letters and digits. Dashes and spaces don’t matter." />
         <Button testID="forgot-scan" kind="tonal" label="Scan Emergency Kit QR" onPress={() => openScan('recovery', setKey)} />
-        <Field testID="forgot-pass" label="New passphrase" secure value={next} onChangeText={setNext} maxLength={1024}
+        <Field testID="forgot-pass" label="New passphrase" secure value={next} onChangeText={edit(setNext)} maxLength={1024}
           help={`At least ${MIN_PASSPHRASE} characters.`} />
-        <Field testID="forgot-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={setConfirm} maxLength={1024}
+        <Field testID="forgot-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={edit(setConfirm)} maxLength={1024}
           error={mismatch ? 'The passphrases don’t match.' : ''} />
       </Page>
     </>;
@@ -392,7 +413,7 @@ function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnloc
         <Banner tone="warn" text="This removes the vault and its key file from this device. Your other devices keep their copies, and you can join one of them again with a setup code." />
         <Body muted>Without another device or your Emergency Kit and passphrase, the logins in this vault can’t be recovered.</Body>
         <Banner text={error} />
-        <Field testID="delete-confirm" label="Type delete to confirm" value={typed} onChangeText={setTyped} maxLength={20} />
+        <Field testID="delete-confirm" label="Type delete to confirm" value={typed} onChangeText={edit(setTyped)} maxLength={20} />
       </Page>
     </>;
   }
@@ -401,7 +422,7 @@ function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnloc
     <Page testID="unlock-screen">
       <Hero title="Unlock Keyshoal" subtitle="Your vault on this device" />
       <Banner text={error} testID="unlock-error" />
-      <Field testID="unlock-pass" label="Passphrase" secure value={pass} onChangeText={setPass} maxLength={1024}
+      <Field testID="unlock-pass" label="Passphrase" secure value={pass} onChangeText={edit(setPass)} maxLength={1024}
         returnKeyType="go" onSubmitEditing={() => pass && unlock()} />
       <Button testID="unlock-submit" label="Unlock" busy={busy === 'unlock'} disabled={!pass} onPress={unlock} />
       <View style={{ gap: 4 }}>
@@ -486,7 +507,7 @@ function KitScreen({ kit, flow, note, run, busy, error, external, onBack, onCont
         <Text style={{ color: c.ink, fontSize: 14, marginTop: 6 }}>Recovery key</Text>
         <View testID="kit-key" style={st.keyBox}>
           {kit.groups.map((group, i) => <Text key={i} testID={shown ? 'kit-group-' + i : undefined}
-            style={[st.group, { color: c.ink }]}>{shown ? group : '••••'}</Text>)}
+            selectable={false} style={[st.group, { color: c.ink }]}>{shown ? group : '••••'}</Text>)}
         </View>
         <Button testID="kit-show-key" kind="text" label={shown ? 'Hide recovery key' : 'Show recovery key'} onPress={() => setShown(!shown)} />
         <Text style={{ color: '#55605b', fontSize: 12, lineHeight: 17 }}>The QR holds only the recovery key. Scan it on the Forgot passphrase screen.</Text>

@@ -77,7 +77,9 @@ public final class KeyshoalNativeModule: Module {
 
         // --- Vault lifecycle ---------------------------------------------
         AsyncFunction("create") { (passphrase: String, vaultName: String) throws -> [String: Any] in
-            kitRecord(try wrap { try self.core().create(passphrase: passphrase, vaultName: vaultName) })
+            let kit = try wrap { try self.core().create(passphrase: passphrase, vaultName: vaultName) }
+            setKitPending(true)
+            return kitRecord(kit)
         }.runOnQueue(queue)
         AsyncFunction("unlock") { (passphrase: String) throws in
             try wrap { try self.core().unlock(passphrase: passphrase) }
@@ -98,13 +100,17 @@ public final class KeyshoalNativeModule: Module {
         AsyncFunction("deleteVault") { () throws in
             self.nearby?.stop()
             try wrap { try self.core().deleteVault() }
+            setKitPending(false)
         }.runOnQueue(queue)
+        AsyncFunction("kitPending") { () -> Bool in kitPending() }.runOnQueue(queue)
+        AsyncFunction("kitChecked") { () -> Void in setKitPending(false) }.runOnQueue(queue)
         AsyncFunction("changePassphrase") { (current: String, next: String) throws in
             try wrap { try self.core().changePassphrase(current: current, new: next) }
             self.nearby?.wake()
         }.runOnQueue(queue)
         AsyncFunction("rotateRecoveryKey") { (passphrase: String) throws -> [String: Any] in
             let result = try wrap { try self.core().rotateRecoveryKey(passphrase: passphrase) }
+            setKitPending(true)
             return ["moved": Int(result.moved), "kit": kitRecord(result.kit)]
         }.runOnQueue(queue)
 
@@ -237,6 +243,25 @@ private func dataDirectory() throws -> URL {
 
 /// Info.plist's KeyshoalAllowScreenshots is $(KEYSHOAL_ALLOW_SCREENSHOTS): YES
 /// only in UI-test builds, empty otherwise.
+/// Set when create or rotate made a new Emergency Kit, cleared when its save
+/// check passes: a lock before then must not let the user skip the kit. It
+/// holds no secret and sits beside the core's directory, not in it.
+private func kitMarker() -> URL? {
+    try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("keyshoal-kit-unchecked")
+}
+
+private func kitPending() -> Bool {
+    guard let marker = kitMarker() else { return false }
+    return FileManager.default.fileExists(atPath: marker.path)
+}
+
+private func setKitPending(_ pending: Bool) {
+    guard let marker = kitMarker() else { return }
+    if pending { try? Data("1".utf8).write(to: marker, options: .atomic) }
+    else { try? FileManager.default.removeItem(at: marker) }
+}
+
 private func allowsScreenshots() -> Bool {
     let value = Bundle.main.object(forInfoDictionaryKey: "KeyshoalAllowScreenshots")
     if let flag = value as? Bool { return flag }

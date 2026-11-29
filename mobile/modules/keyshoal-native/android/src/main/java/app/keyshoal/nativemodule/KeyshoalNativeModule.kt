@@ -68,6 +68,14 @@ class KeyshoalNativeModule : Module() {
     return wrap { Keyshoal(dir.absolutePath) }.also { keyshoal = it }
   }
 
+  /**
+   * Set when create or rotate made a new Emergency Kit, cleared when its save
+   * check passes: a lock before then must not let the user skip the kit. It
+   * holds no secret and sits beside the core's directory, not in it.
+   */
+  private val kitMarker: File
+    get() = File(context.filesDir, "keyshoal-kit-unchecked")
+
   @Synchronized
   private fun sync(): NearbySync =
     nearby ?: NearbySync(context, core()).also { nearby = it }
@@ -172,7 +180,7 @@ class KeyshoalNativeModule : Module() {
 
     // --- Vault lifecycle ----------------------------------------------------
     AsyncFunction("create") { passphrase: String, vaultName: String ->
-      kit(wrap { core().create(passphrase, vaultName) })
+      kit(wrap { core().create(passphrase, vaultName) }.also { kitMarker.writeText("1") })
     }
     AsyncFunction("unlock") { passphrase: String -> wrap { core().unlock(passphrase) } }
     AsyncFunction("join") { setupCode: String, passphrase: String ->
@@ -194,13 +202,17 @@ class KeyshoalNativeModule : Module() {
     AsyncFunction("deleteVault") {
       nearby?.stop()
       wrap { core().deleteVault() }
+      kitMarker.delete()
     }
+    AsyncFunction("kitPending") { kitMarker.exists() }
+    AsyncFunction("kitChecked") { kitMarker.delete() }
     AsyncFunction("changePassphrase") { current: String, next: String ->
       wrap { core().changePassphrase(current, next) }
       nearby?.wake()
     }
     AsyncFunction("rotateRecoveryKey") { passphrase: String ->
       val result = wrap { core().rotateRecoveryKey(passphrase) }
+      kitMarker.writeText("1")
       mapOf("moved" to result.moved.toInt(), "kit" to kit(result.kit))
     }
 

@@ -150,6 +150,17 @@ async function main() {
     console.log(`  saved a ${size}-byte PDF, then deleted it from the emulator`);
   });
 
+  await step('A lock before the save check brings the kit back after unlock', async () => {
+    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await new Promise(r => setTimeout(r, 1500));
+    await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
+    await d.type('unlock-pass', PASS_1);
+    await d.tap('unlock-submit');
+    await d.waitFor('kit-screen', { timeout: 30_000, scroll: false });
+    await d.waitForText(/locked before you checked it/);
+    await d.screenshot('03b-kit-after-lock');
+  });
+
   await step('The save check keeps Finish disabled until two groups match', async () => {
     const positions = await saveCheck(d, groups);
     await d.screenshot('04-check');
@@ -209,8 +220,21 @@ async function main() {
     await unlock(d, PASS_2);
   });
 
-  await step('Forgot passphrase: recover with the recovery key, same vault', async () => {
+  await step('A recovery key typed before unlock is dropped when the app leaves the foreground', async () => {
     await lock(d);
+    await d.tap('unlock-forgot');
+    await d.type('forgot-key', 'AAAA-BBBB-CCCC');
+    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await new Promise(r => setTimeout(r, 1500));
+    await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
+    await d.waitFor('unlock-screen', { scroll: false });
+    await d.tap('unlock-forgot');
+    assert((await d.waitFor('forgot-key')).text === '', 'the recovery key field is empty again');
+    await d.tap('back');
+  });
+
+  await step('Forgot passphrase: recover with the recovery key, same vault', async () => {
+    await d.waitFor('unlock-screen', { scroll: false });
     await d.tap('unlock-forgot');
     await d.waitFor('forgot-screen', { scroll: false });
     await d.type('forgot-key', 'AAAA-BBBB');

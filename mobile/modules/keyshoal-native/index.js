@@ -41,6 +41,9 @@ export const changePassphrase = (current, next) => native.changePassphrase(curre
 export const rotateRecoveryKey = passphrase => native.rotateRecoveryKey(passphrase);
 
 export const emergencyKit = () => native.emergencyKit();
+/** True when a new kit's save check hasn't passed yet (create or rotate, then a lock). */
+export const kitPending = () => native.kitPending();
+export const kitChecked = () => native.kitChecked();
 export const kitCheckPositions = () => native.kitCheckPositions();
 export const checkKitGroups = (positions, typed) => native.checkKitGroups(positions, typed);
 export const setupCode = () => native.setupCode();
