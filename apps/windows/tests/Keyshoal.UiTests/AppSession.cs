@@ -136,7 +136,7 @@ internal sealed class AppSession : IDisposable
         }
         try
         {
-            Capture.Screen().ToFile(Path.Combine(context.Evidence, $"failed-{Name}-{DateTime.Now:HHmmss}.png"));
+            SafeCapture.Screen(Path.Combine(context.Evidence, $"failed-{Name}-{DateTime.Now:HHmmss}.png"));
         }
         catch (Exception)
         {
@@ -293,30 +293,15 @@ internal sealed class AppSession : IDisposable
     /// A PNG of the window. Elements in <paramref name="redact"/> hold random
     /// secrets (recovery key, setup code) and are painted over before saving.
     /// </summary>
-    public void Shot(string file, params AutomationElement?[] redact)
+    public void Shot(string file)
     {
         Front();
         Thread.Sleep(350);
         var window = VisibleFrame(Handle) ?? Window.BoundingRectangle;
-        using var image = Capture.Rectangle(window);
-        var bitmap = image.Bitmap;
-        using (var g = Graphics.FromImage(bitmap))
+        if (!SafeCapture.Region(window, Path.Combine(context.Evidence, file)))
         {
-            foreach (var element in redact)
-            {
-                if (element is null)
-                {
-                    continue;
-                }
-                var r = element.BoundingRectangle;
-                r.Offset(-window.X, -window.Y);
-                g.FillRectangle(Brushes.DimGray, r);
-                using var font = new Font("Segoe UI", 9);
-                g.DrawString("redacted", font, Brushes.White, r.X + 4, r.Y + 2);
-            }
+            throw new CheckFailed($"{Name}: could not take {file} safely.");
         }
-        var path = Path.Combine(context.Evidence, file);
-        bitmap.Save(path, ImageFormat.Png);
         Log("screenshot " + file);
     }
 

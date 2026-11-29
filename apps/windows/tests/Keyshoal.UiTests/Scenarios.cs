@@ -31,7 +31,7 @@ internal static class Scenarios
         s.Find("StartCreate");
         s.Shot("01-welcome.png");
 
-        var groups = CreateVault(s, atKit: _ => s.Shot("02-create-kit.png", KitSecrets(s)));
+        var groups = CreateVault(s, atKit: _ => s.Shot("02-create-kit.png"));
         PassKitCheck(s, groups, "03-kit-save-check.png");
         s.Find("AddFirstLogin");
         s.Shot("04-empty-vault.png");
@@ -118,7 +118,7 @@ internal static class Scenarios
         s.Click("RecoverVault");
         s.WaitText("RecoverError", "recovery key", TimeSpan.FromSeconds(30));
         s.SetText("RecoveryKey", string.Join("-", groups).ToLowerInvariant());
-        s.Shot("13-forgot-passphrase.png", s.TryFind("RecoveryKey"));
+        s.Shot("13-forgot-passphrase.png");
         s.Click("RecoverVault");
         s.Find("ShellNotice", TimeSpan.FromSeconds(40));
         Check(s.Logins().Count == 2, "Logins are missing after recovery.");
@@ -149,7 +149,7 @@ internal static class Scenarios
         s.Nav("Settings");
         s.Click("ShowKit");
         Check(ReadKit(s).SequenceEqual(groups), "Show Emergency Kit shows a different recovery key.");
-        s.Shot("17-show-emergency-kit.png", KitSecrets(s));
+        s.Shot("17-show-emergency-kit.png");
         s.Click("KitDone");
 
         // Rotate: a new vault and kit with the same logins.
@@ -160,7 +160,7 @@ internal static class Scenarios
         var rotated = ReadKit(s);
         Check(!rotated.SequenceEqual(groups), "Rotating kept the old recovery key.");
         s.WaitText("KitMessage", "2 logins moved");
-        s.Shot("18-rotated-kit.png", KitSecrets(s));
+        s.Shot("18-rotated-kit.png");
         PassKitCheck(s, rotated);
         Check(s.Logins().Count == 2, "Logins are missing after rotation.");
 
@@ -277,7 +277,7 @@ internal static class Scenarios
         var code = SetupCode(a);
         Check(code.Length > 20, "The setup code is empty.");
         Check(!groups.Any(g => code.Contains(string.Join("-", groups), StringComparison.Ordinal)), "The setup code holds the recovery key.");
-        a.Shot("sync-01-setup-code.png", a.TryFind("SetupCodeText"), a.Window.FindFirstDescendant(cf => cf.ByName("Setup code QR code")));
+        a.Shot("sync-01-setup-code.png");
 
         using var b = new AppSession(context, "replica-b");
         Join(b, code);
@@ -285,7 +285,7 @@ internal static class Scenarios
         c.Click("StartJoin");
         c.SetText("SetupCode", code);
         c.TypeSecret("JoinPassphrase", AppSession.Pass);
-        c.Shot("sync-02-join.png", c.TryFind("SetupCode"));
+        c.Shot("sync-02-join.png");
         c.Click("JoinVault");
         c.Find("LoginList", TimeSpan.FromSeconds(40));
 
@@ -375,12 +375,18 @@ internal static class Scenarios
         using var s = new AppSession(context, "print");
         CreateVault(s);
         var pid = s.ProcessId;
+        var before = Process.GetProcesses().Select(p => p.Id).ToHashSet();
+        var dialogApps = Directory.Exists(@"C:\Windows\SystemApps")
+            ? Directory.GetDirectories(@"C:\Windows\SystemApps", "*Print*").Select(Path.GetFileName) : [];
+        s.Log("print dialog apps installed: " + string.Join(", ", dialogApps));
         s.Click("PrintKit");
         using var automation = new UIA3Automation();
         var desktop = automation.GetDesktop();
         var tree = Path.Combine(context.Evidence, "logs", "print-dialog-tree.txt");
         Thread.Sleep(6000);
-        Capture.Screen().ToFile(Path.Combine(context.Evidence, "print-01-dialog.png"));
+        s.Log("processes started since the click: " + string.Join(", ",
+            Process.GetProcesses().Where(p => !before.Contains(p.Id)).Select(p => p.ProcessName).Distinct()));
+        SafeCapture.Screen(Path.Combine(context.Evidence, "print-01-dialog.png"));
         File.WriteAllText(tree, "Desktop:" + Environment.NewLine + Dump(desktop, 0, 2) + Environment.NewLine + "Keyshoal window:" + Environment.NewLine + Dump(s.Window, 0, 5));
 
         // The dialog is Windows' own: a top-level window, or one the app window hosts.

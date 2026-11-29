@@ -53,7 +53,7 @@ internal static class Drive
             Console.Error.WriteLine($"drive {rest[0]} failed: {error.Message}");
             try
             {
-                FlaUI.Core.Capturing.Capture.Screen().ToFile(Path.Combine(evidence, $"failed-drive-{name}-{rest[0]}.png"));
+                SafeCapture.Screen(Path.Combine(evidence, $"failed-drive-{name}-{rest[0]}.png"));
             }
             catch (Exception)
             {

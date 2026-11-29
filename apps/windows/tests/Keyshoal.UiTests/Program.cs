@@ -72,7 +72,7 @@ internal static class Program
                 }
                 try
                 {
-                    FlaUI.Core.Capturing.Capture.Screen().ToFile(Path.Combine(evidence, $"failed-{name}.png"));
+                    SafeCapture.Screen(Path.Combine(evidence, $"failed-{name}.png"));
                 }
                 catch (Exception)
                 {

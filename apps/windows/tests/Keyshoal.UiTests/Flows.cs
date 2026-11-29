@@ -34,10 +34,6 @@ internal static partial class Flows
     [GeneratedRegex(@"Type groups (\d+) and (\d+)")]
     private static partial Regex KitPrompt();
 
-    public static AutomationElement?[] KitSecrets(AppSession s) =>
-        [.. Enumerable.Range(0, 14).Select(i => s.TryFind("KitGroup" + i)),
-         s.Window.FindFirstDescendant(cf => cf.ByName("Recovery key QR code"))];
-
     /// <summary>Kit, then the save check: a wrong group keeps Finish disabled.</summary>
     public static void PassKitCheck(AppSession s, string[] groups, string? shot = null)
     {
@@ -56,7 +52,7 @@ internal static partial class Flows
         s.WaitUntil(() => s.Find("FinishKit").IsEnabled, "Finish to be enabled after both groups match");
         if (shot is not null)
         {
-            s.Shot(shot, s.TryFind("KitCheck0"), s.TryFind("KitCheck1"));
+            s.Shot(shot);
         }
         s.Click("FinishKit");
         s.Find("LoginList");
