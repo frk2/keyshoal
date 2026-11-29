@@ -196,8 +196,8 @@ internal sealed class AppController : IDisposable
     public void DeleteVault()
     {
         var vault = Require();
-        Vault!.LanStop();
         ClearClipboardNow();
+        // The core stops LAN sync with the vault; a new vault starts it again.
         vault.DeleteVault();
         SyncPaused = false;
         StateChanged?.Invoke();
@@ -215,14 +215,16 @@ internal sealed class AppController : IDisposable
         StateChanged?.Invoke();
     }
 
-    /// <summary>Locks now: forgets the keys, stops LAN sync and clears our clipboard value.</summary>
+    /// <summary>
+    /// Locks now: forgets the keys and clears our clipboard value. The core
+    /// stops LAN sync while locked and restarts it at the next unlock.
+    /// </summary>
     public void Lock()
     {
         if (Vault is null || Vault.State() != VaultState.Unlocked)
         {
             return;
         }
-        Vault.LanStop();
         Vault.Lock();
         ClearClipboardNow();
         StateChanged?.Invoke();

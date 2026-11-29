@@ -82,7 +82,12 @@ internal sealed class SettingsPage
             {
                 text += $". A change made at the same time on another device was replaced by this one";
             }
-            passphraseStatus.Text = text + ".";
+            text += ".";
+            if (status.InvalidChanges > 0)
+            {
+                text += " Keyshoal ignored a damaged passphrase change from sync; your next change replaces it.";
+            }
+            passphraseStatus.Text = text;
         }
         catch (KeyshoalException)
         {

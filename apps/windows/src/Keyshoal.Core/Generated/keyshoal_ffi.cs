@@ -2465,8 +2465,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_lan_start();
-            if (checksum != 57152) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lan_start` checksum `57152`, library returned `{checksum}`");
+            if (checksum != 64094) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lan_start` checksum `64094`, library returned `{checksum}`");
             }
         }
         {
@@ -2489,8 +2489,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_lock();
-            if (checksum != 17734) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lock` checksum `17734`, library returned `{checksum}`");
+            if (checksum != 34131) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lock` checksum `34131`, library returned `{checksum}`");
             }
         }
         {
@@ -2821,7 +2821,9 @@ public interface IKeyshoal {
     uint[] KitCheckPositions();
     /// <summary>
     /// Starts LAN sync: listen, advertise `_keyshoal-v3._tcp`, and sync with
-    /// neighbours every 2.8 seconds while unlocked. Desktop builds only.
+    /// neighbours every 2.8 seconds. It runs only while the vault is
+    /// unlocked: called while locked, it starts at the next unlock, and lock
+    /// stops it until then. Desktop builds only.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     void LanStart();
@@ -2837,7 +2839,8 @@ public interface IKeyshoal {
     /// <exception cref="KeyshoalException"></exception>
     LoginSummary[] List();
     /// <summary>
-    /// Forgets the keys in memory. Sync pauses until the next unlock.
+    /// Forgets the keys in memory. LAN sync stops advertising until the next
+    /// unlock, and restarts then if `lan_start` was called.
     /// </summary>
     void Lock();
     /// <exception cref="KeyshoalException"></exception>
@@ -3121,7 +3124,9 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     /// <summary>
     /// Starts LAN sync: listen, advertise `_keyshoal-v3._tcp`, and sync with
-    /// neighbours every 2.8 seconds while unlocked. Desktop builds only.
+    /// neighbours every 2.8 seconds. It runs only while the vault is
+    /// unlocked: called while locked, it starts at the next unlock, and lock
+    /// stops it until then. Desktop builds only.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     public void LanStart() {
@@ -3168,7 +3173,8 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     
     /// <summary>
-    /// Forgets the keys in memory. Sync pauses until the next unlock.
+    /// Forgets the keys in memory. LAN sync stops advertising until the next
+    /// unlock, and restarts then if `lan_start` was called.
     /// </summary>
     public void Lock() {
         CallWithPointer(thisPtr =>
@@ -3781,6 +3787,11 @@ class FfiConverterTypeLoginVersion: FfiConverterRustBuffer<LoginVersion> {
 /// <param name="SupersededMs">
 /// Concurrent changes that lost to the current one.
 /// </param>
+/// <param name="InvalidChanges">
+/// Current passphrase values in the journal that are damaged or do not
+/// hold this vault's keys. They are ignored; the next change or
+/// recovery replaces them.
+/// </param>
 /// <param name="UpdatedFromSync">
 /// Since unlock, sync brought a passphrase set on another device.
 /// </param>
@@ -3793,6 +3804,12 @@ public record PassphraseStatus (
     /// Concurrent changes that lost to the current one.
     /// </summary>
     ulong[] SupersededMs, 
+    /// <summary>
+    /// Current passphrase values in the journal that are damaged or do not
+    /// hold this vault's keys. They are ignored; the next change or
+    /// recovery replaces them.
+    /// </summary>
+    uint InvalidChanges, 
     /// <summary>
     /// Since unlock, sync brought a passphrase set on another device.
     /// </summary>
@@ -3807,6 +3824,7 @@ class FfiConverterTypePassphraseStatus: FfiConverterRustBuffer<PassphraseStatus>
         return new PassphraseStatus(
             ChangedAtMs: FfiConverterUInt64.INSTANCE.Read(stream),
             SupersededMs: FfiConverterSequenceUInt64.INSTANCE.Read(stream),
+            InvalidChanges: FfiConverterUInt32.INSTANCE.Read(stream),
             UpdatedFromSync: FfiConverterBoolean.INSTANCE.Read(stream)
         );
     }
@@ -3815,12 +3833,14 @@ class FfiConverterTypePassphraseStatus: FfiConverterRustBuffer<PassphraseStatus>
         return 0
             + FfiConverterUInt64.INSTANCE.AllocationSize(value.ChangedAtMs)
             + FfiConverterSequenceUInt64.INSTANCE.AllocationSize(value.SupersededMs)
+            + FfiConverterUInt32.INSTANCE.AllocationSize(value.InvalidChanges)
             + FfiConverterBoolean.INSTANCE.AllocationSize(value.UpdatedFromSync);
     }
 
     public override void Write(PassphraseStatus value, BigEndianStream stream) {
             FfiConverterUInt64.INSTANCE.Write(value.ChangedAtMs, stream);
             FfiConverterSequenceUInt64.INSTANCE.Write(value.SupersededMs, stream);
+            FfiConverterUInt32.INSTANCE.Write(value.InvalidChanges, stream);
             FfiConverterBoolean.INSTANCE.Write(value.UpdatedFromSync, stream);
     }
 }

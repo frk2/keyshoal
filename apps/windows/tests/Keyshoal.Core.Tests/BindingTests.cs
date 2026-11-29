@@ -137,6 +137,29 @@ public sealed class BindingTests : IDisposable
         Assert.False(Assert.Single(a.List()).Conflict);
     }
 
+    [Fact]
+    public void LanRunsOnlyWhileUnlocked()
+    {
+        using var vault = new Vault(TempDir());
+        vault.Create(Pass, "Personal vault");
+        vault.LanStart();
+        try
+        {
+            Assert.True(vault.SyncStatus().LanRunning);
+            vault.Lock();
+            Assert.False(vault.SyncStatus().LanRunning);
+            Assert.Equal(SyncMode.Paused, vault.SyncStatus().Mode);
+            vault.Unlock(Pass);
+            Assert.True(vault.SyncStatus().LanRunning);
+            Assert.Equal(0u, vault.PassphraseStatus().InvalidChanges);
+        }
+        finally
+        {
+            vault.LanStop();
+        }
+        Assert.False(vault.SyncStatus().LanRunning);
+    }
+
     /// <summary>Runs one exchange in memory, as the LAN transport would over TCP.</summary>
     internal static void Exchange(Vault initiator, Vault responder)
     {
