@@ -135,18 +135,39 @@ export class Device {
     await sleep(350);
   }
 
-  /** Types into a field. The value is passed to adb only. */
+  /**
+   * Types into a field. The value is passed to adb only. A secure field is
+   * read back through its Show toggle (in memory, never printed) and typed
+   * again if the keyboard dropped or added a character.
+   */
   async type(id, value) {
-    await this.tap(id);
-    // `input text` treats spaces and shell characters specially.
-    // Short chunks: React Native's controlled inputs drop keys typed too fast.
-    for (let i = 0; i < value.length; i += 4) {
-      const chunk = value.slice(i, i + 4);
-      const escaped = chunk.replace(/[\\'"`$&|;<>()!*?#~]/g, c => '\\' + c).replace(/ /g, '%s');
-      await this.shell('input', 'text', escaped);
-      await sleep(120);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await this.clear(id);
+      await this.tap(id);
+      await sleep(300);
+      // Short chunks: React Native's controlled inputs drop keys typed too fast.
+      for (let i = 0; i < value.length; i += 4) {
+        const chunk = value.slice(i, i + 4);
+        const escaped = chunk.replace(/[\\'"`$&|;<>()!*?#~]/g, c => '\\' + c).replace(/ /g, '%s');
+        await this.shell('input', 'text', escaped);
+        await sleep(120);
+      }
+      await sleep(250);
+      if (await this.typedCorrectly(id, value)) return;
     }
-    await sleep(250);
+    throw new Error(`${this.serial}: could not type into ${id}`);
+  }
+
+  async typedCorrectly(id, value) {
+    const field = await this.find(id);
+    if (!field) return true;
+    if (!field.password) return field.text === value || !field.text;
+    const show = await this.find(id + '-show');
+    if (!show) return true;
+    await this.tap(id + '-show');
+    const text = (await this.find(id))?.text ?? '';
+    await this.tap(id + '-show');
+    return text === value || text === value.toUpperCase();
   }
 
   async clear(id) {
