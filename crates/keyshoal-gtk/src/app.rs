@@ -830,6 +830,8 @@ impl App {
                                 app.revision.set(u64::MAX);
                                 crate::kit::start(app, KitMode::Create, kit);
                             }
+                            // A lock during the KDF cancels the call; nothing to report.
+                            Err(KeyshoalError::Locked) => {}
                             Err(error) => set_error(&app.forms.create.error, &error.to_string()),
                         }
                     },
@@ -864,6 +866,8 @@ impl App {
                             app.opened();
                             app.toast("Joined. Your logins arrive when this computer syncs with another device of the vault.");
                         }
+                        // A lock during the KDF cancels the call; nothing to report.
+                        Err(KeyshoalError::Locked) => {}
                         Err(error) => set_error(&app.forms.join.error, &error.to_string()),
                     }
                 });
@@ -896,6 +900,8 @@ impl App {
                         u.button.set_label("Unlock");
                         match result {
                             Ok(()) => app.opened(),
+                            // A lock during the KDF cancels the call; nothing to report.
+                            Err(KeyshoalError::Locked) => {}
                             Err(error) => {
                                 u.pass.set_text("");
                                 set_error(&u.error, &error.to_string());
@@ -969,6 +975,8 @@ impl App {
                             | Err(error @ KeyshoalError::Input(_)) => {
                                 set_error(&app.forms.recover.error, &error.to_string())
                             }
+                            // A lock during the KDF cancels the call; nothing to report.
+                            Err(KeyshoalError::Locked) => {}
                             Err(error) => set_error(&app.forms.recover.error, &error.to_string()),
                         }
                     },

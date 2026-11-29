@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib::{self, clone};
-use keyshoal_ffi::{LoginInput, LoginSummary, SyncStatus};
+use keyshoal_ffi::{KeyshoalError, LoginInput, LoginSummary, SyncStatus};
 
 use crate::app::{APP_ID, App};
 use crate::kit::KitMode;
@@ -459,6 +459,8 @@ pub fn change_passphrase(app: &Rc<App>) {
                         d.close();
                         app.toast("Passphrase changed. Your other devices get it when they sync.");
                     }
+                    // A lock during the KDF cancels the call; nothing to report.
+                    Err(KeyshoalError::Locked) => {}
                     Err(e) => set_error(&error, &e.to_string()),
                 },
             );
@@ -533,6 +535,8 @@ pub fn rotate_key(app: &Rc<App>) {
                         rotation.kit,
                     );
                 }
+                // A lock during the KDF cancels the call; nothing to report.
+                Err(KeyshoalError::Locked) => {}
                 Err(e) => app.toast(&e.to_string()),
             },
         );
