@@ -75,7 +75,7 @@ def start_xvfb(size='1280x860'):
 
 
 # Older AT-SPI (Ubuntu 24.04) names some roles differently.
-ROLE_ALIASES = {'push button': 'button', 'toggle button': 'toggle button'}
+ROLE_ALIASES = {'push button': 'button', 'password text': 'text'}
 
 
 def role_of(node):
@@ -161,6 +161,7 @@ class App:
                 continue
             for node in walk(window):
                 node_role = role_of(node)
+                role = ROLE_ALIASES.get(role, role)
                 # A heading is a label too.
                 if role and node_role != role and not (role == 'label' and node_role == 'heading'):
                     continue
