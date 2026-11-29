@@ -61,7 +61,11 @@ def run(apps):
 
     # --- Create, kit, save check -----------------------------------------
     a.find('label', 'Welcome to Keyshoal')
+    time.sleep(0.5)
+    assert a.app_icon_shown('Welcome to Keyshoal'), \
+        'The status page shows the missing-image placeholder instead of the app icon (no SVG pixbuf loader?)'
     a.screenshot('01-welcome')
+    step('the status page shows the app icon, not the missing-image placeholder')
     a.click('Create a new vault')
     a.type('Passphrase', 'too short')
     a.type('Confirm passphrase', 'too short')
@@ -129,6 +133,8 @@ def run(apps):
 
     # --- Lock and unlock -------------------------------------------------------
     d.lock(a)
+    time.sleep(0.5)
+    assert a.app_icon_shown('Unlock Keyshoal'), 'The unlock page shows the missing-image placeholder'
     a.screenshot('11-unlock')
     a.type('Passphrase', 'not the passphrase')
     a.click('Unlock')

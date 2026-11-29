@@ -28,6 +28,8 @@ Open **Keyshoal** from the app menu or run `keyshoal`. To uninstall, run `sudo a
 - `/usr/share/applications/app.keyshoal.Vault.desktop` and its icons under `/usr/share/icons/hicolor`. The app ID is `app.keyshoal.Vault`.
 - `/usr/lib/keyshoal/chrome/`: the Chrome extension, the native-messaging relay `keyshoal-chrome-host` (the unchanged `desktop/chrome-host.c`), and `install-chrome-host.sh`.
 
+The package depends on `librsvg2-common`, gdk-pixbuf's SVG loader. GTK 4 only recommends it, and without it GTK 4.14 draws the app's SVG icon as a missing-image placeholder.
+
 Every file is owned by root and is not writable by users. There are no maintainer scripts and no setuid files.
 
 **No AppArmor profile.** The Electron package needs one so that Chromium can create the user namespaces for its renderer sandbox on Ubuntu 23.10 and later. The native app is a single GTK process with no Chromium and no sandbox helper, so it needs no profile and no exception to Ubuntu's user-namespace restriction.

@@ -105,6 +105,7 @@ class App:
         self.runtime = self.folder / 'run'
         for path in (self.config, self.runtime, self.folder / 'cache'):
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.size = tuple(int(n) for n in size.split('x'))
         self.xvfb, self.display = start_xvfb(size)
         self.env = dict(os.environ)
         self.env.update({
@@ -284,6 +285,29 @@ class App:
     def extents(self, node):
         rect = node.get_extents(Atspi.CoordType.WINDOW)
         return rect.x + SHADOW, rect.y + SHADOW, rect.width, rect.height
+
+    def pixels(self):
+        """The display as rows of (r, g, b), captured in memory only."""
+        width, height = self.size
+        raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'x11grab', '-draw_mouse', '0', '-i', self.display,
+                              '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             check=True, capture_output=True, env=self.env).stdout
+        return lambda x, y: tuple(raw[(y * width + x) * 3:(y * width + x) * 3 + 3])
+
+    def app_icon_shown(self, title):
+        """Whether the Keyshoal icon, and not GTK's grey missing-image
+        placeholder, is drawn above the status page titled `title`."""
+        x, y, w, _ = self.extents(self.find('label', title))
+        pixel = self.pixels()
+        centre = x + w // 2
+        blue = 0
+        for py in range(max(0, y - 150), max(0, y - 8), 2):
+            for px in range(max(0, centre - 70), min(self.size[0], centre + 70), 2):
+                r, g, b = pixel(px, py)
+                # The icon's sea is #3584e4 to #1a5fb4; the placeholder is grey.
+                if b > 160 and b - r > 80:
+                    blue += 1
+        return blue > 300
 
     def screenshot(self, name, redact=(), whole_screen=False):
         """Saves the window (or the whole display) to

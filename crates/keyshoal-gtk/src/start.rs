@@ -83,12 +83,16 @@ pub fn main() -> glib::ExitCode {
     let state: Running = Rc::default();
 
     application.connect_startup(|_| {
-        // A development build finds its icon next to the sources.
-        let icons = concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons");
-        if std::path::Path::new(icons).is_dir()
-            && let Some(display) = gtk::gdk::Display::default()
+        // A debug build finds its icon next to the sources; a release build
+        // uses the installed one only.
+        #[cfg(debug_assertions)]
         {
-            gtk::IconTheme::for_display(&display).add_search_path(icons);
+            let icons = concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons");
+            if std::path::Path::new(icons).is_dir()
+                && let Some(display) = gtk::gdk::Display::default()
+            {
+                gtk::IconTheme::for_display(&display).add_search_path(icons);
+            }
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });

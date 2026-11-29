@@ -68,6 +68,8 @@ chmod 0644 "$pkg/usr/share/doc/keyshoal/README"
 size=$(du -sk --apparent-size "$pkg" | cut -f1)
 # Library dependencies from the symbols the binaries use, plus the GTK and
 # libadwaita versions the app targets (Ubuntu 24.04: GTK 4.14, libadwaita 1.5).
+# librsvg2-common is gdk-pixbuf's SVG loader: GTK only recommends it, and
+# without it the app's SVG icon draws as the missing-image placeholder.
 mkdir "$stage/debian"
 printf 'Source: keyshoal\n\nPackage: keyshoal\nArchitecture: any\n' > "$stage/debian/control"
 shlibs=$(cd "$stage" && dpkg-shlibdeps -O -e"$pkg/usr/bin/keyshoal" -e"$chrome/keyshoal-chrome-host" 2>/dev/null |
@@ -82,7 +84,7 @@ Priority: optional
 Architecture: $arch
 Installed-Size: $size
 Maintainer: Keyshoal <keyshoal@keyshoal.invalid>
-Depends: $shlibs, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)
+Depends: $shlibs, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), librsvg2-common
 Recommends: python3
 Conflicts: keyshoal-electron
 Replaces: keyshoal-electron

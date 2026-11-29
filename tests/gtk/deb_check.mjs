@@ -46,6 +46,7 @@ const field = name => dpkg('--field').match(new RegExp('^' + name + ': (.*)$', '
 assert.equal(field('Package'), 'keyshoal');
 assert.match(field('Depends'), /libgtk-4-1 \(>= 4\.14\)/);
 assert.match(field('Depends'), /libadwaita-1-0 \(>= 1\.5\)/);
+assert.match(field('Depends'), /\blibrsvg2-common\b/, 'The SVG icon needs the gdk-pixbuf SVG loader.');
 assert.match(field('Conflicts'), /\bkeyshoal-electron\b/);
 const control = execFileSync('dpkg-deb', ['--ctrl-tarfile', deb]);
 const scripts = execFileSync('tar', ['-t'], { input: control, encoding: 'utf8' }).split('\n');
