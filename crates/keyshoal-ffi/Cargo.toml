@@ -1,0 +1,32 @@
+[package]
+name = "keyshoal-ffi"
+description = "The one API every Keyshoal app calls, exported with UniFFI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "keyshoal_ffi"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+# The desktop LAN transport (Linux and Windows). Mobile builds leave it out
+# and drive sync sessions from their own discovery.
+lan = ["dep:keyshoal-net"]
+
+[dependencies]
+keyshoal-core.workspace = true
+keyshoal-net = { workspace = true, optional = true }
+uniffi.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

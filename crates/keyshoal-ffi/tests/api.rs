@@ -1,0 +1,325 @@
+//! The app-facing API end to end, with real files in temporary directories.
+
+use std::sync::Arc;
+
+use keyshoal_ffi::*;
+
+const PASS: &str = "Fixture passphrase, never in use";
+
+fn dir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn open(dir: &tempfile::TempDir) -> Arc<Keyshoal> {
+    Keyshoal::new(dir.path().join("vault").to_str().unwrap().to_owned()).unwrap()
+}
+
+fn login(title: &str, password: &str) -> LoginInput {
+    LoginInput {
+        title: title.into(),
+        origin: "https://login.example.test/signin".into(),
+        username: "fixture".into(),
+        password: password.into(),
+    }
+}
+
+/// One exchange between two app instances, moving the packets by hand as a mobile app would.
+fn exchange(a: &Keyshoal, b: &Keyshoal, peer: &str) {
+    let client = a.sync_initiate(peer.into()).unwrap();
+    let server = b.sync_respond().unwrap();
+    while !client.is_finished() || !server.is_finished() {
+        if let Some(packet) = client.next_packet() {
+            assert!(packet.len() as u64 <= server.max_incoming());
+            server.receive(packet).unwrap();
+        }
+        if let Some(packet) = server.next_packet() {
+            client.receive(packet).unwrap();
+        }
+    }
+}
+
+#[test]
+fn lifecycle_kit_logins_and_files() {
+    let d = dir();
+    let app = open(&d);
+    assert_eq!(app.state(), VaultState::NoVault);
+    assert!(matches!(
+        app.unlock(PASS.into()),
+        Err(KeyshoalError::NoVault)
+    ));
+    assert!(matches!(
+        app.create("short".into(), "Home".into()),
+        Err(KeyshoalError::Input(_))
+    ));
+    let kit = app.create(PASS.into(), "Home".into()).unwrap();
+    assert!(matches!(
+        app.create(PASS.into(), "Again".into()),
+        Err(KeyshoalError::VaultExists)
+    ));
+    assert_eq!(app.state(), VaultState::Unlocked);
+    assert_eq!(kit.vault_name, "Home");
+    assert_eq!(kit.groups.len(), 14);
+    assert_eq!(kit.recovery_key, kit.groups.join("-"));
+    assert!(kit.qr_payload.starts_with("keyshoal-recovery:"));
+    check_recovery_key(kit.qr_payload.clone()).unwrap();
+    let positions = app.kit_check_positions().unwrap();
+    let typed: Vec<String> = positions
+        .iter()
+        .map(|&p| kit.groups[p as usize].to_lowercase())
+        .collect();
+    assert!(app.check_kit_groups(positions.clone(), typed).unwrap());
+    assert!(
+        !app.check_kit_groups(positions, vec!["0000".into(), "0000".into()])
+            .unwrap()
+    );
+
+    let id = app
+        .save(login("Fixture", "fixture password"), None)
+        .unwrap();
+    assert!(matches!(
+        app.save(login("", "x"), None),
+        Err(KeyshoalError::Input(_))
+    ));
+    let list = app.list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].origin, "https://login.example.test");
+    assert_eq!(app.search("FIXTURE".into()).unwrap().len(), 1);
+    assert_eq!(app.reveal(id.clone(), None).unwrap(), "fixture password");
+    let fill = app.fill_answer(format!(
+        r#"{{"action":"fill","origin":"https://login.example.test","id":"{id}"}}"#
+    ));
+    assert_eq!(
+        fill,
+        r#"{"password":"fixture password","username":"fixture"}"#
+    );
+
+    // Files on disk hold no plaintext.
+    let vault_dir = d.path().join("vault");
+    for entry in std::fs::read_dir(&vault_dir).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        for secret in [
+            "fixture password",
+            "Fixture",
+            PASS,
+            &kit.recovery_key.replace('-', ""),
+        ] {
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&vault_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for name in ["keyshoal-v3.vault", "keyshoal-v3.keys"] {
+            assert_eq!(
+                std::fs::metadata(vault_dir.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
+    app.lock();
+    assert_eq!(app.state(), VaultState::Locked);
+    assert!(matches!(app.list(), Err(KeyshoalError::Locked)));
+    assert!(
+        app.fill_answer(r#"{"action":"list","origin":"https://login.example.test"}"#.into())
+            .contains("unlock")
+    );
+    assert!(matches!(
+        app.unlock("wrong fixture passphrase".into()),
+        Err(KeyshoalError::WrongPassphrase)
+    ));
+    // A fresh object on the same directory unlocks with the passphrase alone.
+    let again = open(&d);
+    again.unlock(PASS.into()).unwrap();
+    assert_eq!(again.reveal(id.clone(), None).unwrap(), "fixture password");
+    assert_eq!(
+        again.emergency_kit().unwrap().recovery_key,
+        kit.recovery_key
+    );
+    again.delete_login(id.clone()).unwrap();
+    assert!(again.list().unwrap().is_empty());
+
+    again.delete_vault().unwrap();
+    assert_eq!(again.state(), VaultState::NoVault);
+    assert_eq!(std::fs::read_dir(&vault_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn join_sync_conflict_and_passphrase_change_between_two_apps() {
+    let (da, db) = (dir(), dir());
+    let (a, b) = (open(&da), open(&db));
+    a.create(PASS.into(), "Home".into()).unwrap();
+    let id = a.save(login("Shared", "base"), None).unwrap();
+    let code = a.setup_code().unwrap();
+    check_setup_code(code.clone()).unwrap();
+    assert!(matches!(
+        b.join(code.clone(), "wrong fixture passphrase".into()),
+        Err(KeyshoalError::WrongPassphrase)
+    ));
+    b.join(code, PASS.into()).unwrap();
+    assert!(b.list().unwrap().is_empty());
+    assert_eq!(b.sync_status().mode, SyncMode::Offline);
+    let revision = b.sync_status().revision;
+    exchange(&b, &a, "a");
+    assert!(b.sync_status().revision > revision);
+    assert_eq!(b.reveal(id.clone(), None).unwrap(), "base");
+    let status = b.sync_status();
+    assert_eq!(
+        (status.mode, status.peers, status.matched),
+        (SyncMode::Synced, 1, 1)
+    );
+    b.save(login("Local", "x"), None).unwrap();
+    assert_eq!(b.sync_status().mode, SyncMode::Pending);
+
+    // A conflict and its resolution.
+    a.save(login("Shared", "from A"), Some(id.clone())).unwrap();
+    b.save(login("Shared", "from B"), Some(id.clone())).unwrap();
+    exchange(&a, &b, "b");
+    let entry = a.list().unwrap().into_iter().find(|e| e.id == id).unwrap();
+    assert!(entry.conflict);
+    assert!(matches!(
+        a.reveal(id.clone(), None),
+        Err(KeyshoalError::Conflict(_))
+    ));
+    let versions = a.versions(id.clone()).unwrap();
+    assert_eq!(versions.len(), 2);
+    let pick = versions
+        .iter()
+        .find(|v| a.reveal(id.clone(), Some(v.version.clone())).unwrap() == "from B")
+        .unwrap();
+    assert!(matches!(
+        a.resolve_conflict(id.clone(), pick.version.clone(), "stale".into()),
+        Err(KeyshoalError::Conflict(_))
+    ));
+    a.resolve_conflict(id.clone(), pick.version.clone(), entry.stamp)
+        .unwrap();
+    exchange(&b, &a, "a");
+    assert_eq!(b.reveal(id.clone(), None).unwrap(), "from B");
+
+    // A passphrase change on A reaches B, which rewrites its key file.
+    a.change_passphrase(PASS.into(), "Second fixture passphrase".into())
+        .unwrap();
+    exchange(&b, &a, "a");
+    let status = b.passphrase_status().unwrap();
+    assert!(status.updated_from_sync);
+    b.lock();
+    assert!(matches!(
+        b.unlock(PASS.into()),
+        Err(KeyshoalError::WrongPassphrase)
+    ));
+    b.unlock("Second fixture passphrase".into()).unwrap();
+    assert!(!b.passphrase_status().unwrap().updated_from_sync);
+
+    // Forgot passphrase on B: same vault, A keeps syncing and takes the new one.
+    b.lock();
+    let kit = a.emergency_kit().unwrap();
+    assert!(matches!(
+        b.recover("0000".into(), "Recovered fixture passphrase".into()),
+        Err(KeyshoalError::Input(_))
+    ));
+    b.recover(
+        kit.recovery_key.to_lowercase().replace('-', " "),
+        "Recovered fixture passphrase".into(),
+    )
+    .unwrap();
+    exchange(&a, &b, "b");
+    a.lock();
+    a.unlock("Recovered fixture passphrase".into()).unwrap();
+    assert_eq!(a.reveal(id, None).unwrap(), "from B");
+}
+
+#[test]
+fn rotation_replaces_the_vault_and_old_peers_are_refused() {
+    let (da, db) = (dir(), dir());
+    let (a, b) = (open(&da), open(&db));
+    let old_kit = a.create(PASS.into(), "Home".into()).unwrap();
+    a.save(login("Kept", "kept secret"), None).unwrap();
+    b.join(a.setup_code().unwrap(), PASS.into()).unwrap();
+    exchange(&b, &a, "a");
+    assert!(matches!(
+        a.rotate_recovery_key("wrong fixture passphrase".into()),
+        Err(KeyshoalError::WrongPassphrase)
+    ));
+    let rotated = a.rotate_recovery_key(PASS.into()).unwrap();
+    assert_eq!(rotated.moved, 1);
+    assert_ne!(rotated.kit.recovery_key, old_kit.recovery_key);
+    assert_eq!(a.list().unwrap()[0].title, "Kept");
+    // The old peer's packets no longer authenticate.
+    let client = b.sync_initiate("a".into()).unwrap();
+    let server = a.sync_respond().unwrap();
+    assert!(matches!(
+        server.receive(client.next_packet().unwrap()),
+        Err(KeyshoalError::Sync(_))
+    ));
+    // After a reopen the rotated vault is the one on disk.
+    a.lock();
+    let reopened = open(&da);
+    reopened.unlock(PASS.into()).unwrap();
+    assert_eq!(
+        reopened.emergency_kit().unwrap().recovery_key,
+        rotated.kit.recovery_key
+    );
+    // B deletes its old vault and joins the new one.
+    b.delete_vault().unwrap();
+    b.join(reopened.setup_code().unwrap(), PASS.into()).unwrap();
+    exchange(&b, &reopened, "a");
+    assert_eq!(b.list().unwrap()[0].title, "Kept");
+}
+
+#[test]
+fn an_interrupted_rotation_is_finished_on_the_next_open() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    app.save(login("Kept", "kept"), None).unwrap();
+    let vault_dir = d.path().join("vault");
+    let old_keys = std::fs::read(vault_dir.join("keyshoal-v3.keys")).unwrap();
+    app.rotate_recovery_key(PASS.into()).unwrap();
+    // Simulate a crash after the store was written but before the key file moved.
+    let new_keys = std::fs::read(vault_dir.join("keyshoal-v3.keys")).unwrap();
+    std::fs::write(vault_dir.join("keyshoal-v3.keys.pending"), &new_keys).unwrap();
+    std::fs::write(vault_dir.join("keyshoal-v3.keys"), &old_keys).unwrap();
+    let reopened = open(&d);
+    reopened.unlock(PASS.into()).unwrap();
+    assert_eq!(reopened.list().unwrap()[0].title, "Kept");
+    assert!(!vault_dir.join("keyshoal-v3.keys.pending").exists());
+    // A stale pending file that matches nothing is discarded.
+    std::fs::write(vault_dir.join("keyshoal-v3.keys.pending"), &old_keys).unwrap();
+    open(&d).unlock(PASS.into()).unwrap();
+    assert!(!vault_dir.join("keyshoal-v3.keys.pending").exists());
+}
+
+#[test]
+fn free_functions() {
+    assert_eq!(generate_password(28).unwrap().len(), 28);
+    assert!(generate_password(19).is_err());
+    assert_eq!(
+        normalize_origin("https://Example.test:443/x".into()).unwrap(),
+        "https://example.test"
+    );
+    assert!(normalize_origin("javascript:alert(1)".into()).is_err());
+    assert!(check_setup_code("keyshoal-v2:00".into()).is_err());
+    assert!(check_recovery_key("ABCD".into()).is_err());
+    assert!(!core_version().is_empty());
+    assert!(Keyshoal::new("relative/path".into()).is_err());
+}
+
+#[cfg(feature = "lan")]
+#[test]
+fn lan_starts_and_stops() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    app.lan_start().unwrap();
+    assert!(app.sync_status().lan_running);
+    app.lan_stop();
+    assert!(!app.sync_status().lan_running);
+}
