@@ -11,15 +11,18 @@ use keyshoal_ffi::Keyshoal;
 use crate::APP_ID;
 
 /// Opens the vault directory, or says why not.
-fn open_vault() -> Result<Arc<Keyshoal>, String> {
+fn open_vault() -> Result<(Arc<Keyshoal>, std::path::PathBuf), String> {
     let dir = crate::paths::data_dir().map_err(|e| e.to_string())?;
     crate::paths::prepare_private_dir(&dir).map_err(|e| e.to_string())?;
     crate::paths::check_files(&dir).map_err(|e| e.to_string())?;
+    let path = dir.clone();
     let dir = dir
         .to_str()
         .ok_or("The data directory path is not valid UTF-8.")?
         .to_owned();
-    Keyshoal::new(dir).map_err(|e| e.to_string())
+    Keyshoal::new(dir)
+        .map(|ks| (ks, path))
+        .map_err(|e| e.to_string())
 }
 
 fn start_bridge(ks: &Arc<Keyshoal>) -> Option<crate::bridge::Bridge> {
@@ -104,9 +107,9 @@ pub fn main() -> glib::ExitCode {
             return;
         }
         match open_vault() {
-            Ok(ks) => {
+            Ok((ks, data_dir)) => {
                 let bridge = start_bridge(&ks);
-                let app = crate::app::App::new(application, ks);
+                let app = crate::app::App::new(application, ks, data_dir);
                 app.window.present();
                 s.replace(Some((app, bridge)));
             }

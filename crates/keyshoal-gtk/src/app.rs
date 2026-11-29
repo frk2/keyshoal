@@ -19,6 +19,8 @@ use crate::widgets::{self, FormPage, set_error};
 
 pub struct App {
     pub ks: Arc<Keyshoal>,
+    /// The vault folder, for the unconfirmed-kit marker (see `kit`).
+    pub data_dir: std::path::PathBuf,
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
@@ -258,7 +260,11 @@ impl Forms {
 pub const APP_ID: &str = "app.keyshoal.Vault";
 
 impl App {
-    pub fn new(application: &adw::Application, ks: Arc<Keyshoal>) -> Rc<App> {
+    pub fn new(
+        application: &adw::Application,
+        ks: Arc<Keyshoal>,
+        data_dir: std::path::PathBuf,
+    ) -> Rc<App> {
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Keyshoal")
@@ -312,6 +318,7 @@ impl App {
         );
         let app = Rc::new(App {
             ks,
+            data_dir,
             window,
             toasts,
             stack,
@@ -379,7 +386,7 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn show_start(&self) {
+    pub fn show_start(&self) {
         match self.ks.state() {
             VaultState::NoVault => self.show("welcome"),
             VaultState::Locked => self.show("unlock"),
@@ -427,13 +434,24 @@ impl App {
     /// Work that began before a lock finished after it.
     fn relock_stale(self: &Rc<Self>) {
         if self.ks.state() == VaultState::Unlocked {
-            let ks = self.ks.clone();
-            gio::spawn_blocking(move || ks.lock());
+            // The core drops the keys at once; stopping LAN runs in the background.
+            self.ks.lock();
+            self.inhibitors.take();
         }
         self.forms.clear();
         self.kit.replace(None);
         self.kit_pages.clear();
-        self.toast("Keyshoal locked before that finished. If you rotated the recovery key, unlock and choose Show Emergency Kit to print the new one.");
+        self.show_start();
+        if crate::kit::has_unconfirmed(self) {
+            self.toast(
+                "Keyshoal locked before you saved your Emergency Kit. Unlock to see it again.",
+            );
+        }
+    }
+
+    /// Counts locks; see `background`.
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
     }
 
     /// The vault just opened: start sync and show the logins.
@@ -449,6 +467,9 @@ impl App {
         self.hold_sleep();
         self.vault.reset();
         self.refresh();
+        if crate::kit::resume_unconfirmed(self) {
+            return;
+        }
         self.show("vault");
         let quiet = self
             .watch
@@ -511,10 +532,27 @@ impl App {
     /// released, so the system can't suspend or hibernate with the keys in
     /// memory.
     pub fn lock(self: &Rc<Self>, reason: Option<Trigger>) {
-        if self.ks.state() != VaultState::Unlocked || self.locking.get() {
+        if self.locking.get() {
             return;
         }
+        let unlocked = self.ks.state() == VaultState::Unlocked;
+        // Results of anything started before this (an unlock, a create, a
+        // confirmation) no longer apply.
         self.generation.set(self.generation.get() + 1);
+        if !unlocked {
+            // Still clear what was typed before unlocking: a recovery key,
+            // a setup code, passphrases, and any open dialog.
+            self.clipboard.clear_now();
+            self.close_secondary_windows();
+            self.forms.clear();
+            self.kit.replace(None);
+            self.kit_pages.clear();
+            if let Some(idle) = &self.idle {
+                idle.touch();
+            }
+            self.show_start();
+            return;
+        }
         self.locking.set(true);
         self.clipboard.clear_now();
         self.close_secondary_windows();
@@ -571,16 +609,17 @@ impl App {
         if self.locking.get() {
             return;
         }
+        if let Some(idle) = &self.idle
+            && idle.expired_at(crate::clock::boot_now())
+        {
+            // Locked or not: an unattended form is cleared too.
+            self.lock(Some(Trigger::Inactive));
+            return;
+        }
         if self.ks.state() != VaultState::Unlocked {
             if self.page() == "vault" || self.page() == "kit" || self.page() == "check" {
                 self.show_start();
             }
-            return;
-        }
-        if let Some(idle) = &self.idle
-            && idle.expired_at(crate::clock::boot_now())
-        {
-            self.lock(Some(Trigger::Inactive));
             return;
         }
         let failed = self
@@ -770,6 +809,9 @@ impl App {
                 set_error(&c.error, "");
                 c.button.set_label("Creating…");
                 let busy = [c.button.clone().upcast(), c.page.root.clone().upcast()];
+                // Marked before the core commits, so a lock or a crash before
+                // the save check brings the kit back at the next unlock.
+                crate::kit::mark_unconfirmed(&app, KitMode::Create);
                 app.background(
                     &busy,
                     move |ks| ks.create(pass, name),
@@ -781,7 +823,10 @@ impl App {
                                 app.revision.set(u64::MAX);
                                 crate::kit::start(app, KitMode::Create, kit);
                             }
-                            Err(error) => set_error(&app.forms.create.error, &error.to_string()),
+                            Err(error) => {
+                                crate::kit::clear_unconfirmed(app);
+                                set_error(&app.forms.create.error, &error.to_string())
+                            }
                         }
                     },
                 );
@@ -935,6 +980,7 @@ impl App {
 
     /// After Delete vault: back to the start.
     pub fn deleted(self: &Rc<Self>) {
+        crate::kit::clear_unconfirmed(self);
         self.generation.set(self.generation.get() + 1);
         self.inhibitors.take();
         self.clipboard.clear_now();

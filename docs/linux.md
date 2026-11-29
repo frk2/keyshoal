@@ -58,7 +58,11 @@ Keyshoal locks:
 - when the session locks or goes idle (logind `Lock` and `IdleHint` on your session, and the GNOME and freedesktop screen savers' `ActiveChanged`). Keyshoal finds its session with logind's `GetSession("auto")`, which works for apps started from GNOME or KDE in their own `app-*.scope`. Outside a session it falls back to your user's display session;
 - after 5 minutes without input in Keyshoal. `KEYSHOAL_IDLE_LOCK_SECONDS` changes that limit, and `0` turns this timer off; the other triggers stay on.
 
-Locking closes every dialog, including the print dialog, stops sync, and clears a password Keyshoal copied if the clipboard still holds it. A copied password is otherwise cleared after 30 seconds unless you copied something else meanwhile. These timers count time spent suspended, so a resume past the deadline locks and clears at once. If the desktop reports neither suspend nor screen lock (no logind and no screen saver on D-Bus), Keyshoal says so once after unlocking.
+Locking closes every dialog, including the print dialog and any open confirmation (whose action then does nothing), stops sync, and clears a password Keyshoal copied if the clipboard still holds it. These events also clear the screens shown before unlocking, so a recovery key, setup code or passphrase typed there doesn't stay on screen.
+
+If a lock, a quit or a crash comes before a new Emergency Kit (after Create or Rotate recovery key) passes its save check, the next unlock shows the kit and the check again. A small marker file in the vault folder, `keyshoal-gtk.kit-unconfirmed`, records this. It holds no secret.
+
+Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which asks clipboard managers that honour it (such as KDE's Klipper) to leave them out of their history. The recovery-key groups on screen can't be selected, so they can't be copied around this path. A copied password is otherwise cleared after 30 seconds unless you copied something else meanwhile. These timers count time spent suspended, so a resume past the deadline locks and clears at once. If the desktop reports neither suspend nor screen lock (no logind and no screen saver on D-Bus), Keyshoal says so once after unlocking.
 
 ### Chrome extension
 

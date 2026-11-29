@@ -187,7 +187,7 @@ impl KitPages {
             let text = gtk::Label::new(Some(group));
             text.add_css_class("title-3");
             text.add_css_class("monospace");
-            text.set_selectable(true);
+            // Not selectable: a copy would skip the private clipboard path.
             text.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Group {}",
                 i + 1
@@ -217,6 +217,81 @@ impl KitPages {
         self.first.set_text("");
         self.second.set_text("");
         self.positions.replace(Vec::new());
+    }
+}
+
+/// A new kit (after Create or Rotate) is "unconfirmed" until its save check
+/// passes. A marker file in the vault folder records that, so a lock, a quit
+/// or a crash before then shows the kit and the check again at the next
+/// unlock. It holds no secret: only which flow it was.
+const MARKER: &str = "keyshoal-gtk.kit-unconfirmed";
+
+fn marker_text(mode: KitMode) -> Option<String> {
+    match mode {
+        KitMode::Create => Some("create".to_owned()),
+        KitMode::Rotate { moved } => Some(format!("rotate {moved}")),
+        KitMode::Show => None,
+    }
+}
+
+fn parse_marker(text: &str) -> Option<KitMode> {
+    let text = text.trim();
+    if text == "create" {
+        return Some(KitMode::Create);
+    }
+    let moved = text.strip_prefix("rotate")?.trim();
+    Some(KitMode::Rotate {
+        moved: moved.parse().unwrap_or(0),
+    })
+}
+
+pub fn mark_unconfirmed(app: &App, mode: KitMode) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(text) = marker_text(mode) else {
+        return;
+    };
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(app.data_dir.join(MARKER))
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    if let Err(error) = written {
+        eprintln!("keyshoal: could not record the unconfirmed kit: {error}");
+    }
+}
+
+pub fn clear_unconfirmed(app: &App) {
+    let _ = std::fs::remove_file(app.data_dir.join(MARKER));
+}
+
+pub fn has_unconfirmed(app: &App) -> bool {
+    unconfirmed(app).is_some()
+}
+
+fn unconfirmed(app: &App) -> Option<KitMode> {
+    let path = app.data_dir.join(MARKER);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 64 {
+        return None;
+    }
+    parse_marker(&std::fs::read_to_string(path).ok()?)
+}
+
+/// After an unlock: shows a kit whose save check never passed. True if it did.
+pub fn resume_unconfirmed(app: &Rc<App>) -> bool {
+    let Some(mode) = unconfirmed(app) else {
+        return false;
+    };
+    match app.ks.emergency_kit() {
+        Ok(kit) => {
+            start(app, mode, kit);
+            app.toast("Your Emergency Kit isn’t saved yet. Print it or save it, then check it.");
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -275,6 +350,9 @@ fn finish(app: &Rc<App>) {
     }
     let mode = app.kit.replace(None).map(|(mode, _)| mode);
     app.kit_pages.clear();
+    if mode != Some(KitMode::Show) {
+        clear_unconfirmed(app);
+    }
     match mode {
         Some(KitMode::Create) => {
             app.opened();
@@ -506,4 +584,24 @@ fn draw_kit(context: &gtk::PrintContext, kit: &EmergencyKit) {
         margin,
         y,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconfirmed_markers() {
+        for mode in [
+            KitMode::Create,
+            KitMode::Rotate { moved: 0 },
+            KitMode::Rotate { moved: 7 },
+        ] {
+            assert_eq!(parse_marker(&marker_text(mode).unwrap()), Some(mode));
+        }
+        assert_eq!(marker_text(KitMode::Show), None);
+        assert_eq!(parse_marker("rotate"), Some(KitMode::Rotate { moved: 0 }));
+        assert_eq!(parse_marker("something else"), None);
+        assert_eq!(parse_marker(""), None);
+    }
 }

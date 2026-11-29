@@ -66,6 +66,15 @@ def run(apps):
         'The status page shows the missing-image placeholder instead of the app icon (no SVG pixbuf loader?)'
     a.screenshot('01-welcome')
     step('the status page shows the app icon, not the missing-image placeholder')
+    a.click('Join with a setup code')
+    a.type('Setup code', 'keyshoal-v3:NOT-A-REAL-CODE')
+    a.type('Passphrase', d.PASSPHRASE)
+    logind.emit('lock')
+    a.find('label', 'Welcome to Keyshoal')
+    a.click('Join with a setup code')
+    assert a.field_text('Setup code') == '' and a.field_text('Passphrase') == '', 'the join form kept its text'
+    a.click('Back')
+    step('a session lock before any vault exists clears the Join form')
     a.click('Create a new vault')
     a.type('Passphrase', 'too short')
     a.type('Confirm passphrase', 'too short')
@@ -99,7 +108,6 @@ def run(apps):
 
     a.click('Copy password')
     a.find('label', 'Password copied · clears in 30 s')
-    copied_at = time.monotonic()
     assert d.clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard does not hold the password'
     step('copy the password to the clipboard')
 
@@ -115,20 +123,34 @@ def run(apps):
     a.find('heading', 'Second login')
     a.click('Delete')
     a.find('label', 'Delete “Second login”?')
+    logind.emit('lock')
+    a.find('label', 'Unlock Keyshoal')
+    a.gone('label', 'Delete “Second login”?')
+    d.unlock(a)
+    assert 'Second login' in d.row_titles(a), 'a confirmation closed by a lock still deleted'
+    step('a lock closes an open delete confirmation without deleting')
+    a.select_row('Second login')
+    a.find('heading', 'Second login')
+    a.click('Delete')
+    a.find('label', 'Delete “Second login”?')
     a.screenshot('09-delete-login-confirm')
     a.click('Delete login', role='button')
     until(lambda: not a.has('heading', 'Second login'), 'the login was not deleted')
     a.select_row('Demo login')
     step('generate a password, search, and delete a login with confirmation')
 
-    d.edit_login(a, 'Demo login', 'Demo login edited')
+    edited = d.edit_login(a, 'Demo login', 'Demo login edited')
     a.screenshot('10-login-edited')
     step('edit a login with a generated password')
 
     # --- Clipboard clears after 30 s ------------------------------------------
+    # Copied again here: the lock above already cleared the first copy.
+    a.click('Copy password')
+    copied_at = time.monotonic()
+    until(lambda: d.clipboard(a) == edited, 'the edited password was not copied')
     remaining = 30 - (time.monotonic() - copied_at)
     if remaining > 0:
-        assert d.clipboard(a) == d.LOGIN_PASSWORD, 'the clipboard was cleared too early'
+        assert d.clipboard(a) == edited, 'the clipboard was cleared too early'
         time.sleep(remaining + 2)
     until(lambda: d.clipboard(a) == '', 'the clipboard was not cleared after 30 s', timeout=10, interval=1)
     step('the clipboard is cleared 30 s after copying')
@@ -183,6 +205,15 @@ def run(apps):
     d.lock(a)
     a.click('Forgot passphrase?')
     a.find('label', 'Forgot passphrase')
+    a.type('Recovery key', recovery_key)
+    a.type('New passphrase', d.PASSPHRASE)
+    logind.emit('lock')
+    a.find('label', 'Unlock Keyshoal')
+    a.click('Forgot passphrase?')
+    a.find('label', 'Forgot passphrase')
+    assert a.field_text('Recovery key') == '' and a.field_text('New passphrase') == '', \
+        'the recovery form kept the key after a lock'
+    step('a session lock while locked clears a typed recovery key')
     # Change a character in the middle; the last one also carries padding bits.
     typo = groups.copy()
     typo[7] = ('0' if typo[7][0] != '0' else '1') + typo[7][1:]
@@ -285,7 +316,27 @@ def run(apps):
     # --- Inactivity lock and the real print dialog ---------------------------------------
     idle = App('idle', folder=folder / 'idle', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '12'})
     apps.append(idle)
-    d.create_vault(idle)
+    # A lock on the kit page, before the save check: the vault exists but
+    # the kit was never confirmed. The next unlock shows it again.
+    idle.click('Create a new vault')
+    idle.type('Passphrase', d.PASSPHRASE)
+    idle.type('Confirm passphrase', d.PASSPHRASE)
+    idle.click('Create vault')
+    idle.find('label', 'Your Emergency Kit')
+    logind.emit('lock')
+    idle.find('label', 'Unlock Keyshoal')
+    a.find('label', 'Unlock Keyshoal')  # The main app shares the session.
+    idle.type('Passphrase', d.PASSPHRASE)
+    idle.click('Unlock')
+    idle.find('label', 'Your Emergency Kit')
+    idle_groups = d.read_kit(idle)
+    idle.click('Continue')
+    d.pass_check(idle, idle_groups)
+    d.lock(idle)
+    d.unlock(idle)
+    assert not idle.has('label', 'Your Emergency Kit'), 'a confirmed kit came back'
+    step('a kit a lock interrupted comes back with its save check at the next unlock, and only until it passes')
+    d.unlock(a)
     idle.menu('Show Emergency Kit')
     d.open_print_dialog(idle)
     idle.find('label', 'Print to File', timeout=30)

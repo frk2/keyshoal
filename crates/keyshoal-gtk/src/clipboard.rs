@@ -8,10 +8,12 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use gtk::gdk;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 
 pub const CLEAR_AFTER: Duration = Duration::from_secs(30);
+/// The MIME type clipboard managers read to skip secrets in their history.
+pub const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
 
 /// What the clear logic needs from a clipboard. GdkClipboard implements it;
 /// the tests use a fake.
@@ -28,7 +30,7 @@ impl Board for gdk::Clipboard {
     type Token = gdk::ContentProvider;
 
     fn put(&self, text: &str) -> gdk::ContentProvider {
-        let provider = gdk::ContentProvider::for_value(&text.to_value());
+        let provider = secret_provider(text);
         // Setting our own provider cannot fail; GDK only refuses a foreign one.
         let _ = self.set_content(Some(&provider));
         provider
@@ -43,6 +45,15 @@ impl Board for gdk::Clipboard {
     fn clear(&self) {
         let _ = self.set_content(None::<&gdk::ContentProvider>);
     }
+}
+
+/// The text, plus a hint that asks clipboard managers (Klipper and others
+/// that honour it) not to keep it in their history.
+pub fn secret_provider(text: &str) -> gdk::ContentProvider {
+    gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_value(&text.to_value()),
+        gdk::ContentProvider::for_bytes(PASSWORD_HINT, &glib::Bytes::from_static(b"secret")),
+    ])
 }
 
 /// One per app.
@@ -185,6 +196,17 @@ mod tests {
         now.set(1050);
         clip.poll();
         assert_eq!(fake.text(), None);
+    }
+
+    #[test]
+    fn copies_carry_the_clipboard_manager_hint() {
+        let provider = secret_provider("secret");
+        let formats = provider.formats();
+        assert!(formats.contain_mime_type(PASSWORD_HINT));
+        assert!(
+            formats.contain_mime_type("text/plain;charset=utf-8")
+                || formats.contains_type(glib::Type::STRING)
+        );
     }
 
     #[test]

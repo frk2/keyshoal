@@ -177,8 +177,13 @@ pub fn delete_login(app: &Rc<App>, item: LoginSummary) {
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
     let weak = app.weak();
+    let generation = app.generation();
     alert.connect_response(Some("delete"), move |_, _| {
         let Some(app) = weak.upgrade() else { return };
+        // A lock since the question was asked cancels it.
+        if app.generation() != generation {
+            return;
+        }
         match app.ks.delete_login(item.id.clone()) {
             Ok(()) => {
                 app.refresh();
@@ -491,19 +496,31 @@ pub fn rotate_key(app: &Rc<App>) {
     let weak = app.weak();
     // The response handlers find the entry through the alert, so no closure
     // holds it (the alert owns it).
+    let generation = app.generation();
     alert.connect_response(Some("rotate"), move |alert, _| {
         let Some(app) = weak.upgrade() else { return };
+        if app.generation() != generation {
+            return;
+        }
         let Some(pass) = alert.extra_child().and_downcast::<gtk::PasswordEntry>() else {
             return;
         };
         let secret = pass.text().to_string();
         pass.set_text("");
         app.toast("Making a new vault…");
+        // Marked first: the core commits the new vault before the kit shows.
+        crate::kit::mark_unconfirmed(&app, KitMode::Rotate { moved: 0 });
         app.background(
             &[],
             move |ks| ks.rotate_recovery_key(secret),
             |app, result| match result {
                 Ok(rotation) => {
+                    crate::kit::mark_unconfirmed(
+                        app,
+                        KitMode::Rotate {
+                            moved: rotation.moved,
+                        },
+                    );
                     app.stop_sync();
                     crate::kit::start(
                         app,
@@ -513,7 +530,10 @@ pub fn rotate_key(app: &Rc<App>) {
                         rotation.kit,
                     );
                 }
-                Err(e) => app.toast(&e.to_string()),
+                Err(e) => {
+                    crate::kit::clear_unconfirmed(app);
+                    app.toast(&e.to_string())
+                }
             },
         );
     });
@@ -552,8 +572,12 @@ pub fn delete_vault(app: &Rc<App>) {
         }
     ));
     let weak = app.weak();
+    let generation = app.generation();
     alert.connect_response(Some("delete"), move |_, _| {
         let Some(app) = weak.upgrade() else { return };
+        if app.generation() != generation {
+            return;
+        }
         match app.ks.delete_vault() {
             Ok(()) => app.deleted(),
             Err(e) => app.toast(&e.to_string()),
