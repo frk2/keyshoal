@@ -16,6 +16,18 @@ const changed = (vault, fields, id) => {
   return result.id;
 };
 
+test('new vault passphrases require at least 10 Unicode code points', async () => {
+  for (const short of ['123456789', '12345678🐟']) {
+    await assert.rejects(Vault.create(short, randomBytes), /Use a passphrase with at least 10 characters\./);
+  }
+  const minimum = '123456789🐟';
+  const { vault, securityKey } = await Vault.create(minimum, randomBytes);
+  const bytes = vault.bytes();
+  vault.close();
+  const reopened = await Vault.unlock(bytes, minimum, securityKey, randomBytes);
+  reopened.close();
+});
+
 test('encrypted binary needs both factors, authenticates tampering, and reopens exactly', async () => {
   const { vault, securityKey } = await Vault.create(pass, randomBytes);
   const id = changed(vault, login);
