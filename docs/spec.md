@@ -173,29 +173,47 @@ setting box   = Seal(K_setting, L("setting") ‖ vault ID ‖ setting ID, settin
 
 | Setting ID | Name | Payload |
 |---|---|---|
-| `00…0001` | passphrase | the wrap without its first 8 bytes: `salt ‖ pass box` (`changed_at_ms` is in the plain) |
+| `00…0001` | passphrase | the wrap without its first 8 bytes, then its KEK: `salt ‖ pass box ‖ KEK_p` (152 bytes; `changed_at_ms` is in the plain) |
 | `00…0002` | info | `created_at_ms (u64) ‖ UTF-8 vault name` (1–64 characters) |
 
-A reader ignores setting IDs it does not know.
+A reader ignores setting IDs it does not know. A current value that does not
+decrypt, or whose payload is malformed, is **invalid**. It is skipped and
+counted in status, and it never fails an unlock, a recovery or a sync.
 
 **Winner rule.** A new value names every current value of that setting as a
-parent. The current values are the heads (below). When there is more than one
-head, the winner is the one with the greatest `(changed_at_ms, event ID)`,
+parent, valid or not, so it replaces them all. The current values are the
+heads (below). When there is more than one valid head, the winner is the one
+with the greatest `(changed_at_ms, event ID)`,
 compared as numbers and then as bytes. Every replica with the same events
 picks the same winner. A change made after seeing another one always wins,
 because it replaces the other as a parent. To keep the times in that order
 even on a slow clock, a new passphrase gets
-`changed_at_ms = max(now, current changed_at_ms + 1)`. Status reports the
-winner's time and the times of the changes it superseded.
+`changed_at_ms = max(now, 1 + the greatest change time of any current value
+that decrypts, valid or not, and of the key file's wrap)`. Status reports the
+winner's time, the times of the changes it superseded, and the number of
+invalid values.
 
 ### Passphrase changes sync
 
 A passphrase change, or a recovery, appends a passphrase setting. A device
-that receives one while unlocked compares the winner with its key file's
-wrap. If they differ, it writes the winner's wrap into its key file; its
-recovery box does not change. Unlock does the same check. This keeps one
-passphrase for the whole vault, so a setup code made on any device opens with
-the same passphrase.
+that receives one while unlocked **reconciles**, and unlock does the same:
+
+1. A passphrase value is valid only when its payload opens with its own KEK
+   (`KEK_p`, carried in the payload), and the wrap holds exactly this vault's
+   root key and recovery key. Any other value is invalid, even a well-formed
+   wrap of another root key.
+2. The winner is chosen among the valid values (rule above).
+3. The device writes the winner's wrap into its key file only when it is
+   **newer** than the key file's wrap: a greater `changed_at_ms`, or an equal
+   one with a greater event ID than the event that holds the key file's wrap.
+   A key file never moves back to an older passphrase. That matters for a
+   device that joined from a newer setup code and first syncs with a peer
+   that still has the old wrap. The recovery box does not change.
+4. Reconciling never fails. If the key file cannot be written during unlock,
+   the next unlock tries again.
+
+This keeps one passphrase for the whole vault, so a setup code made on any
+device opens with the same passphrase.
 
 Security reasoning:
 
@@ -203,6 +221,12 @@ Security reasoning:
   `K_setting`, which comes from the root key. A copy of the vault file alone
   therefore holds nothing to guess against. Guessing the passphrase offline
   needs a key file or a setup code, as before.
+- **The KEK in the payload adds nothing for a thief.** `KEK_p` is an HKDF
+  output of the Argon2id result, so it does not reveal the passphrase. It
+  opens only that wrap, which holds the root key and recovery key. Only a
+  holder of the root key can read it, and that holder has both already. It
+  lets a device check what a wrap holds before adopting it, without the
+  passphrase.
 - **Only key holders can write one.** A setting event is authenticated with
   `K_event`. A LAN attacker without the root key can neither read nor inject a
   passphrase change.
@@ -227,7 +251,9 @@ device. It needs the passphrase. It makes a new vault: a new vault ID, root
 key and recovery key, and a new wrap with the same passphrase. It then saves
 every current login into the new vault. Each side of an unresolved conflict
 becomes its own login, with " (version N)" added to its title, cut to fit 128
-characters. History and deletions are not carried over. The device writes
+characters. The 4096-login limit does not apply to these saves, so splitting
+conflicts can never block rotation; the event and storage limits still do.
+History and deletions are not carried over. The device writes
 the new key file and store (see Files) and shows the new kit. Other devices
 keep the old vault. Their packets no longer authenticate with the new vault,
 so they must delete their vault and join with a new setup code.
@@ -333,7 +359,18 @@ fill plain   = 0x03 ‖ event list of exactly the wanted events, in order   tran
 - **Rhythm**: it listens on a dual-stack port chosen by the OS and takes at
   most 12 connections in at once. Every 2.8 s it syncs with up to 8
   neighbours, round robin, and also right after a local change or a
-  discovery. Every read and write times out after 6.5 s.
+  discovery. Every read and write times out after 6.5 s, and a whole
+  exchange must finish within 30 s, so a peer cannot hold it by trickling
+  bytes. A round starts its exchanges and does not wait for them: a slow
+  neighbour delays only itself, and a neighbour already in an exchange is
+  skipped.
+- **Eviction**: a neighbour whose exchanges fail 3 times in a row is
+  dropped, and its instance name is ignored for 10 minutes. A failure is a
+  refused connection, a timeout, or a packet that does not authenticate. So
+  fake advertisements cannot keep the 24 neighbour slots. An inbound
+  connection holds one of the 12 slots for at most 30 s.
+- **Lock**: the FFI layer stops listening and advertising while the vault is
+  locked, and starts again on unlock if the app asked for LAN sync.
 - **Status**: a peer counts for 30 s after its last exchange. `synced`
   means every recent peer matched, and `pending` that one did not, or that
   there was a local change since.
@@ -349,7 +386,11 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
 - Linux creates the directory with mode 0700 and the files with 0600.
   Windows apps pass a directory under Local AppData. iOS apps pass one with
   complete file protection.
-- Every write goes to `<name>.tmp`, is flushed to disk and renamed into place.
+- Every write goes to a new temporary file `.<name>.<16 random hex>.tmp`,
+  created exclusively (`O_CREAT|O_EXCL`, which never follows a link, with
+  mode 0600 on Unix), flushed to disk and renamed into place. Leftover
+  temporary files are removed when the directory is opened or the vault is
+  deleted.
 - **Same vault** (a change to the logins, a passphrase change, a recovery or a
   sync): the store is written before the key file. If only the store lands,
   the next unlock with the old passphrase takes the new wrap from the journal.
@@ -358,8 +399,12 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
   file is renamed into place. On open, a pending file is moved into place
   only when it matches the store's vault ID and the current key file does
   not. Otherwise it is deleted.
-- **Delete vault** locks and removes both files and any temporary files. It
-  does not securely erase disk blocks.
+- **Delete vault** stops LAN sync, then locks and removes both files and any
+  temporary files under one lock, so no unlock or sync can write in between.
+  It does not securely erase disk blocks.
+- **A sync step is all or nothing.** The merge, key-file update and write
+  happen on a copy, which replaces the open vault only after the files are
+  written.
 
 ## Chrome fill rules
 

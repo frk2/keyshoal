@@ -242,3 +242,104 @@ fn two_instances_find_each_other_over_dns_sd() {
     la.stop();
     lb.stop();
 }
+
+#[test]
+fn a_peer_that_trickles_bytes_hits_the_exchange_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // A valid-looking length, then one byte every 200 ms, forever.
+        let _ = std::io::Write::write_all(&mut stream, &1000u32.to_be_bytes());
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            if std::io::Write::write_all(&mut stream, &[0]).is_err() {
+                return;
+            }
+        }
+    });
+    let a = host();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    let started = Instant::now();
+    let result = keyshoal_net::run_initiator_within(
+        &mut stream,
+        HostRef(a).initiate("slow").unwrap().as_mut(),
+        Duration::from_secs(2),
+    );
+    assert!(result.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_stalled_neighbour_does_not_hold_up_the_others_and_failing_ones_are_evicted() {
+    // A neighbour that accepts and then never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in silent.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    // A neighbour that refuses every exchange.
+    let refusing = TcpListener::bind("127.0.0.1:0").unwrap();
+    let refusing_addr = refusing.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in refusing.incoming().flatten() {
+            drop(stream);
+        }
+    });
+    let (a, b) = (host(), host());
+    b.replica
+        .lock()
+        .unwrap()
+        .save(&mut OsRandom, &login("From B"), None)
+        .unwrap();
+    let (pa, pb) = (free_port(), free_port());
+    let lb = Lan::start(
+        Arc::new(HostRef(b.clone())),
+        LanOptions {
+            port: pb,
+            static_peers: Some(vec![]),
+        },
+    )
+    .unwrap();
+    let peers = vec![
+        ("silent".to_owned(), silent_addr),
+        ("refusing".to_owned(), refusing_addr),
+        ("b".to_owned(), SocketAddr::from(([127, 0, 0, 1], pb))),
+    ];
+    let la = Lan::start(
+        Arc::new(HostRef(a.clone())),
+        LanOptions {
+            port: pa,
+            static_peers: Some(peers),
+        },
+    )
+    .unwrap();
+    let started = Instant::now();
+    while a.replica.lock().unwrap().catalogue().unwrap().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the silent neighbour blocked the round"
+        );
+        la.sync_now();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The refusing neighbour is dropped after three failed exchanges; the good one stays.
+    while la.neighbors() > 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the refusing neighbour was not evicted"
+        );
+        la.sync_now();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(started.elapsed() < Duration::from_secs(25));
+    la.stop();
+    lb.stop();
+}
