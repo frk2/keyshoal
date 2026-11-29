@@ -283,6 +283,10 @@ struct PeerState {
 struct Inner {
     files: Files,
     session: Option<keyring::Session>,
+    /// Goes up on every lock, delete and newly opened vault. A slow call
+    /// that ran its KDF without the lock installs its result only if the
+    /// epoch is still the one it started with.
+    epoch: u64,
     revision: u64,
     peers: BTreeMap<String, PeerState>,
     last_sync_ms: Option<u64>,
@@ -298,8 +302,19 @@ impl Inner {
         self.session.as_mut().ok_or(KeyshoalError::Locked)
     }
 
+    /// Fails when a lock, delete or other unlock happened since `epoch`:
+    /// the caller then drops (and so zeroizes) what its KDF produced.
+    fn still(&self, epoch: u64) -> Result<()> {
+        if self.epoch == epoch {
+            Ok(())
+        } else {
+            Err(KeyshoalError::Locked)
+        }
+    }
+
     fn opened(&mut self, session: keyring::Session) {
         self.session = Some(session);
+        self.epoch += 1;
         self.revision += 1;
         self.peers.clear();
         self.passphrase_from_sync = false;
@@ -490,6 +505,7 @@ impl Keyshoal {
             inner: Arc::new(Mutex::new(Inner {
                 files,
                 session: None,
+                epoch: 0,
                 revision: 0,
                 peers: BTreeMap::new(),
                 last_sync_ms: None,
@@ -529,11 +545,21 @@ impl Keyshoal {
     /// run the save check (`kit_check_positions`, `check_kit_groups`).
     pub fn create(&self, passphrase: String, vault_name: String) -> Result<EmergencyKit> {
         let passphrase = Zeroizing::new(passphrase);
+        let epoch = {
+            let inner = self.lock_inner();
+            if inner.files.exists() {
+                return Err(KeyshoalError::VaultExists);
+            }
+            inner.epoch
+        };
+        // The KDF runs without the lock, so state(), lock() and sync_status()
+        // answer at once meanwhile.
+        let session = keyring::create(&mut OsRandom, &passphrase, &vault_name, now_ms())?;
         let mut inner = self.lock_inner();
+        inner.still(epoch)?;
         if inner.files.exists() {
             return Err(KeyshoalError::VaultExists);
         }
-        let session = keyring::create(&mut OsRandom, &passphrase, &vault_name, now_ms())?;
         inner
             .files
             .write_new_vault(&session.store_bytes(), &session.key_file_bytes())?;
@@ -544,24 +570,32 @@ impl Keyshoal {
         kit
     }
 
-    /// Unlocks with the passphrase alone.
+    /// Unlocks with the passphrase alone. The KDF runs without blocking the
+    /// other calls; a `lock()` or `delete_vault()` meanwhile wins, and this
+    /// call then fails with `Locked`.
     pub fn unlock(&self, passphrase: String) -> Result<()> {
         let passphrase = Zeroizing::new(passphrase);
-        let mut inner = self.lock_inner();
-        let (Some(store), Some(keys)) = (inner.files.read_store()?, inner.files.read_keys()?)
-        else {
-            return Err(if inner.files.exists() {
-                KeyshoalError::Damaged(
-                    "This device's vault is incomplete. Delete it and join again.".into(),
-                )
-            } else {
-                KeyshoalError::NoVault
-            });
+        let (store, keys, epoch) = {
+            let inner = self.lock_inner();
+            let (Some(store), Some(keys)) = (inner.files.read_store()?, inner.files.read_keys()?)
+            else {
+                return Err(if inner.files.exists() {
+                    KeyshoalError::Damaged(
+                        "This device's vault is incomplete. Delete it and join again.".into(),
+                    )
+                } else {
+                    KeyshoalError::NoVault
+                });
+            };
+            (store, keys, inner.epoch)
         };
         let mut session = keyring::unlock(&store, &keys, &passphrase)?;
+        let adopted = session.reconcile();
+        let mut inner = self.lock_inner();
+        inner.still(epoch)?;
         // Taking a newer synced passphrase never blocks the unlock. If the
         // key file cannot be written now, the next unlock tries again.
-        if session.reconcile() {
+        if adopted {
             let _ = inner.files.write_keys(&session.key_file_bytes());
         }
         inner.opened(session);
@@ -574,11 +608,19 @@ impl Keyshoal {
     /// The logins arrive with the first sync.
     pub fn join(&self, setup_code: String, passphrase: String) -> Result<()> {
         let passphrase = Zeroizing::new(passphrase);
+        let epoch = {
+            let inner = self.lock_inner();
+            if inner.files.exists() {
+                return Err(KeyshoalError::VaultExists);
+            }
+            inner.epoch
+        };
+        let session = keyring::join(&mut OsRandom, &setup_code, &passphrase)?;
         let mut inner = self.lock_inner();
+        inner.still(epoch)?;
         if inner.files.exists() {
             return Err(KeyshoalError::VaultExists);
         }
-        let session = keyring::join(&mut OsRandom, &setup_code, &passphrase)?;
         inner
             .files
             .write_new_vault(&session.store_bytes(), &session.key_file_bytes())?;
@@ -593,10 +635,13 @@ impl Keyshoal {
     pub fn recover(&self, recovery_key: String, new_passphrase: String) -> Result<()> {
         let (recovery_key, new_passphrase) =
             (Zeroizing::new(recovery_key), Zeroizing::new(new_passphrase));
-        let mut inner = self.lock_inner();
-        let (Some(store), Some(keys)) = (inner.files.read_store()?, inner.files.read_keys()?)
-        else {
-            return Err(KeyshoalError::NoVault);
+        let (store, keys, epoch) = {
+            let inner = self.lock_inner();
+            let (Some(store), Some(keys)) = (inner.files.read_store()?, inner.files.read_keys()?)
+            else {
+                return Err(KeyshoalError::NoVault);
+            };
+            (store, keys, inner.epoch)
         };
         let session = keyring::recover(
             &mut OsRandom,
@@ -606,6 +651,8 @@ impl Keyshoal {
             &new_passphrase,
             now_ms(),
         )?;
+        let mut inner = self.lock_inner();
+        inner.still(epoch)?;
         inner
             .files
             .write_same_vault(&session.store_bytes(), Some(&session.key_file_bytes()))?;
@@ -617,13 +664,15 @@ impl Keyshoal {
     }
 
     /// Forgets the keys in memory. LAN sync stops advertising until the next
-    /// unlock, and restarts then if `lan_start` was called.
+    /// unlock, and restarts then if `lan_start` was called. It never waits
+    /// for a KDF: an unlock still running is cancelled.
     pub fn lock(&self) {
         // Drop (and so zeroize) the keys first: from here on no fill or sync
         // is answered. LAN then stops in the background.
         {
             let mut inner = self.lock_inner();
             inner.session = None;
+            inner.epoch += 1;
             inner.peers.clear();
             inner.revision += 1;
         }
@@ -637,6 +686,7 @@ impl Keyshoal {
         let deleted = {
             let mut inner = self.lock_inner();
             inner.session = None;
+            inner.epoch += 1;
             inner.peers.clear();
             inner.revision += 1;
             inner.files.delete()
@@ -646,33 +696,63 @@ impl Keyshoal {
     }
 
     /// Changes the passphrase. It syncs, so every device keeps one passphrase.
+    /// The KDF runs without blocking the other calls; sync may continue
+    /// meanwhile, and the change applies to the vault as it is by then.
     pub fn change_passphrase(&self, current: String, new: String) -> Result<()> {
         let (current, new) = (Zeroizing::new(current), Zeroizing::new(new));
-        let mut inner = self.lock_inner();
-        let mut next = inner.session()?.clone();
-        next.change_passphrase(&mut OsRandom, &current, &new, now_ms())?;
-        inner
-            .files
-            .write_same_vault(&next.store_bytes(), Some(&next.key_file_bytes()))?;
-        inner.session = Some(next);
-        inner.passphrase_from_sync = false;
-        for peer in inner.peers.values_mut() {
-            peer.matched = false;
+        let (mut snapshot, epoch) = {
+            let mut inner = self.lock_inner();
+            let epoch = inner.epoch;
+            (inner.session()?.clone(), epoch)
+        };
+        snapshot.check_passphrase(&current)?;
+        // A newer passphrase value can arrive by sync during the KDF; then the
+        // change is sealed again after it, so it still replaces every value.
+        for _ in 0..3 {
+            let change = snapshot.seal_passphrase(&mut OsRandom, &new, now_ms())?;
+            let mut inner = self.lock_inner();
+            inner.still(epoch)?;
+            let mut next = inner.session()?.clone();
+            if !next.apply_passphrase(&mut OsRandom, &change)? {
+                snapshot = next;
+                continue;
+            }
+            inner
+                .files
+                .write_same_vault(&next.store_bytes(), Some(&next.key_file_bytes()))?;
+            inner.session = Some(next);
+            inner.passphrase_from_sync = false;
+            for peer in inner.peers.values_mut() {
+                peer.matched = false;
+            }
+            drop(inner);
+            self.changed();
+            return Ok(());
         }
-        drop(inner);
-        self.changed();
-        Ok(())
+        Err(KeyshoalError::Conflict(
+            "The passphrase changed on another device meanwhile. Try again.".into(),
+        ))
     }
 
     /// Lost or leaked Emergency Kit, or a lost device: a new vault with a new
     /// root key and recovery key holds the current logins. Other devices must
-    /// delete their vault and join again. Shows the new kit.
+    /// delete their vault and join again. Shows the new kit. The KDF runs
+    /// without blocking the other calls; the logins are copied afterwards,
+    /// so one saved or synced meanwhile is moved too.
     pub fn rotate_recovery_key(&self, passphrase: String) -> Result<RotationResult> {
         let passphrase = Zeroizing::new(passphrase);
+        let (snapshot, epoch) = {
+            let mut inner = self.lock_inner();
+            let epoch = inner.epoch;
+            (inner.session()?.clone(), epoch)
+        };
+        let mut fresh = snapshot.rotate_prepare(&mut OsRandom, &passphrase, now_ms())?;
+        drop(snapshot);
         let mut inner = self.lock_inner();
-        let (fresh, moved) = inner
+        inner.still(epoch)?;
+        let moved = inner
             .session()?
-            .rotate(&mut OsRandom, &passphrase, now_ms())?;
+            .move_logins_into(&mut fresh, &mut OsRandom)?;
         inner
             .files
             .write_new_vault(&fresh.store_bytes(), &fresh.key_file_bytes())?;
