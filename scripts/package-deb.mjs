@@ -97,7 +97,9 @@ export async function buildDeb(directory, distributionMode) {
   const control = path.join(root, 'DEBIAN');
   await mkdir(control, { mode: 0o755 });
   await writeFile(path.join(control, 'control'), [
-    'Package: keyshoal',
+    // The native GTK app's package is `keyshoal`; this Electron build is
+    // `keyshoal-electron` until it is removed. Both install /usr/bin/keyshoal.
+    'Package: keyshoal-electron',
     'Version: ' + version,
     'Section: utils',
     'Priority: optional',
@@ -106,6 +108,7 @@ export async function buildDeb(directory, distributionMode) {
     'Maintainer: Keyshoal <keyshoal@keyshoal.invalid>',
     'Depends: ' + depends.join(', '),
     'Recommends: apparmor, python3',
+    'Conflicts: keyshoal',
     'Description: Local-first password manager with peer-to-peer sync',
     ' Keyshoal keeps logins in an encrypted local vault and syncs encrypted',
     ' changes between devices over the local network. This package includes',
@@ -121,7 +124,7 @@ export async function buildDeb(directory, distributionMode) {
   await chmod(path.join(control, 'control'), 0o644);
   await chmod(path.join(control, 'conffiles'), 0o644);
 
-  const filename = path.join(path.dirname(directory), `keyshoal_${version}_${arch}.deb`);
+  const filename = path.join(path.dirname(directory), `keyshoal-electron_${version}_${arch}.deb`);
   execFileSync('dpkg-deb', ['--root-owner-group', '-Zxz', '-z3', '--build', root, filename], { stdio: 'inherit' });
   await rm(root, { recursive: true, force: true });
   return filename;

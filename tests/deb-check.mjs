@@ -35,7 +35,7 @@ const conffiles = execFileSync('tar', ['-xO', './conffiles'], {
   input: execFileSync('dpkg-deb', ['--ctrl-tarfile', deb], { maxBuffer: 1 << 24 }), encoding: 'utf8'
 });
 assert.equal(conffiles, '/etc/apparmor.d/keyshoal\n');
-assert.equal(dpkg('--field', 'Package').trim(), 'keyshoal');
+assert.equal(dpkg('--field', 'Package').trim(), 'keyshoal-electron');
 
 const files = execFileSync('tar', ['-tJf', archive], { encoding: 'utf8', maxBuffer: 1 << 24 }).split('\n');
 assert.ok(files.some(name => /^keyshoal-linux-[^/]+\/keyshoal$/.test(name)), 'The archive has no executable.');

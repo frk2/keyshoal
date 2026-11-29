@@ -33,3 +33,7 @@ Thumbs.db
 credentials.json
 .playwright-cli/
 /target/
+
+# Python bytecode
+__pycache__/
+*.pyc
