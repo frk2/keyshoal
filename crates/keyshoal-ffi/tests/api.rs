@@ -537,3 +537,46 @@ fn vault_files_are_never_read_through_a_link_or_from_a_non_regular_file() {
     std::fs::write(vault.join("keyshoal-v3.keys"), keys).unwrap();
     app.unlock(PASS.into()).unwrap();
 }
+
+#[cfg(feature = "lan")]
+#[test]
+#[ignore = "needs multicast on the host; run with --ignored"]
+fn pausing_and_resuming_lan_is_counted_as_the_same_peer() {
+    use std::time::{Duration, Instant};
+    let (da, db) = (dir(), dir());
+    let (a, b) = (open(&da), open(&db));
+    a.create(PASS.into(), "Home".into()).unwrap();
+    b.join(a.setup_code().unwrap(), PASS.into()).unwrap();
+    a.lan_start().unwrap();
+    b.lan_start().unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            a.lan_sync_now();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    wait("A to sync with B", &|| {
+        a.sync_status().peers == 1 && a.sync_status().mode == SyncMode::Synced
+    });
+    // Pause and resume B: A must still count one peer, not two.
+    b.lan_stop();
+    b.lan_start().unwrap();
+    b.save(login("After resume", "x"), None).unwrap();
+    wait("A to get B's change after the resume", &|| {
+        a.list().unwrap().len() == 1
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        let peers = a.sync_status().peers;
+        assert!(
+            peers <= 1,
+            "B counted {peers} times after a pause and resume"
+        );
+        a.lan_sync_now();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    a.lan_stop();
+    b.lan_stop();
+}

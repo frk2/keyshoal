@@ -367,6 +367,13 @@ pub struct Keyshoal {
     /// A transport is running (the `lan` slot is full).
     #[cfg(feature = "lan")]
     lan_active: std::sync::atomic::AtomicBool,
+    /// The DNS-SD instance name, kept for the life of this object so that a
+    /// pause and resume looks like the same peer to the others.
+    #[cfg(feature = "lan")]
+    lan_instance: String,
+    /// The background thread stopping the previous transport, if any.
+    #[cfg(feature = "lan")]
+    lan_stopping: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Keyshoal {
@@ -412,9 +419,12 @@ impl Keyshoal {
                 self.lock_inner().lan_neighbors = 0;
                 // If no thread can be made, the closure and the `Lan` in it are
                 // dropped here, and dropping a `Lan` stops it.
-                let _ = std::thread::Builder::new()
+                if let Ok(handle) = std::thread::Builder::new()
                     .name("keyshoal-lan-stop".into())
-                    .spawn(move || lan.stop());
+                    .spawn(move || lan.stop())
+                {
+                    *self.lan_stopping.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+                }
             }
         }
     }
@@ -424,6 +434,17 @@ impl Keyshoal {
         let mut slot = self.lan.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_some() {
             return Ok(());
+        }
+        // The new transport re-uses the instance name, so let the old one
+        // finish sending its DNS-SD goodbye first. The stopping thread takes
+        // only `inner`, so waiting while holding `lan` keeps the lock order.
+        let stopping = self
+            .lan_stopping
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(handle) = stopping {
+            let _ = handle.join();
         }
         // Lan::start reports `Started` to the host, which takes `inner`:
         // allowed, because `lan` comes first in the lock order. Events from an
@@ -435,7 +456,10 @@ impl Keyshoal {
         };
         match keyshoal_net::Lan::start(
             Arc::new(lan::Host(Arc::downgrade(&self.inner), generation)),
-            keyshoal_net::LanOptions::default(),
+            keyshoal_net::LanOptions {
+                instance: Some(self.lan_instance.clone()),
+                ..Default::default()
+            },
         ) {
             Ok(started) => {
                 *slot = Some(started);
@@ -481,6 +505,10 @@ impl Keyshoal {
             lan_wanted: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "lan")]
             lan_active: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "lan")]
+            lan_instance: keyshoal_net::instance_name(),
+            #[cfg(feature = "lan")]
+            lan_stopping: Mutex::new(None),
         }))
     }
 

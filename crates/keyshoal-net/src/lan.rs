@@ -47,6 +47,9 @@ pub struct LanOptions {
     pub port: u16,
     /// Skip DNS-SD and sync only with these peers. Tests use it.
     pub static_peers: Option<Vec<(String, SocketAddr)>>,
+    /// Advertise under this instance name (`ks-` and 24 hex digits) instead
+    /// of a new random one, so a restart looks like the same peer to others.
+    pub instance: Option<String>,
 }
 
 /// `ks-` and 24 random hex digits, as the JS apps use.
@@ -245,7 +248,16 @@ impl Lan {
     pub fn start(host: Arc<dyn PeerHost>, options: LanOptions) -> io::Result<Lan> {
         let listener = listener(options.port)?;
         let port = listener.local_addr()?.port();
-        let instance = instance_name();
+        let instance = match options.instance {
+            Some(name) if valid_instance(&name) => name,
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid DNS-SD instance name.",
+                ));
+            }
+            None => instance_name(),
+        };
         let shared = Arc::new(Shared {
             host,
             stop: AtomicBool::new(false),
