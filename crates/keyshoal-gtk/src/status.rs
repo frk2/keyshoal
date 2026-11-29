@@ -76,12 +76,30 @@ mod tests {
 
     #[test]
     fn headlines() {
-        assert_eq!(headline(&status(SyncMode::Synced, 2), false, 0), "Synced · 2 devices");
-        assert_eq!(headline(&status(SyncMode::Synced, 1), false, 0), "Synced · 1 device");
-        assert_eq!(headline(&status(SyncMode::Pending, 1), false, 0), "Syncing · 1 device");
-        assert_eq!(headline(&status(SyncMode::Offline, 0), false, 1), "Offline · 1 conflict");
-        assert_eq!(headline(&status(SyncMode::Synced, 2), true, 2), "Sync paused · 2 conflicts");
-        assert_eq!(headline(&status(SyncMode::Unavailable, 0), false, 0), "Sync unavailable");
+        assert_eq!(
+            headline(&status(SyncMode::Synced, 2), false, 0),
+            "Synced · 2 devices"
+        );
+        assert_eq!(
+            headline(&status(SyncMode::Synced, 1), false, 0),
+            "Synced · 1 device"
+        );
+        assert_eq!(
+            headline(&status(SyncMode::Pending, 1), false, 0),
+            "Syncing · 1 device"
+        );
+        assert_eq!(
+            headline(&status(SyncMode::Offline, 0), false, 1),
+            "Offline · 1 conflict"
+        );
+        assert_eq!(
+            headline(&status(SyncMode::Synced, 2), true, 2),
+            "Sync paused · 2 conflicts"
+        );
+        assert_eq!(
+            headline(&status(SyncMode::Unavailable, 0), false, 0),
+            "Sync unavailable"
+        );
     }
 
     #[test]

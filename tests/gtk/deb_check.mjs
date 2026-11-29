@@ -1,0 +1,68 @@
+// Checks the GTK app's .deb without installing it: the files it ships, root
+// ownership, no setuid/setgid or writable files, no AppArmor profile, no
+// Electron, and package metadata that keeps it apart from keyshoal-electron.
+//   node tests/gtk/deb_check.mjs dist/keyshoal_VERSION_ARCH.deb
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const [deb] = process.argv.slice(2);
+assert.ok(deb, 'Usage: node tests/gtk/deb_check.mjs keyshoal_VERSION_ARCH.deb');
+const dpkg = (...args) => execFileSync('dpkg-deb', [...args, deb], { encoding: 'utf8', maxBuffer: 1 << 24 });
+
+const entries = new Map();
+for (const line of dpkg('--contents').trim().split('\n')) {
+  const [mode, owner, , , , ...rest] = line.split(/\s+/);
+  const name = rest.join(' ').replace(/ -> .*$/, '').replace(/^\.\//, '/').replace(/\/$/, '') || '/';
+  assert.equal(owner, 'root/root', name + ' is not owned by root.');
+  if (mode[0] !== 'l') {
+    assert.doesNotMatch(mode, /[sStT]/, name + ' has a setuid, setgid or sticky bit.');
+    assert.doesNotMatch(mode.slice(4), /w/, name + ' is writable by group or others.');
+  }
+  entries.set(name, mode);
+}
+const expected = {
+  '/usr/bin/keyshoal': '-rwxr-xr-x',
+  '/usr/share/applications/app.keyshoal.Vault.desktop': '-rw-r--r--',
+  '/usr/share/icons/hicolor/scalable/apps/app.keyshoal.Vault.svg': '-rw-r--r--',
+  '/usr/share/icons/hicolor/symbolic/apps/app.keyshoal.Vault-symbolic.svg': '-rw-r--r--',
+  '/usr/lib/keyshoal/chrome/keyshoal-chrome-host': '-rwxr-xr-x',
+  '/usr/lib/keyshoal/chrome/install-chrome-host.sh': '-rwxr-xr-x'
+};
+for (const [name, mode] of Object.entries(expected)) assert.equal(entries.get(name), mode, name);
+// The same extension files as the repository's extension/ folder.
+for (const file of readdirSync('extension')) {
+  assert.equal(entries.get('/usr/lib/keyshoal/chrome/extension/' + file), '-rw-r--r--', 'extension/' + file);
+}
+for (const name of entries.keys()) {
+  assert.ok(!name.startsWith('/etc/apparmor.d'), 'The GTK package needs no AppArmor profile: ' + name);
+  assert.ok(!name.startsWith('/opt/'), 'The GTK package installs under /usr: ' + name);
+  assert.ok(!/chrome-sandbox|electron|\.asar$/.test(name), 'Electron leftovers: ' + name);
+}
+
+const field = name => dpkg('--field').match(new RegExp('^' + name + ': (.*)$', 'm'))?.[1];
+assert.equal(field('Package'), 'keyshoal');
+assert.match(field('Depends'), /libgtk-4-1 \(>= 4\.14\)/);
+assert.match(field('Depends'), /libadwaita-1-0 \(>= 1\.5\)/);
+assert.match(field('Conflicts'), /\bkeyshoal-electron\b/);
+const control = execFileSync('dpkg-deb', ['--ctrl-tarfile', deb]);
+const scripts = execFileSync('tar', ['-t'], { input: control, encoding: 'utf8' }).split('\n');
+assert.ok(!scripts.some(name => /(postinst|prerm|postrm|conffiles)$/.test(name)), 'No maintainer scripts are needed.');
+
+const desktop = execFileSync('tar', ['-xO', './usr/share/applications/app.keyshoal.Vault.desktop'], {
+  input: execFileSync('dpkg-deb', ['--fsys-tarfile', deb], { maxBuffer: 1 << 28 }), encoding: 'utf8'
+});
+assert.match(desktop, /^Icon=app\.keyshoal\.Vault$/m);
+assert.match(desktop, /^Exec=keyshoal$/m);
+const scratch = mkdtempSync(path.join(tmpdir(), 'ks-deb-'));
+try {
+  writeFileSync(path.join(scratch, 'app.keyshoal.Vault.desktop'), desktop);
+  execFileSync('desktop-file-validate', [path.join(scratch, 'app.keyshoal.Vault.desktop')], { stdio: 'inherit' });
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
+console.log(`${deb}: ${entries.size} root-owned entries, app + desktop file + icons + Chrome relay and extension, no AppArmor profile, no setuid or writable files.`);

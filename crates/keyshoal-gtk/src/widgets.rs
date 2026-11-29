@@ -108,11 +108,7 @@ pub fn form_page(title: &str, description: &str, back: bool) -> FormPage {
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&status));
-    FormPage {
-        root,
-        column,
-        back,
-    }
+    FormPage { root, column, back }
 }
 
 pub fn boxed_list() -> gtk::ListBox {

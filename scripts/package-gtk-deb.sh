@@ -71,7 +71,8 @@ size=$(du -sk --apparent-size "$pkg" | cut -f1)
 mkdir "$stage/debian"
 printf 'Source: keyshoal\n\nPackage: keyshoal\nArchitecture: any\n' > "$stage/debian/control"
 shlibs=$(cd "$stage" && dpkg-shlibdeps -O -e"$pkg/usr/bin/keyshoal" -e"$chrome/keyshoal-chrome-host" 2>/dev/null |
-  sed -n 's/^shlibs:Depends=//p')
+  sed -n 's/^shlibs:Depends=//p' | tr ',' '\n' | sed 's/^ *//' | grep -v -e '^libgtk-4-1 ' -e '^libadwaita-1-0 ' |
+  paste -sd, - | sed 's/,/, /g')
 [ -n "$shlibs" ] || { echo 'dpkg-shlibdeps found no dependencies' >&2; exit 1; }
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: keyshoal

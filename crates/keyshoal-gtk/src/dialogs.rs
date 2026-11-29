@@ -41,7 +41,14 @@ fn dialog(title: &str, width: i32) -> (adw::Dialog, adw::HeaderBar, gtk::Box) {
 
 /// New login (`item` = None) or edit one.
 pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
-    let (dialog, header, column) = dialog(if item.is_some() { "Edit login" } else { "New login" }, 460);
+    let (dialog, header, column) = dialog(
+        if item.is_some() {
+            "Edit login"
+        } else {
+            "New login"
+        },
+        460,
+    );
     header.set_show_end_title_buttons(false);
     header.set_show_start_title_buttons(false);
     let cancel = gtk::Button::with_label("Cancel");
@@ -58,7 +65,12 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
     let password = widgets::secret("Password");
     let generate = widgets::row_button("view-refresh-symbolic", "Generate password");
     password.add_suffix(&generate);
-    for row in [title.upcast_ref::<gtk::Widget>(), website.upcast_ref(), username.upcast_ref(), password.upcast_ref()] {
+    for row in [
+        title.upcast_ref::<gtk::Widget>(),
+        website.upcast_ref(),
+        username.upcast_ref(),
+        password.upcast_ref(),
+    ] {
         list.append(row);
     }
     column.append(&list);
@@ -72,7 +84,12 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
         username.set_text(&item.username);
         match app.ks.reveal(item.id.clone(), None) {
             Ok(secret) => password.set_text(&secret),
-            Err(e) => set_error(&error, &e.to_string()),
+            Err(e) => {
+                // A damaged login can't be edited without losing its
+                // password; it can still be deleted.
+                set_error(&error, &format!("{e} You can delete this login."));
+                save.set_sensitive(false);
+            }
         }
     }
 
@@ -186,10 +203,19 @@ pub fn devices(app: &Rc<App>) {
     let (dialog, _, column) = dialog("Devices", 480);
 
     let group = adw::PreferencesGroup::builder().title("Sync").build();
-    let status = adw::ActionRow::builder().title("Status").use_markup(false).build();
+    let status = adw::ActionRow::builder()
+        .title("Status")
+        .use_markup(false)
+        .build();
     status.set_subtitle_lines(3);
-    let neighbors = adw::ActionRow::builder().title("Nearby devices").use_markup(false).build();
-    let last = adw::ActionRow::builder().title("Last synced").use_markup(false).build();
+    let neighbors = adw::ActionRow::builder()
+        .title("Nearby devices")
+        .use_markup(false)
+        .build();
+    let last = adw::ActionRow::builder()
+        .title("Last synced")
+        .use_markup(false)
+        .build();
     for row in [&status, &neighbors, &last] {
         row.add_css_class("property");
         group.add(row);
@@ -241,6 +267,15 @@ pub fn devices(app: &Rc<App>) {
             .build();
         row.add_css_class("property");
         group.add(&row);
+        if news.invalid_changes > 0 {
+            let row = adw::ActionRow::builder()
+                .title("Ignored passphrase changes")
+                .subtitle(invalid_notice(news.invalid_changes))
+                .build();
+            row.set_subtitle_lines(3);
+            row.add_css_class("property");
+            group.add(&row);
+        }
         column.append(&group);
     }
 
@@ -297,12 +332,31 @@ pub fn devices(app: &Rc<App>) {
         }
     });
 
-    let view = DevicesView { status, neighbors, last, pause, sync_now };
+    let view = DevicesView {
+        status,
+        neighbors,
+        last,
+        pause,
+        sync_now,
+    };
     if let Some(status) = app.sync_status() {
         view.update(app, &status);
     }
     app.devices.replace(Some(view));
     dialog.present(Some(&app.window));
+}
+
+/// For PassphraseStatus.invalid_changes above zero.
+pub fn invalid_notice(count: u32) -> String {
+    let what = if count == 1 {
+        "1 passphrase change"
+    } else {
+        "Some passphrase changes"
+    };
+    format!(
+        "{what} from sync could not be read and {} ignored. Your passphrase works as before; changing it replaces them.",
+        if count == 1 { "was" } else { "were" }
+    )
 }
 
 pub fn change_passphrase(app: &Rc<App>) {
@@ -332,18 +386,26 @@ pub fn change_passphrase(app: &Rc<App>) {
             return;
         }
         set_error(&error, "");
-        let (d, error, fields) = (d.clone(), error.clone(), [current.clone(), new.clone(), confirm.clone()]);
+        let (d, error, fields) = (
+            d.clone(),
+            error.clone(),
+            [current.clone(), new.clone(), confirm.clone()],
+        );
         let busy = [d.clone().upcast::<gtk::Widget>()];
-        app.background(&busy, move |ks| ks.change_passphrase(old, fresh), move |app, result| match result {
-            Ok(()) => {
-                for field in &fields {
-                    field.set_text("");
+        app.background(
+            &busy,
+            move |ks| ks.change_passphrase(old, fresh),
+            move |app, result| match result {
+                Ok(()) => {
+                    for field in &fields {
+                        field.set_text("");
+                    }
+                    d.close();
+                    app.toast("Passphrase changed. Your other devices get it when they sync.");
                 }
-                d.close();
-                app.toast("Passphrase changed. Your other devices get it when they sync.");
-            }
-            Err(e) => set_error(&error, &e.to_string()),
-        });
+                Err(e) => set_error(&error, &e.to_string()),
+            },
+        );
     });
     let s = submit.clone();
     button.connect_clicked(move |_| s());
@@ -353,7 +415,9 @@ pub fn change_passphrase(app: &Rc<App>) {
 pub fn rotate_key(app: &Rc<App>) {
     let alert = adw::AlertDialog::new(
         Some("Rotate recovery key?"),
-        Some("Do this if your Emergency Kit is lost, or someone else may have seen it. Keyshoal makes a new vault with a new recovery key and moves your logins into it. Your old kit stops working, and every other device must delete its vault and join again with a new setup code."),
+        Some(
+            "Do this if your Emergency Kit is lost, or someone else may have seen it. Keyshoal makes a new vault with a new recovery key and moves your logins into it. Your old kit stops working, and every other device must delete its vault and join again with a new setup code.",
+        ),
     );
     let pass = gtk::PasswordEntry::builder()
         .show_peek_icon(true)
@@ -375,13 +439,23 @@ pub fn rotate_key(app: &Rc<App>) {
         let secret = pass.text().to_string();
         pass.set_text("");
         app.toast("Making a new vault…");
-        app.background(&[], move |ks| ks.rotate_recovery_key(secret), |app, result| match result {
-            Ok(rotation) => {
-                app.stop_sync();
-                crate::kit::start(app, KitMode::Rotate { moved: rotation.moved }, rotation.kit);
-            }
-            Err(e) => app.toast(&e.to_string()),
-        });
+        app.background(
+            &[],
+            move |ks| ks.rotate_recovery_key(secret),
+            |app, result| match result {
+                Ok(rotation) => {
+                    app.stop_sync();
+                    crate::kit::start(
+                        app,
+                        KitMode::Rotate {
+                            moved: rotation.moved,
+                        },
+                        rotation.kit,
+                    );
+                }
+                Err(e) => app.toast(&e.to_string()),
+            },
+        );
     });
     alert.present(Some(&app.window));
 }
@@ -389,7 +463,9 @@ pub fn rotate_key(app: &Rc<App>) {
 pub fn delete_vault(app: &Rc<App>) {
     let alert = adw::AlertDialog::new(
         Some("Delete vault from this computer?"),
-        Some("This removes the vault and its key file from this computer. Your other devices keep their copies, and you can join again from one of them. If this is your only device, your logins are gone for good."),
+        Some(
+            "This removes the vault and its key file from this computer. Your other devices keep their copies, and you can join again from one of them. If this is your only device, your logins are gone for good.",
+        ),
     );
     let confirm = gtk::Entry::builder()
         .placeholder_text("Type delete to confirm")

@@ -28,6 +28,7 @@ pub struct App {
     pub paused: Cell<bool>,
     revision: Cell<u64>,
     passphrase_news_shown: Cell<bool>,
+    invalid_notice_shown: Cell<bool>,
     pub kit: RefCell<Option<(KitMode, EmergencyKit)>>,
     forms: Forms,
     pub kit_pages: KitPages,
@@ -38,11 +39,6 @@ pub struct App {
     /// main thread: stopping waits for its threads.
     lan: mpsc::Sender<bool>,
     lan_error: Arc<Mutex<Option<String>>>,
-    /// Held by the LAN worker while it starts the transport. keyshoal-ffi's
-    /// lan_start takes its LAN lock and then its state lock, while
-    /// sync_status takes them the other way round; the UI only reads the
-    /// status while it holds this gate, so the two never overlap.
-    lan_gate: Arc<Mutex<()>>,
 }
 
 struct CreateForm {
@@ -120,12 +116,21 @@ impl Forms {
         list.append(&pass);
         list.append(&confirm);
         page.column.append(&list);
-        page.column.append(&widgets::note("At least 10 characters. Keyshoal never stores your passphrase."));
+        page.column.append(&widgets::note(
+            "At least 10 characters. Keyshoal never stores your passphrase.",
+        ));
         let error = widgets::error_label();
         page.column.append(&error);
         let button = widgets::pill("Create vault", true);
         page.column.append(&button);
-        let create = CreateForm { page, name, pass, confirm, button, error };
+        let create = CreateForm {
+            page,
+            name,
+            pass,
+            confirm,
+            button,
+            error,
+        };
 
         let page = widgets::form_page(
             "Join a vault",
@@ -142,9 +147,19 @@ impl Forms {
         page.column.append(&error);
         let button = widgets::pill("Join vault", true);
         page.column.append(&button);
-        let join = JoinForm { page, code, pass, button, error };
+        let join = JoinForm {
+            page,
+            code,
+            pass,
+            button,
+            error,
+        };
 
-        let page = widgets::form_page("Unlock Keyshoal", "Enter the passphrase of this computer’s vault.", false);
+        let page = widgets::form_page(
+            "Unlock Keyshoal",
+            "Enter the passphrase of this computer’s vault.",
+            false,
+        );
         let list = widgets::boxed_list();
         let pass = widgets::secret("Passphrase");
         list.append(&pass);
@@ -159,7 +174,14 @@ impl Forms {
         links.append(&forgot);
         links.append(&delete);
         page.column.append(&links);
-        let unlock = UnlockForm { page, pass, button, error, forgot, delete };
+        let unlock = UnlockForm {
+            page,
+            pass,
+            button,
+            error,
+            forgot,
+            delete,
+        };
 
         let page = widgets::form_page(
             "Forgot passphrase",
@@ -178,9 +200,24 @@ impl Forms {
         page.column.append(&error);
         let button = widgets::pill("Set new passphrase", true);
         page.column.append(&button);
-        let recover = RecoverForm { page, key, pass, confirm, button, error };
+        let recover = RecoverForm {
+            page,
+            key,
+            pass,
+            confirm,
+            button,
+            error,
+        };
 
-        Forms { welcome, create_button, join_button, create, join, unlock, recover }
+        Forms {
+            welcome,
+            create_button,
+            join_button,
+            create,
+            join,
+            unlock,
+            recover,
+        }
     }
 
     /// Forgets everything typed into the forms.
@@ -197,7 +234,12 @@ impl Forms {
         ] {
             entry.set_text("");
         }
-        for error in [&self.create.error, &self.join.error, &self.unlock.error, &self.recover.error] {
+        for error in [
+            &self.create.error,
+            &self.join.error,
+            &self.unlock.error,
+            &self.recover.error,
+        ] {
             set_error(error, "");
         }
     }
@@ -237,16 +279,15 @@ impl App {
 
         let (lan, orders) = mpsc::channel::<bool>();
         let lan_error: Arc<Mutex<Option<String>>> = Arc::default();
-        let lan_gate: Arc<Mutex<()>> = Arc::default();
-        let (worker_ks, worker_error, gate) = (ks.clone(), lan_error.clone(), lan_gate.clone());
+        let (worker_ks, worker_error) = (ks.clone(), lan_error.clone());
         std::thread::Builder::new()
             .name("keyshoal-lan-control".into())
             .spawn(move || {
                 for start in orders {
                     if start {
-                        let _gate = gate.lock().unwrap_or_else(|p| p.into_inner());
                         if let Err(error) = worker_ks.lan_start() {
-                            *worker_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.to_string());
+                            *worker_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(error.to_string());
                         }
                     } else {
                         worker_ks.lan_stop();
@@ -254,7 +295,10 @@ impl App {
                 }
             })
             .expect("thread");
-        let clipboard = SecretClipboard::new(gtk::prelude::WidgetExt::display(&window).clipboard(), CLEAR_AFTER);
+        let clipboard = SecretClipboard::new(
+            gtk::prelude::WidgetExt::display(&window).clipboard(),
+            CLEAR_AFTER,
+        );
         let app = Rc::new(App {
             ks,
             window,
@@ -265,6 +309,7 @@ impl App {
             paused: Cell::new(false),
             revision: Cell::new(u64::MAX),
             passphrase_news_shown: Cell::new(false),
+            invalid_notice_shown: Cell::new(false),
             kit: RefCell::new(None),
             forms,
             kit_pages,
@@ -273,7 +318,6 @@ impl App {
             watch: RefCell::new(None),
             lan,
             lan_error,
-            lan_gate,
         });
         app.connect_forms();
         crate::kit::connect(&app);
@@ -359,6 +403,7 @@ impl App {
         self.forms.clear();
         self.revision.set(u64::MAX);
         self.passphrase_news_shown.set(false);
+        self.invalid_notice_shown.set(false);
         if let Some(idle) = &self.idle {
             idle.touch();
         }
@@ -385,10 +430,10 @@ impl App {
         } else if self.ks.state() == VaultState::Unlocked {
             self.start_sync();
         }
-        if let Some(action) = self.window.lookup_action("pause-sync") {
-            if let Ok(action) = action.downcast::<gio::SimpleAction>() {
-                action.set_state(&paused.to_variant());
-            }
+        if let Some(action) = self.window.lookup_action("pause-sync")
+            && let Ok(action) = action.downcast::<gio::SimpleAction>()
+        {
+            action.set_state(&paused.to_variant());
         }
         self.tick();
     }
@@ -432,13 +477,17 @@ impl App {
             }
             return;
         }
-        if let Some(idle) = &self.idle {
-            if idle.expired_at(Instant::now()) {
-                self.lock(Some(Trigger::SessionIdle));
-                return;
-            }
+        if let Some(idle) = &self.idle
+            && idle.expired_at(Instant::now())
+        {
+            self.lock(Some(Trigger::SessionIdle));
+            return;
         }
-        let failed = self.lan_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let failed = self
+            .lan_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         if let Some(message) = failed {
             self.toast(&message);
         }
@@ -453,19 +502,21 @@ impl App {
         if let Some(devices) = self.devices.borrow().as_ref() {
             devices.update(self, &status);
         }
-        if !self.passphrase_news_shown.get() {
-            if let Ok(news) = self.ks.passphrase_status() {
-                if news.updated_from_sync {
-                    self.passphrase_news_shown.set(true);
-                    self.toast("Your passphrase was changed on another device. Use the new one next time you unlock.");
-                }
+        if !self.passphrase_news_shown.get()
+            && let Ok(news) = self.ks.passphrase_status()
+        {
+            if news.updated_from_sync {
+                self.passphrase_news_shown.set(true);
+                self.toast("Your passphrase was changed on another device. Use the new one next time you unlock.");
+            } else if news.invalid_changes > 0 && !self.invalid_notice_shown.get() {
+                // Quiet: once per unlock, and the details stay in Devices.
+                self.invalid_notice_shown.set(true);
+                self.toast(&crate::dialogs::invalid_notice(news.invalid_changes));
             }
         }
     }
 
-    /// The sync status, or None while the transport is starting.
     pub fn sync_status(&self) -> Option<keyshoal_ffi::SyncStatus> {
-        let _gate = self.lan_gate.try_lock().ok()?;
         Some(self.ks.sync_status())
     }
 
@@ -479,7 +530,8 @@ impl App {
                 gtk::EventControllerKey::new().upcast::<gtk::EventController>(),
                 gtk::EventControllerMotion::new().upcast(),
                 gtk::GestureClick::new().upcast(),
-                gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES).upcast(),
+                gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES)
+                    .upcast(),
             ] {
                 controller.set_propagation_phase(gtk::PropagationPhase::Capture);
                 let idle = idle.clone();
@@ -491,11 +543,15 @@ impl App {
                         });
                     }
                     Err(controller) => {
-                        if let Some(motion) = controller.downcast_ref::<gtk::EventControllerMotion>() {
+                        if let Some(motion) =
+                            controller.downcast_ref::<gtk::EventControllerMotion>()
+                        {
                             motion.connect_motion(move |_, _, _| idle.touch());
                         } else if let Some(click) = controller.downcast_ref::<gtk::GestureClick>() {
                             click.connect_pressed(move |_, _, _, _| idle.touch());
-                        } else if let Some(scroll) = controller.downcast_ref::<gtk::EventControllerScroll>() {
+                        } else if let Some(scroll) =
+                            controller.downcast_ref::<gtk::EventControllerScroll>()
+                        {
                             scroll.connect_scroll(move |_, _, _| {
                                 idle.touch();
                                 glib::Propagation::Proceed
@@ -563,7 +619,8 @@ impl App {
         let pause = gio::SimpleAction::new_stateful("pause-sync", None, &false.to_variant());
         let weak = self.weak();
         pause.connect_change_state(move |_, value| {
-            if let (Some(app), Some(paused)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>())) {
+            if let (Some(app), Some(paused)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>()))
+            {
                 app.set_paused(paused);
             }
         });
@@ -612,17 +669,21 @@ impl App {
                 set_error(&c.error, "");
                 c.button.set_label("Creating…");
                 let busy = [c.button.clone().upcast(), c.page.root.clone().upcast()];
-                app.background(&busy, move |ks| ks.create(pass, name), |app, result| {
-                    app.forms.create.button.set_label("Create vault");
-                    match result {
-                        Ok(kit) => {
-                            app.forms.clear();
-                            app.revision.set(u64::MAX);
-                            crate::kit::start(app, KitMode::Create, kit);
+                app.background(
+                    &busy,
+                    move |ks| ks.create(pass, name),
+                    |app, result| {
+                        app.forms.create.button.set_label("Create vault");
+                        match result {
+                            Ok(kit) => {
+                                app.forms.clear();
+                                app.revision.set(u64::MAX);
+                                crate::kit::start(app, KitMode::Create, kit);
+                            }
+                            Err(error) => set_error(&app.forms.create.error, &error.to_string()),
                         }
-                        Err(error) => set_error(&app.forms.create.error, &error.to_string()),
-                    }
-                });
+                    },
+                );
             }
         };
         let submit = Rc::new(submit);
@@ -677,18 +738,22 @@ impl App {
                 set_error(&u.error, "");
                 u.button.set_label("Unlocking…");
                 let busy = [u.button.clone().upcast(), u.page.root.clone().upcast()];
-                app.background(&busy, move |ks| ks.unlock(pass), |app, result| {
-                    let u = &app.forms.unlock;
-                    u.button.set_label("Unlock");
-                    match result {
-                        Ok(()) => app.opened(),
-                        Err(error) => {
-                            u.pass.set_text("");
-                            set_error(&u.error, &error.to_string());
-                            u.pass.grab_focus();
+                app.background(
+                    &busy,
+                    move |ks| ks.unlock(pass),
+                    |app, result| {
+                        let u = &app.forms.unlock;
+                        u.button.set_label("Unlock");
+                        match result {
+                            Ok(()) => app.opened(),
+                            Err(error) => {
+                                u.pass.set_text("");
+                                set_error(&u.error, &error.to_string());
+                                u.pass.grab_focus();
+                            }
                         }
-                    }
-                });
+                    },
+                );
             }
         };
         let submit = Rc::new(submit);
@@ -712,7 +777,9 @@ impl App {
             let digits = typed.chars().filter(|c| c.is_ascii_alphanumeric()).count();
             // Check the checksum once the whole key is there.
             let message = if digits >= 56 {
-                keyshoal_ffi::check_recovery_key(typed).err().map(|e| e.to_string())
+                keyshoal_ffi::check_recovery_key(typed)
+                    .err()
+                    .map(|e| e.to_string())
             } else {
                 None
             };
@@ -736,19 +803,26 @@ impl App {
                 set_error(&r.error, "");
                 r.button.set_label("Checking…");
                 let busy = [r.button.clone().upcast(), r.page.root.clone().upcast()];
-                app.background(&busy, move |ks| ks.recover(key, pass), |app, result| {
-                    app.forms.recover.button.set_label("Set new passphrase");
-                    match result {
-                        Ok(()) => {
-                            app.opened();
-                            app.toast("New passphrase set. Your other devices get it when they sync.");
+                app.background(
+                    &busy,
+                    move |ks| ks.recover(key, pass),
+                    |app, result| {
+                        app.forms.recover.button.set_label("Set new passphrase");
+                        match result {
+                            Ok(()) => {
+                                app.opened();
+                                app.toast(
+                                    "New passphrase set. Your other devices get it when they sync.",
+                                );
+                            }
+                            Err(error @ KeyshoalError::WrongRecoveryKey)
+                            | Err(error @ KeyshoalError::Input(_)) => {
+                                set_error(&app.forms.recover.error, &error.to_string())
+                            }
+                            Err(error) => set_error(&app.forms.recover.error, &error.to_string()),
                         }
-                        Err(error @ KeyshoalError::WrongRecoveryKey) | Err(error @ KeyshoalError::Input(_)) => {
-                            set_error(&app.forms.recover.error, &error.to_string())
-                        }
-                        Err(error) => set_error(&app.forms.recover.error, &error.to_string()),
-                    }
-                });
+                    },
+                );
             }
         };
         let submit = Rc::new(submit);

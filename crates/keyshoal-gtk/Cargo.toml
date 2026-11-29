@@ -13,7 +13,9 @@ publish.workspace = true
 name = "keyshoal"
 path = "src/main.rs"
 
-[dependencies]
+# The app is Linux-only. On other targets the crate builds an empty stub, so
+# `cargo build --workspace` keeps working on the Windows and Apple runners.
+[target.'cfg(target_os = "linux")'.dependencies]
 keyshoal-ffi = { path = "../keyshoal-ffi", features = ["lan"] }
 # Ubuntu 24.04 LTS ships GTK 4.14 and libadwaita 1.5: use nothing newer.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
@@ -22,7 +24,7 @@ pangocairo = "0.22"
 qrcode = { version = "0.14", default-features = false }
 zeroize.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3"
 rqrr = "0.11"
 

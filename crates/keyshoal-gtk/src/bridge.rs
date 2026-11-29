@@ -118,14 +118,20 @@ fn clear_stale(socket: &Path) -> io::Result<()> {
     fs::remove_file(socket)
 }
 
-fn serve(mut stream: UnixStream, answer: &(dyn Fn(&str) -> String + Send + Sync)) -> io::Result<()> {
+fn serve(
+    mut stream: UnixStream,
+    answer: &(dyn Fn(&str) -> String + Send + Sync),
+) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut header = [0u8; 4];
     stream.read_exact(&mut header)?;
     let length = u32::from_le_bytes(header) as usize;
     if !(2..=MAX_REQUEST).contains(&length) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Bad request length."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Bad request length.",
+        ));
     }
     let mut request = vec![0u8; length];
     stream.read_exact(&mut request)?;
@@ -137,7 +143,10 @@ fn serve(mut stream: UnixStream, answer: &(dyn Fn(&str) -> String + Send + Sync)
     request.fill(0);
     let mut reply = zeroize::Zeroizing::new(reply.into_bytes());
     if reply.len() > MAX_RESPONSE {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Reply too large."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Reply too large.",
+        ));
     }
     let mut frame = zeroize::Zeroizing::new(Vec::with_capacity(reply.len() + 4));
     frame.extend_from_slice(&(reply.len() as u32).to_le_bytes());
@@ -179,10 +188,16 @@ mod tests {
         let run = runtime();
         let socket = paths::bridge_socket(run.path().to_str()).unwrap();
         let bridge = Bridge::start(&socket, echo()).unwrap();
-        assert_eq!(ask(&socket, br#"{"action":"list"}"#).unwrap(), br#"{"echo":17}"#);
+        assert_eq!(
+            ask(&socket, br#"{"action":"list"}"#).unwrap(),
+            br#"{"echo":17}"#
+        );
         let meta = fs::metadata(&socket).unwrap();
         assert_eq!(meta.mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(socket.parent().unwrap()).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(socket.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
         drop(bridge);
         assert!(!socket.exists(), "Dropping the bridge removes its socket.");
     }
@@ -194,7 +209,9 @@ mod tests {
         let _bridge = Bridge::start(&socket, echo()).unwrap();
         for length in [0u32, 1, MAX_REQUEST as u32 + 1, u32::MAX] {
             let mut stream = UnixStream::connect(&socket).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             stream.write_all(&length.to_le_bytes()).unwrap();
             let mut rest = Vec::new();
             let _ = stream.read_to_end(&mut rest);
@@ -211,7 +228,8 @@ mod tests {
     fn drops_oversized_replies() {
         let run = runtime();
         let socket = paths::bridge_socket(run.path().to_str()).unwrap();
-        let _bridge = Bridge::start(&socket, Arc::new(|_: &str| "x".repeat(MAX_RESPONSE + 1))).unwrap();
+        let _bridge =
+            Bridge::start(&socket, Arc::new(|_: &str| "x".repeat(MAX_RESPONSE + 1))).unwrap();
         assert!(ask(&socket, b"{}").is_err());
     }
 
@@ -257,7 +275,10 @@ mod tests {
         let run = runtime();
         let socket = paths::bridge_socket(run.path().to_str()).unwrap();
         let relay_answer: Answer = Arc::new(|request: &str| {
-            assert_eq!(request, r#"{"action":"list","origin":"https://example.com"}"#);
+            assert_eq!(
+                request,
+                r#"{"action":"list","origin":"https://example.com"}"#
+            );
             r#"{"entries":[]}"#.to_owned()
         });
         let call = |extension: &str| {
@@ -284,7 +305,10 @@ mod tests {
         let _bridge = Bridge::start(&socket, relay_answer).unwrap();
         let (ok, out) = call(origin);
         assert!(ok);
-        assert_eq!(u32::from_le_bytes(out[..4].try_into().unwrap()) as usize, out.len() - 4);
+        assert_eq!(
+            u32::from_le_bytes(out[..4].try_into().unwrap()) as usize,
+            out.len() - 4
+        );
         assert_eq!(&out[4..], br#"{"entries":[]}"#);
     }
 }

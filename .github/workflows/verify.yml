@@ -31,7 +31,7 @@ jobs:
       - run: KEYSHOAL_REQUIRE_LAN=1 npm test
       - run: npm run package:linux
       - name: Check the .deb and portable archive contents
-        run: node tests/deb-check.mjs dist/keyshoal_*_amd64.deb dist/keyshoal-linux-x64.tar.xz
+        run: node tests/deb-check.mjs dist/keyshoal-electron_*_amd64.deb dist/keyshoal-linux-x64.tar.xz
       - name: Install the .deb and start it with the sandbox enabled
         id: linux-package
         run: |
@@ -45,7 +45,7 @@ jobs:
           fi
           grep -q 'No usable sandbox' "$RUNNER_TEMP/portable.log"
           if grep -q 'SUID sandbox helper' "$RUNNER_TEMP/portable.log"; then exit 1; fi
-          sudo apt-get install -y "./$(ls dist/keyshoal_*_amd64.deb)"
+          sudo apt-get install -y "./$(ls dist/keyshoal-electron_*_amd64.deb)"
           sudo grep -qx 'keyshoal (unconfined)' /sys/kernel/security/apparmor/profiles
           test -z "$(find /opt/keyshoal -perm /6022)"
           xvfb-run -a node tests/package-smoke.mjs /opt/keyshoal/keyshoal
@@ -67,19 +67,105 @@ jobs:
       - run: npm run export:ios
       - name: Generate Linux checksum
         working-directory: dist
-        run: sha256sum keyshoal-linux-x64.tar.xz keyshoal_*_amd64.deb > SHA256SUMS
+        run: sha256sum keyshoal-linux-x64.tar.xz keyshoal-electron_*_amd64.deb > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: keyshoal-electron-linux-x64
+          path: |
+            dist/keyshoal-linux-x64.tar.xz
+            dist/keyshoal-electron_*_amd64.deb
+            dist/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: keyshoal-electron-linux-smoke-screens
+          path: ${{ env.KEYSHOAL_EVIDENCE }}
+          if-no-files-found: error
+
+  linux-gtk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/gtk-evidence
+      KEYSHOAL_TEST_TMP: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Ubuntu 24.04 has GTK 4.14 and libadwaita 1.5, the oldest the app supports.
+      - name: Install GTK, the headless session and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev dpkg-dev desktop-file-utils \
+            xvfb xauth dbus dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
+            ffmpeg poppler-utils fonts-cantarell adwaita-icon-theme openssl
+          pkg-config --modversion gtk4 libadwaita-1 | tee "$RUNNER_TEMP/gtk-versions.txt"
+          rustup show active-toolchain || rustup toolchain install
+          mkdir -p "$KEYSHOAL_EVIDENCE"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Rust unit tests for the platform glue
+        run: |
+          set -o pipefail
+          cargo test --locked -p keyshoal-gtk 2>&1 | tee "$KEYSHOAL_EVIDENCE/cargo-test-gtk.log"
+      - name: Build the .deb
+        run: scripts/package-gtk-deb.sh dist
+      - name: Check the .deb contents
+        run: node tests/gtk/deb_check.mjs dist/keyshoal_*_amd64.deb
+      - name: Install the .deb
+        run: |
+          sudo apt-get install -y "./$(ls dist/keyshoal_*_amd64.deb)"
+          test "$(command -v keyshoal)" = /usr/bin/keyshoal
+          test -x /usr/lib/keyshoal/chrome/keyshoal-chrome-host
+          dpkg -s keyshoal | grep -q '^Status: install ok installed'
+      - name: UI smoke test of the installed app through AT-SPI
+        env:
+          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
+        run: |
+          set -o pipefail
+          dbus-run-session -- python3 tests/gtk/ui_smoke.py 2>&1 | tee "$KEYSHOAL_EVIDENCE/ui-smoke.log"
+      - name: Three installed replicas sync over the LAN
+        if: ${{ !cancelled() }}
+        env:
+          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
+        run: |
+          set -o pipefail
+          dbus-run-session -- python3 tests/gtk/sync_smoke.py 2>&1 | tee "$KEYSHOAL_EVIDENCE/sync-smoke.log"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '22.22.1'
+          cache: npm
+      - name: Chrome autofill against the installed app
+        if: ${{ !cancelled() }}
+        env:
+          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
+          KEYSHOAL_TEST_CHROME_DIR: /usr/lib/keyshoal/chrome
+        run: |
+          set -o pipefail
+          npm ci --ignore-scripts
+          npm exec -- playwright install --with-deps chromium
+          dbus-run-session -- node tests/gtk/chrome_smoke.mjs 2>&1 | tee "$KEYSHOAL_EVIDENCE/chrome-smoke.log"
+      - name: Remove the package
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get remove -y keyshoal
+          test ! -e /usr/bin/keyshoal
+      - name: Generate checksum
+        working-directory: dist
+        run: sha256sum keyshoal_*_amd64.deb > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: keyshoal-linux-x64
           path: |
-            dist/keyshoal-linux-x64.tar.xz
             dist/keyshoal_*_amd64.deb
             dist/SHA256SUMS
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: keyshoal-linux-smoke-screens
+          name: keyshoal-gtk-evidence
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: error
 
@@ -204,6 +290,8 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android
           mkdir -p "$RUST_EVIDENCE"
+      # The workspace includes the GTK app (crates/keyshoal-gtk).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings

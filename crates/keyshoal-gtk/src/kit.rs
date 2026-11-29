@@ -116,7 +116,12 @@ impl KitPages {
         kit_root.set_content(Some(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&adw::Clamp::builder().maximum_size(640).child(&column).build())
+                .child(
+                    &adw::Clamp::builder()
+                        .maximum_size(640)
+                        .child(&column)
+                        .build(),
+                )
                 .build(),
         ));
 
@@ -183,7 +188,10 @@ impl KitPages {
             text.add_css_class("title-3");
             text.add_css_class("monospace");
             text.set_selectable(true);
-            text.update_property(&[gtk::accessible::Property::Label(&format!("Group {}", i + 1))]);
+            text.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Group {}",
+                i + 1
+            ))]);
             cell.append(&number);
             cell.append(&text);
             self.groups
@@ -191,7 +199,11 @@ impl KitPages {
         }
         self.matrix.replace(Matrix::new(&kit.qr_payload));
         self.qr.queue_draw();
-        self.next.set_label(if mode == KitMode::Show { "Done" } else { "Continue" });
+        self.next.set_label(if mode == KitMode::Show {
+            "Done"
+        } else {
+            "Continue"
+        });
         // A new kit must pass the save check; only a reshown kit can close.
         self.close.set_visible(mode == KitMode::Show);
     }
@@ -225,9 +237,9 @@ fn begin_check(app: &Rc<App>) {
         }
     };
     let (a, b) = (positions[0] + 1, positions[1] + 1);
-    pages
-        .prompt
-        .set_text(&format!("Type groups {a} and {b} from your kit to show that you saved it."));
+    pages.prompt.set_text(&format!(
+        "Type groups {a} and {b} from your kit to show that you saved it."
+    ));
     pages.first.set_title(&format!("Group {a}"));
     pages.second.set_title(&format!("Group {b}"));
     pages.first.set_text("");
@@ -241,7 +253,10 @@ fn begin_check(app: &Rc<App>) {
 
 fn checked(app: &Rc<App>) -> bool {
     let pages = &app.kit_pages;
-    let typed = [pages.first.text().to_string(), pages.second.text().to_string()];
+    let typed = [
+        pages.first.text().to_string(),
+        pages.second.text().to_string(),
+    ];
     if typed.iter().any(|t| t.trim().len() < 4) {
         return false;
     }
@@ -403,24 +418,57 @@ fn draw_kit(context: &gtk::PrintContext, kit: &EmergencyKit) {
     cr.set_source_rgb(0.08, 0.12, 0.2);
     let mut y = margin;
     let escape = |s: &str| glib::markup_escape_text(s).to_string();
-    y = show(&cr, &layout(context, "<b>Keyshoal Emergency Kit</b>", "Sans 22", text_width), margin, y);
+    y = show(
+        &cr,
+        &layout(
+            context,
+            "<b>Keyshoal Emergency Kit</b>",
+            "Sans 22",
+            text_width,
+        ),
+        margin,
+        y,
+    );
     let mut meta = escape(&kit.vault_name);
     if kit.created_at_ms > 0 {
-        meta.push_str(&format!(" · created {}", escape(&widgets::date(kit.created_at_ms))));
+        meta.push_str(&format!(
+            " · created {}",
+            escape(&widgets::date(kit.created_at_ms))
+        ));
     }
-    y = show(&cr, &layout(context, &meta, "Sans 12", text_width), margin, y + 4.0) + 24.0;
+    y = show(
+        &cr,
+        &layout(context, &meta, "Sans 12", text_width),
+        margin,
+        y + 4.0,
+    ) + 24.0;
 
     let qr_size = 150.0;
-    y = show(&cr, &layout(context, "<b>Recovery key</b>", "Sans 13", text_width), margin, y) + 8.0;
+    y = show(
+        &cr,
+        &layout(context, "<b>Recovery key</b>", "Sans 13", text_width),
+        margin,
+        y,
+    ) + 8.0;
     let top = y;
     let cell = (text_width - qr_size - 24.0) / PER_LINE as f64;
     for (i, group) in kit.groups.iter().enumerate() {
         let x = margin + (i % PER_LINE) as f64 * cell;
         let row_y = top + (i / PER_LINE) as f64 * 46.0;
         cr.set_source_rgb(0.4, 0.45, 0.55);
-        show(&cr, &layout(context, &(i + 1).to_string(), "Sans 8", cell), x, row_y);
+        show(
+            &cr,
+            &layout(context, &(i + 1).to_string(), "Sans 8", cell),
+            x,
+            row_y,
+        );
         cr.set_source_rgb(0.0, 0.0, 0.0);
-        show(&cr, &layout(context, &escape(group), "Monospace Bold 17", cell), x, row_y + 11.0);
+        show(
+            &cr,
+            &layout(context, &escape(group), "Monospace Bold 17", cell),
+            x,
+            row_y + 11.0,
+        );
     }
     if let Some(matrix) = Matrix::new(&kit.qr_payload) {
         matrix.draw(&cr, margin + text_width - qr_size, top - 8.0, qr_size);
@@ -430,7 +478,12 @@ fn draw_kit(context: &gtk::PrintContext, kit: &EmergencyKit) {
     cr.set_source_rgb(0.08, 0.12, 0.2);
     y = show(
         &cr,
-        &layout(context, "<b>Passphrase</b> (write it here, or keep it only in your head)", "Sans 11", text_width),
+        &layout(
+            context,
+            "<b>Passphrase</b> (write it here, or keep it only in your head)",
+            "Sans 11",
+            text_width,
+        ),
         margin,
         y,
     ) + 28.0;
@@ -440,5 +493,10 @@ fn draw_kit(context: &gtk::PrintContext, kit: &EmergencyKit) {
     let _ = cr.stroke();
     y += 28.0;
     let body = "Keep this kit offline and apart from your devices. If you forget your passphrase, open Keyshoal, choose <b>Forgot passphrase?</b>, type this recovery key (or scan the QR on a phone) and set a new passphrase. Your vault and your other devices stay as they are.\n\nAnyone with this kit and one of your devices can open your vault, so store it like a passport. If you lose it, or someone else may have seen it, unlock Keyshoal and choose <b>Rotate recovery key</b> to make a new kit.";
-    show(&cr, &layout(context, body, "Sans 10.5", text_width), margin, y);
+    show(
+        &cr,
+        &layout(context, body, "Sans 10.5", text_width),
+        margin,
+        y,
+    );
 }

@@ -172,8 +172,11 @@ impl VaultView {
     }
 
     pub fn show_status(&self, status: &SyncStatus, paused: bool) {
-        self.title
-            .set_subtitle(&crate::status::headline(status, paused, *self.conflicts.borrow()));
+        self.title.set_subtitle(&crate::status::headline(
+            status,
+            paused,
+            *self.conflicts.borrow(),
+        ));
     }
 
     fn show_nothing(&self) {
@@ -214,7 +217,9 @@ fn row(item: &LoginSummary) -> adw::ActionRow {
         badge.append(&gtk::Label::new(Some("Conflict")));
         badge.add_css_class("warning");
         row.add_suffix(&badge);
-        row.update_property(&[gtk::accessible::Property::Description("Conflict: more than one version")]);
+        row.update_property(&[gtk::accessible::Property::Description(
+            "Conflict: more than one version",
+        )]);
     }
     row
 }
@@ -227,13 +232,18 @@ pub fn refresh(app: &Rc<App>) {
         Ok(all) => all,
         Err(_) => return,
     };
-    view.conflicts.replace(all.iter().filter(|i| i.conflict).count());
+    view.conflicts
+        .replace(all.iter().filter(|i| i.conflict).count());
     let items = if query.trim().is_empty() {
         all
     } else {
         app.ks.search(query.trim().to_owned()).unwrap_or_default()
     };
-    view.empty.set_title(if query.trim().is_empty() { "No logins yet" } else { "No matching logins" });
+    view.empty.set_title(if query.trim().is_empty() {
+        "No logins yet"
+    } else {
+        "No matching logins"
+    });
     view.empty_add.set_visible(query.trim().is_empty());
     view.sidebar_stack
         .set_visible_child_name(if items.is_empty() { "empty" } else { "list" });
@@ -256,7 +266,11 @@ pub fn refresh(app: &Rc<App>) {
         None => {
             // Keep showing a login hidden only by the search.
             let still = selected.as_ref().is_some_and(|id| {
-                app.ks.list().unwrap_or_default().iter().any(|i| &i.id == id)
+                app.ks
+                    .list()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|i| &i.id == id)
             });
             if !still {
                 view.selected.replace(None);
@@ -320,7 +334,11 @@ fn show_login(app: &Rc<App>) {
     let group = adw::PreferencesGroup::new();
     let username = adw::ActionRow::builder()
         .title("Username")
-        .subtitle(if item.username.is_empty() { "—" } else { &item.username })
+        .subtitle(if item.username.is_empty() {
+            "—"
+        } else {
+            &item.username
+        })
         .subtitle_selectable(true)
         .use_markup(false)
         .build();
@@ -345,7 +363,11 @@ fn show_login(app: &Rc<App>) {
     password.add_suffix(&copy_pass);
     let website = adw::ActionRow::builder()
         .title("Website")
-        .subtitle(&item.origin)
+        .subtitle(if item.origin.is_empty() {
+            "—"
+        } else {
+            &item.origin
+        })
         .subtitle_selectable(true)
         .use_markup(false)
         .build();
@@ -401,7 +423,12 @@ fn show_login(app: &Rc<App>) {
     view.content.set_child(Some(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&adw::Clamp::builder().maximum_size(600).child(&column).build())
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(600)
+                    .child(&column)
+                    .build(),
+            )
             .build(),
     ));
 }
@@ -431,8 +458,14 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
         let keep = gtk::Button::with_label("Keep this version");
         keep.add_css_class("suggested-action");
         keep.set_valign(gtk::Align::Center);
-        let what = if version.deleted { "deleted" } else { version.title.as_str() };
-        keep.update_property(&[gtk::accessible::Property::Description(&format!("Version {number}: {what}"))]);
+        let what = if version.deleted {
+            "deleted"
+        } else {
+            version.title.as_str()
+        };
+        keep.update_property(&[gtk::accessible::Property::Description(&format!(
+            "Version {number}: {what}"
+        ))]);
         group.set_header_suffix(Some(&keep));
         if version.deleted {
             group.add(
@@ -471,7 +504,12 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
             reveal.set_tooltip_text(Some(&label));
             reveal.update_property(&[gtk::accessible::Property::Label(&label)]);
             password.add_suffix(&reveal);
-            let (weak, id, v, row) = (app.weak(), item.id.clone(), version.version.clone(), password.clone());
+            let (weak, id, v, row) = (
+                app.weak(),
+                item.id.clone(),
+                version.version.clone(),
+                password.clone(),
+            );
             reveal.connect_toggled(move |button| {
                 let Some(app) = weak.upgrade() else { return };
                 if button.is_active() {
@@ -485,10 +523,18 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
             });
             group.add(&password);
         }
-        let (weak, id, v, stamp) = (app.weak(), item.id.clone(), version.version.clone(), item.stamp.clone());
+        let (weak, id, v, stamp) = (
+            app.weak(),
+            item.id.clone(),
+            version.version.clone(),
+            item.stamp.clone(),
+        );
         keep.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            match app.ks.resolve_conflict(id.clone(), v.clone(), stamp.clone()) {
+            match app
+                .ks
+                .resolve_conflict(id.clone(), v.clone(), stamp.clone())
+            {
                 Ok(()) => {
                     app.toast("Conflict resolved.");
                     app.refresh();
@@ -503,7 +549,12 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
     }
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&adw::Clamp::builder().maximum_size(600).child(&column).build())
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(600)
+                .child(&column)
+                .build(),
+        )
         .build()
         .upcast()
 }
@@ -520,18 +571,18 @@ pub fn connect(app: &Rc<App>) {
     }
     let weak = app.weak();
     view.edit.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            if let Some(item) = app.vault.selected() {
-                crate::dialogs::edit_login(&app, Some(item));
-            }
+        if let Some(app) = weak.upgrade()
+            && let Some(item) = app.vault.selected()
+        {
+            crate::dialogs::edit_login(&app, Some(item));
         }
     });
     let weak = app.weak();
     view.delete.connect_clicked(move |_| {
-        if let Some(app) = weak.upgrade() {
-            if let Some(item) = app.vault.selected() {
-                crate::dialogs::delete_login(&app, item);
-            }
+        if let Some(app) = weak.upgrade()
+            && let Some(item) = app.vault.selected()
+        {
+            crate::dialogs::delete_login(&app, item);
         }
     });
     let weak = app.weak();

@@ -73,10 +73,11 @@ mod tests {
         surface.flush();
         let stride = surface.stride() as usize;
         let data = surface.data().unwrap();
-        let mut image = rqrr::PreparedImage::prepare_from_greyscale(size as usize, size as usize, |x, y| {
-            // Rgb24 is stored as native-endian 32-bit pixels; any channel will do.
-            data[y * stride + x * 4]
-        });
+        let mut image =
+            rqrr::PreparedImage::prepare_from_greyscale(size as usize, size as usize, |x, y| {
+                // Rgb24 is stored as native-endian 32-bit pixels; any channel will do.
+                data[y * stride + x * 4]
+            });
         let grids = image.detect_grids();
         assert_eq!(grids.len(), 1);
         grids[0].decode().unwrap().1

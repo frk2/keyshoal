@@ -21,9 +21,7 @@ const VAULT_FILES: [&str; 3] = [
 /// Reads an XDG base directory variable. The spec says to ignore a
 /// relative or empty value.
 fn absolute(value: Option<&str>) -> Option<PathBuf> {
-    value
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 /// The vault directory for these environment values.
@@ -66,7 +64,10 @@ pub fn data_dir() -> io::Result<PathBuf> {
 /// by someone else, and narrows the directory and the vault files to the
 /// user.
 pub fn prepare_private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(io::Error::new(

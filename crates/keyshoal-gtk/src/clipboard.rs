@@ -70,23 +70,22 @@ impl<B: Board + 'static> SecretClipboard<B> {
         let token = self.board.put(text);
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(self.after, move || {
-            if let Some(this) = weak.upgrade() {
-                if let Some(mut pending) = this.pending.borrow_mut().take() {
-                    // This timer is the one firing; don't remove it again.
-                    pending.timer = None;
-                    if this.board.holds(&pending.token) {
-                        this.board.clear();
-                    }
+            if let Some(this) = weak.upgrade()
+                && let Some(mut pending) = this.pending.borrow_mut().take()
+            {
+                // This timer is the one firing; don't remove it again.
+                pending.timer = None;
+                if this.board.holds(&pending.token) {
+                    this.board.clear();
                 }
             }
         });
         if let Some(old) = self.pending.replace(Some(Pending {
             token,
             timer: Some(timer),
-        })) {
-            if let Some(timer) = old.timer {
-                timer.remove();
-            }
+        })) && let Some(timer) = old.timer
+        {
+            timer.remove();
         }
     }
 
@@ -125,7 +124,10 @@ mod tests {
             serial
         }
         fn holds(&self, token: &u32) -> bool {
-            self.holding.borrow().as_ref().is_some_and(|(s, _)| s == token)
+            self.holding
+                .borrow()
+                .as_ref()
+                .is_some_and(|(s, _)| s == token)
         }
         fn clear(&self) {
             *self.holding.borrow_mut() = None;

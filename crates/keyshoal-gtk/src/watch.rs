@@ -113,18 +113,43 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
 
     if let Some(system) = &system {
         let sender = (!test_bus).then_some(LOGIN1);
-        subscribe(system, sender, LOGIN1_MANAGER, Some("PrepareForSleep"), Some("/org/freedesktop/login1"));
+        subscribe(
+            system,
+            sender,
+            LOGIN1_MANAGER,
+            Some("PrepareForSleep"),
+            Some("/org/freedesktop/login1"),
+        );
         // This session's object path; any session in test mode.
-        let path = if test_bus { None } else { own_session_path(system) };
+        let path = if test_bus {
+            None
+        } else {
+            own_session_path(system)
+        };
         if test_bus || path.is_some() {
-            subscribe(system, sender, LOGIN1_SESSION, Some("Lock"), path.as_deref());
-            subscribe(system, sender, PROPERTIES, Some("PropertiesChanged"), path.as_deref());
+            subscribe(
+                system,
+                sender,
+                LOGIN1_SESSION,
+                Some("Lock"),
+                path.as_deref(),
+            );
+            subscribe(
+                system,
+                sender,
+                PROPERTIES,
+                Some("PropertiesChanged"),
+                path.as_deref(),
+            );
         }
     }
     if let Some(session) = &session {
         for (name, path) in [
             ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
-            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+            (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+            ),
             ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
         ] {
             subscribe(session, Some(name), name, Some("ActiveChanged"), Some(path));
@@ -150,10 +175,7 @@ fn own_session_path(system: &gio::DBusConnection) -> Option<String> {
             gio::Cancellable::NONE,
         )
         .ok()?;
-    reply
-        .child_value(0)
-        .str()
-        .map(str::to_owned)
+    reply.child_value(0).str().map(str::to_owned)
 }
 
 /// Keyshoal's own inactivity timer.
@@ -202,8 +224,14 @@ mod tests {
             trigger_for(LOGIN1_MANAGER, "PrepareForSleep", &(true,).to_variant()),
             Some(Trigger::Suspend)
         );
-        assert_eq!(trigger_for(LOGIN1_MANAGER, "PrepareForSleep", &(false,).to_variant()), None);
-        assert_eq!(trigger_for(LOGIN1_MANAGER, "PrepareForSleep", &().to_variant()), None);
+        assert_eq!(
+            trigger_for(LOGIN1_MANAGER, "PrepareForSleep", &(false,).to_variant()),
+            None
+        );
+        assert_eq!(
+            trigger_for(LOGIN1_MANAGER, "PrepareForSleep", &().to_variant()),
+            None
+        );
     }
 
     #[test]
@@ -212,7 +240,10 @@ mod tests {
             trigger_for(LOGIN1_SESSION, "Lock", &().to_variant()),
             Some(Trigger::SessionLocked)
         );
-        assert_eq!(trigger_for(LOGIN1_SESSION, "Unlock", &().to_variant()), None);
+        assert_eq!(
+            trigger_for(LOGIN1_SESSION, "Unlock", &().to_variant()),
+            None
+        );
         let changed = |interface: &str, idle: bool| {
             let dict = glib::VariantDict::new(None);
             dict.insert("IdleHint", idle);
@@ -223,11 +254,25 @@ mod tests {
             ])
         };
         assert_eq!(
-            trigger_for(PROPERTIES, "PropertiesChanged", &changed(LOGIN1_SESSION, true)),
+            trigger_for(
+                PROPERTIES,
+                "PropertiesChanged",
+                &changed(LOGIN1_SESSION, true)
+            ),
             Some(Trigger::SessionIdle)
         );
-        assert_eq!(trigger_for(PROPERTIES, "PropertiesChanged", &changed(LOGIN1_SESSION, false)), None);
-        assert_eq!(trigger_for(PROPERTIES, "PropertiesChanged", &changed("org.other", true)), None);
+        assert_eq!(
+            trigger_for(
+                PROPERTIES,
+                "PropertiesChanged",
+                &changed(LOGIN1_SESSION, false)
+            ),
+            None
+        );
+        assert_eq!(
+            trigger_for(PROPERTIES, "PropertiesChanged", &changed("org.other", true)),
+            None
+        );
     }
 
     #[test]
@@ -237,7 +282,10 @@ mod tests {
                 trigger_for(interface, "ActiveChanged", &(true,).to_variant()),
                 Some(Trigger::ScreenSaver)
             );
-            assert_eq!(trigger_for(interface, "ActiveChanged", &(false,).to_variant()), None);
+            assert_eq!(
+                trigger_for(interface, "ActiveChanged", &(false,).to_variant()),
+                None
+            );
         }
     }
 
