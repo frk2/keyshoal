@@ -357,6 +357,9 @@ fill plain   = 0x03 ‖ event list of exactly the wanted events, in order   tran
   IPv4-mapped IPv6 addresses are judged as IPv4.
 - **Discovery**: DNS-SD service `_keyshoal-v3._tcp.local.`. The instance name
   is `ks-` and 24 random hex digits, and the host is `<instance>.local.`.
+  An app keeps one instance name for the life of its `Keyshoal` object, so a
+  pause and resume (or a lock and unlock) is the same peer to the others. A
+  restart waits for the old transport's DNS-SD goodbye first.
   Instances with other names are ignored. A browser keeps at most 24
   neighbours, with at most 3 addresses each, IPv4 first.
 - **Rhythm**: it listens on a dual-stack port chosen by the OS and takes at
