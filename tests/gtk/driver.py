@@ -74,6 +74,15 @@ def start_xvfb(size='1280x860'):
     return process, ':' + data.decode().strip()
 
 
+# Older AT-SPI (Ubuntu 24.04) names some roles differently.
+ROLE_ALIASES = {'push button': 'button', 'toggle button': 'toggle button'}
+
+
+def role(node):
+    name = node.get_role_name()
+    return ROLE_ALIASES.get(name, name)
+
+
 def walk(node):
     yield node
     for i in range(node.get_child_count()):
@@ -136,7 +145,7 @@ class App:
     def frame(self):
         for i in range(self.root.get_child_count()):
             child = self.root.get_child_at_index(i)
-            if child is not None and child.get_role_name() == 'frame' and showing(child):
+            if child is not None and role(child) == 'frame' and showing(child):
                 return child
         return None
 
@@ -151,7 +160,7 @@ class App:
             if window is None or not showing(window):
                 continue
             for node in walk(window):
-                node_role = node.get_role_name()
+                node_role = role(node)
                 # A heading is a label too.
                 if role and node_role != role and not (role == 'label' and node_role == 'heading'):
                     continue
@@ -198,8 +207,8 @@ class App:
             stack = [(window, 0)]
             while stack:
                 node, depth = stack.pop()
-                if showing(node) and (node.get_name() or node.get_role_name() not in ('panel', 'grouping', 'filler')):
-                    lines.append('  ' * min(depth, 12) + f'{node.get_role_name()} {node.get_name()!r}')
+                if showing(node) and (node.get_name() or role(node) not in ('panel', 'grouping', 'filler')):
+                    lines.append('  ' * min(depth, 12) + f'{role(node)} {node.get_name()!r}')
                 for i in reversed(range(node.get_child_count())):
                     child = node.get_child_at_index(i)
                     if child is not None:
@@ -426,7 +435,7 @@ def revealed_password(app):
         for row in app.all('list item', 'Password'):
             for node in walk(row):
                 name = node.get_name() or ''
-                if node.get_role_name() == 'label' and name not in ('Password', '••••••••••••'):
+                if role(node) == 'label' and name not in ('Password', '••••••••••••'):
                     return name
         return None
     secret = until(value, f'{app.label}: the password was not revealed')
@@ -496,7 +505,7 @@ def row_titles(app):
     titles = []
     for i in range(logins.get_child_count()):
         child = logins.get_child_at_index(i)
-        if child is not None and child.get_role_name() == 'list item' and showing(child):
+        if child is not None and role(child) == 'list item' and showing(child):
             titles.append(row_title(child))
     return titles
 
@@ -518,7 +527,7 @@ def label_of(node):
 
 def row_title(row):
     for node in walk(row):
-        if node.get_role_name() == 'label' and node.get_name():
+        if role(node) == 'label' and node.get_name():
             return node.get_name()
     return row.get_name() or ''
 
