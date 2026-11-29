@@ -1,0 +1,19 @@
+[package]
+name = "keyshoal-bindgen"
+description = "uniffi-bindgen for keyshoal-ffi: generates the Swift and Kotlin bindings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }
+
+[lints]
+workspace = true

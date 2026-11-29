@@ -32,3 +32,4 @@ Thumbs.db
 *.mobileprovision
 credentials.json
 .playwright-cli/
+/target/

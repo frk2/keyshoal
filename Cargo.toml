@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/keyshoal-core", "crates/keyshoal-net", "crates/keyshoal-ffi", "crates/keyshoal-bindgen"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/frk2/keyshoal"
+publish = false
+
+[workspace.dependencies]
+keyshoal-core = { path = "crates/keyshoal-core" }
+keyshoal-net = { path = "crates/keyshoal-net" }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = { version = "0.11", default-features = false }
+zeroize = { version = "1.9", features = ["derive"] }
+secrecy = "0.10"
+getrandom = "0.4"
+subtle = "2.6"
+url = "2.5"
+unicode-normalization = "0.1"
+thiserror = "2"
+serde_json = "1"
+mdns-sd = "0.22"
+socket2 = { version = "0.6", features = ["all"] }
+# Pinned to the uniffi-rs version that uniffi-bindgen-cs v0.12.0+v0.32.0 targets,
+# so the later C# spike can use the same scaffolding.
+uniffi = "=0.32.2"
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Argon2id with 64 MiB takes many seconds unoptimised; tests run the real parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
