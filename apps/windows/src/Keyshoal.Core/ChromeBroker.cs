@@ -6,7 +6,8 @@ using System.Text;
 namespace Keyshoal.Core;
 
 /// <summary>
-/// The app side of the Windows Chrome relay, as <c>desktop/windows.js</c> runs it.
+/// The app side of the Windows Chrome relay (<c>crates/keyshoal-chrome-host</c>;
+/// <c>docs/spec.md</c>, "Chrome native-messaging relay").
 /// <c>keyshoal-chrome-host.exe --broker &lt;pid&gt;</c> owns the per-user named
 /// pipe, writes <c>R</c> when it listens, then forwards each request on its
 /// stdout as a 4-byte little-endian length and JSON. The app answers on the

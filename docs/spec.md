@@ -3,8 +3,8 @@
 This is the on-disk format, key hierarchy and sync protocol of the Rust core
 (`crates/keyshoal-core`). Every native app (GTK on Ubuntu, WinUI on Windows,
 Expo on iOS and Android) uses it through `crates/keyshoal-ffi`. Version 3 is a
-fresh format: it shares no bytes with the JS core's v1/v2 formats, and a v3
-app does not sync with an Electron app.
+fresh format: it shares no bytes with the v1/v2 formats of the retired
+JavaScript core and Electron app, and does not sync with them.
 
 The test vectors at the end are checked by `crates/keyshoal-core/tests/vectors.rs`,
 which fails if any value here differs from what the code computes. A second,
@@ -34,7 +34,7 @@ recomputes them from this document.
 
 ### Why these KDF parameters
 
-They are the JS core's parameters, which are the second recommended option of
+They are the retired JavaScript core's parameters, the second recommended option of
 [RFC 9106 §4](https://www.rfc-editor.org/rfc/rfc9106#section-4) (64 MiB,
 3 passes). 64 MiB fits the memory an iOS or Android app can use in the
 foreground, and one run takes about 0.2–1 s on current phones and laptops.
@@ -71,7 +71,7 @@ passphrase ─NFC─► Argon2id(·, salt) ─HKDF─► passphrase KEK      rec
 - **Passphrase**: normalized to Unicode NFC, then UTF-8. A new passphrase
   needs at least 10 Unicode scalar values after NFC; any passphrase is at most
   1024. NFC makes the same words typed on different keyboards give the same
-  bytes; the JS core used the exact string instead.
+  bytes; the retired JavaScript core used the exact string instead.
 
 ## Recovery key format
 
@@ -344,7 +344,7 @@ fill plain   = 0x03 ‖ event list of exactly the wanted events, in order   tran
 
 ### LAN transport (Linux, Windows)
 
-`crates/keyshoal-net` ports the rules of `desktop/sync.js`:
+`crates/keyshoal-net` implements these rules:
 
 - **Frames**: a `u32` big-endian length, then the packet. A frame of fewer
   than 40 bytes, or more than the next packet's limit, is refused before its
@@ -428,7 +428,8 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
 
 ## Chrome fill rules
 
-`fill::answer_native` keeps the rules of `answerNative` in `desktop/bridge.js`:
+`fill::answer_native` (in `crates/keyshoal-core`) answers the extension's
+requests with these rules:
 
 - The request's origin must start with `https://` and must equal its own
   canonical origin.
@@ -439,9 +440,95 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
   `{"error":"Open and unlock the Keyshoal desktop app first."}`, and a
   malformed request gets `{"error":"Keyshoal rejected the request."}`.
 
+## Chrome native-messaging relay
+
+The extension reaches the app through Chrome's native messaging. Chrome
+starts `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`), registered as
+the host `com.keyshoal.desktop` for one extension ID by
+`scripts/install-chrome-host.sh` (Linux) or `install-chrome-host.ps1`
+(Windows), for each message. The relay passes one request to the running app
+and the reply back. It never parses, logs or keeps either, and it reads no
+vault file. It is the only implementation of this protocol, and these rules
+are what it enforces.
+
+**Framing.** Every message, both ways and on every hop, is a `u32`
+little-endian length and then that many bytes of UTF-8 JSON, as Chrome
+frames native messages.
+
+| Limit | Value |
+|---|---|
+| request (extension → app) | 2 – 4096 bytes |
+| reply (app → extension) | 2 – 524 288 bytes (512 KiB) |
+
+A length out of range is refused before the body is read. One request per
+relay process and per connection.
+
+**Arguments and exit codes.**
+- The first argument must be the caller's origin as Chrome passes it:
+  `chrome-extension://`, 32 letters `a`–`p`, and `/`. Further arguments, such
+  as Windows' `--parent-window=`, are ignored.
+- A missing or malformed origin, or a request that is not one frame of 2 to
+  4096 bytes on stdin, exits 1 with no output.
+- Otherwise the relay exits 0 after writing either the app's reply or, when
+  the app cannot be reached, times out or breaks the framing, its own reply
+  `{"error":"Open the Keyshoal desktop app and check that its Chrome bridge is running."}`.
+- It exits 1 if writing to Chrome fails.
+
+**Linux.** The GTK app (`crates/keyshoal-gtk/src/bridge.rs`) listens on the
+Unix socket `$XDG_RUNTIME_DIR/keyshoal/host.sock`.
+- `XDG_RUNTIME_DIR` must be absolute, and the socket path shorter than 108
+  bytes (`sockaddr_un`).
+- The relay connects only if `$XDG_RUNTIME_DIR/keyshoal` is a directory, not
+  a symlink, owned by the relay's user and closed to others (mode `0700` or
+  tighter), and only to a server whose peer credentials (`SO_PEERCRED`) show
+  the same user. The app makes the folder `0700` and the socket `0600`, and
+  checks the client's peer credentials in turn.
+- Each socket operation, connect included, times out after 3 s
+  (`SO_RCVTIMEO`, `SO_SNDTIMEO`), and the whole relay ends after 6 s with
+  `SIGALRM`. The app gives a connection 3 s in all, and closes it without a
+  reply if the request is too large or malformed. A request that is not UTF-8
+  gets `{"error":"Keyshoal rejected the request."}`.
+
+**Windows.** The relay talks to a broker, the same program started by the
+WinUI app as `keyshoal-chrome-host.exe --broker <app pid>`
+(`apps/windows/src/Keyshoal.Core/ChromeBroker.cs`).
+- The broker owns the named pipe `\\.\pipe\Keyshoal-<user SID>-<session ID>`:
+  byte mode, one instance, `FILE_FLAG_FIRST_PIPE_INSTANCE` (so a second
+  broker, or a program already holding the name, fails),
+  `PIPE_REJECT_REMOTE_CLIENTS`, and the DACL `O:<SID>D:P(A;;GA;;;<SID>)`, so
+  only this user can open it.
+- `<app pid>` must be a decimal process ID other than the broker's own. The
+  broker exits with code 1 when that process exits, and whenever it stops.
+- When it listens, the broker writes one byte, `R`, on stdout. For each
+  client in the same session, it reads one request frame from the pipe,
+  writes it to stdout, reads the app's reply frame from stdin, and writes it
+  to the pipe. It then waits for the relay's one-byte acknowledgement before
+  it disconnects. A reply out of range, or the app's end of the pipes
+  closing, stops the broker. Request and reply buffers are zeroed after use.
+- The relay waits up to 3.5 s for the pipe, opens it with
+  `SECURITY_IDENTIFICATION` (the broker cannot impersonate it), and checks
+  that the pipe's server process runs as the same user SID in the same
+  session before it sends anything. Each pipe read and write must finish in
+  3.5 s, and the whole relay ends after 9 s with exit code 1.
+
+**Windows vault folder checks.** The same program also checks the vault
+folder (`crates/keyshoal-chrome-host/src/acl.rs`). The WinUI app applies the
+same rules itself (`VaultDirectory.cs`), and the UI tests run these modes
+against its folder.
+- `--private-directory <path>` creates the folder if it is missing, with the
+  DACL `O:<SID>D:P(A;OICI;FA;;;<SID>)(A;OICI;FA;;;SY)`, and exits 0 if the
+  folder is private, 1 otherwise. It never changes an existing folder.
+- `--check-vault <path>` exits 0 if the file is private, 1 otherwise.
+- *Private* means: the path itself is not a reparse point and is a folder or
+  a file as asked; the owner is the user (a file may also be owned by
+  Administrators or SYSTEM); a folder's DACL is protected; every ACE is
+  access-allowed and names the user or SYSTEM; and one of the user's ACEs
+  applies to the object itself, grants full control (`FILE_ALL_ACCESS` or
+  `GENERIC_ALL`), and, on a folder, is inherited by files and subfolders.
+
 ## Password generator
 
-`password::generate` keeps the rules of the JS `generatePassword`:
+`password::generate` follows these rules:
 
 - It draws 20–128 characters (28 by default) from the 69-character alphabet
   `ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-+=`.

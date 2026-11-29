@@ -1,4 +1,4 @@
-//! The password generator: the same alphabet and rules as the JS core's `generatePassword`.
+//! The password generator: the alphabet and rules of `docs/spec.md` ("Password generator").
 
 use zeroize::Zeroizing;
 

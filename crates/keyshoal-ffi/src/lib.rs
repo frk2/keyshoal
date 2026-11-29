@@ -905,7 +905,7 @@ impl Keyshoal {
     }
 
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
-    /// rules of `desktop/bridge.js`. Works while locked: it answers with an error.
+    /// rules in `docs/spec.md`. Works while locked: it answers with an error.
     pub fn fill_answer(&self, request_json: String) -> String {
         let inner = self.lock_inner();
         fill::answer_native_json(inner.session.as_ref().map(|s| &s.replica), &request_json)

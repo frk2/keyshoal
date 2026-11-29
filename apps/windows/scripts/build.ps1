@@ -4,7 +4,7 @@ Builds the portable Keyshoal for Windows ZIP: the Rust core, the C# bindings
 check, the Chrome relay, the WinUI app and the ZIP.
 
 .DESCRIPTION
-Run from a Visual Studio x64 Developer PowerShell (cl.exe and link.exe on PATH)
+Run from a Visual Studio x64 Developer PowerShell (link.exe and dumpbin.exe on PATH)
 with Rust, the .NET 10 SDK and uniffi-bindgen-cs v0.12.0+v0.32.0 installed.
 See docs/windows.md.
 #>
@@ -41,12 +41,22 @@ try {
         throw 'apps/windows/src/Keyshoal.Core/Generated/keyshoal_ffi.cs is out of date. Regenerate it as docs/windows.md describes.'
     }
 
-    Write-Host '== Chrome relay: keyshoal-chrome-host.exe'
-    $relayDir = Join-Path $root 'build\winui\relay'
-    New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
-    Invoke cl.exe @('/nologo', '/TC', '/std:c11', '/W4', '/WX', '/O2', '/MT', '/GS', '/guard:cf',
-        "/Fo$relayDir\keyshoal-chrome-host-win.obj", "/Fe$relayDir\keyshoal-chrome-host.exe",
-        'desktop\chrome-host-win.c', '/link', 'advapi32.lib', '/DYNAMICBASE', '/NXCOMPAT', '/HIGHENTROPYVA', '/GUARD:CF')
+    Write-Host '== Chrome relay: keyshoal-chrome-host.exe (crates/keyshoal-chrome-host)'
+    # The C runtime is linked in (crt-static): Chrome starts the relay from the
+    # chrome folder, and Windows does not always have vcruntime140.dll.
+    # Control Flow Guard as well; ASLR, high-entropy ASLR and DEP are the defaults.
+    Invoke cargo @('rustc', '--locked', '--release', '-p', 'keyshoal-chrome-host', '--bin', 'keyshoal-chrome-host',
+        '--target', 'x86_64-pc-windows-msvc', '--', '-C', 'target-feature=+crt-static', '-C', 'control-flow-guard')
+    $relay = Join-Path $root 'target\x86_64-pc-windows-msvc\release\keyshoal-chrome-host.exe'
+    $imports = & dumpbin.exe /nologo /dependents $relay
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }
+    if ($imports -match '(?i)vcruntime|msvcp|api-ms-win-crt|ucrtbase') {
+        throw "keyshoal-chrome-host.exe needs the C runtime DLLs:`n$($imports -join "`n")"
+    }
+    $headers = & dumpbin.exe /nologo /headers $relay
+    if (!($headers -match 'Control Flow Guard') -or !($headers -match 'Dynamic base') -or !($headers -match 'NX compatible')) {
+        throw "keyshoal-chrome-host.exe lacks CFG, ASLR or DEP:`n$($headers -join "`n")"
+    }
 
     Write-Host '== WinUI app: dotnet publish (self-contained, unpackaged)'
     $package = Join-Path $root (Join-Path $Out $Name)
@@ -59,7 +69,7 @@ try {
     $chrome = Join-Path $package 'chrome'
     New-Item -ItemType Directory -Force -Path $chrome | Out-Null
     Copy-Item -Recurse -Force -LiteralPath (Join-Path $root 'extension') -Destination (Join-Path $chrome 'extension')
-    Copy-Item -Force -LiteralPath (Join-Path $relayDir 'keyshoal-chrome-host.exe') -Destination $chrome
+    Copy-Item -Force -LiteralPath $relay -Destination $chrome
     Copy-Item -Force -LiteralPath (Join-Path $root 'scripts\install-chrome-host.ps1') -Destination $chrome
 
     Write-Host '== ZIP'

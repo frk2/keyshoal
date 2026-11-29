@@ -202,7 +202,7 @@ internal sealed class AppController : IDisposable
 
     private Vault Require() => Vault ?? throw new InvalidOperationException(OpenError ?? "There is no vault.");
 
-    /// <summary>Re-checks the files' ACL before every unlock, as the Electron app does.</summary>
+    /// <summary>Re-checks the files' ACL before every unlock, so a file changed after it opened is refused.</summary>
     private void CheckFiles()
     {
         if (DataDir is not null)
@@ -513,7 +513,7 @@ internal sealed class AppController : IDisposable
 
     // --- Automatic lock ------------------------------------------------------
 
-    /// <summary>Five minutes, as the Electron app.</summary>
+    /// <summary>Five minutes, as on Linux.</summary>
     private static TimeSpan IdleLimitFromEnvironment() => TimeSpan.FromMinutes(5);
 
     /// <summary>Called for input in the window and for each vault action.</summary>

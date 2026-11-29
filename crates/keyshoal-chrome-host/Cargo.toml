@@ -1,0 +1,40 @@
+[package]
+name = "keyshoal-chrome-host"
+description = "Keyshoal's Chrome native-messaging relay: one framed request from the extension to the running app, and its reply back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "keyshoal-chrome-host"
+path = "src/main.rs"
+
+[dependencies]
+zeroize.workspace = true
+
+# Unix sockets, SO_RCVTIMEO/SO_SNDTIMEO, SO_PEERCRED and SIGALRM without unsafe code.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["net", "process"] }
+
+# Pipes, ACLs, tokens and processes. Only src/windows/sys.rs calls them.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@
 //!   start, saying what to fix, if the folder or a file is a symlink, belongs
 //!   to someone else, or is open to other users.
 //! - The Chrome bridge socket is `$XDG_RUNTIME_DIR/keyshoal/host.sock`, the
-//!   path `desktop/chrome-host.c` connects to.
+//!   path the Chrome relay (`crates/keyshoal-chrome-host`) connects to.
 
 use std::fs;
 use std::io;
@@ -63,8 +63,8 @@ pub fn data_dir() -> io::Result<PathBuf> {
 
 /// Creates `dir` at 0700 if needed. An existing one must be a real
 /// directory (not a symlink) owned by this user and closed to others;
-/// otherwise this refuses with a message saying what to fix, as the
-/// Electron app did, rather than changing it quietly.
+/// otherwise this refuses with a message saying what to fix rather than
+/// changing it quietly.
 pub fn prepare_private_dir(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)

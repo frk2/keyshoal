@@ -127,7 +127,7 @@ internal sealed class MainWindow : Window
     /// <summary>An open dialog; hidden on lock.</summary>
     public ContentDialog? ActiveDialog { get; set; }
 
-    /// <summary>Locks on session lock and on sleep, as Electron's powerMonitor did.</summary>
+    /// <summary>Locks on session lock and on sleep.</summary>
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
         if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK) ||

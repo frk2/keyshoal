@@ -2,64 +2,45 @@
 
 A local-first password manager for website logins. Keyshoal generates passwords, keeps them in a two-secret encrypted vault, and syncs encrypted changes between equal replicas over Wi-Fi. Every device keeps the whole vault and works offline. Chrome can fill a login from the unlocked desktop vault.
 
-**Early preview.** Linux x64 (`.deb` and portable) and Windows x64 packages include the Chrome companion. The Expo iOS build supports the Simulator and still needs an iPhone-signed build and real-device verification. The application and protocol have not had an independent security review.
+**Early preview.** Keyshoal runs natively on Ubuntu (GTK 4), Windows (WinUI 3), iPhone and Android, all on one Rust core. The Ubuntu `.deb` and the Windows ZIP include the Chrome companion. None of the builds is signed, there is no auto-updater, and the application and protocol have not had an independent security review.
 
 ## Linux
 
-On Ubuntu 24.04 or newer, install the native app from the review build (CI artifact `keyshoal-linux-x64`) with `sudo apt install ./keyshoal_0.3.0_amd64.deb`. It is a GTK 4 and libadwaita app on the Rust core, with the Chrome extension and relay in `/usr/lib/keyshoal/chrome`. It needs no AppArmor profile. To build it, run `scripts/package-gtk-deb.sh dist` with Rust, a C compiler, `dpkg-dev`, `libgtk-4-dev` and `libadwaita-1-dev`. See [Linux installation](docs/linux.md).
+On Ubuntu 24.04 or newer, install the review build (CI artifact `keyshoal-linux-x64`) with `sudo apt install ./keyshoal_0.3.0_amd64.deb`. It is a GTK 4 and libadwaita app on the Rust core, with the Chrome extension and its relay in `/usr/lib/keyshoal/chrome`. To build it, run `scripts/package-gtk-deb.sh dist` with Rust, `dpkg-dev`, `libgtk-4-dev` and `libadwaita-1-dev`. See [Linux installation](docs/linux.md), which also covers upgrading from the Electron app this replaced.
 
-The Electron app is still built, as the package `keyshoal-electron` (`keyshoal-electron_0.1.0_amd64.deb`, CI artifact `keyshoal-electron-linux-x64`), until it is removed. The two packages conflict. The Electron package installs a root-owned copy in `/opt/keyshoal` and a per-app AppArmor profile, so Chromium's sandbox works on Ubuntu 23.10 and later without a setuid helper. On other distributions you can use the portable `keyshoal-linux-x64.tar.xz` instead: extract it and run `./keyshoal`. Do not use `--no-sandbox` with a vault. Neither build is signed, and there is no auto-updater.
-
-To build the Electron `.deb` and archive with Node 22.22+, a C compiler, `dpkg-deb`, and the usual Electron GTK/NSS desktop libraries:
-
-```sh
-npm ci
-npm exec -- install-electron
-npm run package:linux
-```
-
-The files are written to `dist/` (replace `x64`/`amd64` if building on another architecture).
-
-Create a vault, use a strong passphrase, and save the random security key offline **separately**. Day to day you unlock a desktop with the passphrase alone. You need the security key only when you create the vault and for recovery:
-
-- **Forgot passphrase?** on the unlock screen takes the security key and a new passphrase. Keyshoal moves the current logins, and both sides of any unresolved conflict, into a new vault with a new security key. On your other devices, delete the old vault and join again with a setup code from the recovered one.
-- **Delete vault…** on the unlock screen permanently removes this device's vault and key file after you type `delete`. Other devices keep their own copies.
-
-There is no account or reset service. If you lose both the passphrase and the security key, the vault cannot be opened. Logins are saved in `${XDG_CONFIG_HOME:-~/.config}/keyshoal/logins.vault`, and this device's key file in `logins.keys` beside it. For a backup, copy `logins.vault` while the app is closed. A restored vault without its key file needs the passphrase and the security key once.
+Create a vault, use a strong passphrase, and save the Emergency Kit offline. Unlock needs only the passphrase. **Forgot passphrase?** takes the kit's recovery key and sets a new passphrase on the same vault. **Delete vault…** removes this device's copy after a typed confirmation. There is no account or reset service: if you lose both the passphrase and the recovery key, the vault cannot be opened. The vault is in `${XDG_CONFIG_HOME:-~/.config}/keyshoal` (`keyshoal-v3.vault` and this device's key file `keyshoal-v3.keys`).
 
 ## Windows x64
 
-Download and extract the Windows x64 ZIP from the review build, then open `keyshoal.exe` as your normal user. The package includes the same Chrome extension and a Windows native messaging relay and registration script. Follow the [Windows installation and Chrome steps](docs/windows.md).
+Download and extract the `keyshoal-winui-x64` ZIP from the review build, then open `Keyshoal.exe` as your normal user. The ZIP includes the same Chrome extension, the relay `keyshoal-chrome-host.exe` and its registration script. Follow the [Windows installation and Chrome steps](docs/windows.md).
 
 ## Chrome extension on Linux
 
-1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension` after installing the native `.deb` (`/opt/keyshoal/chrome/extension` for `keyshoal-electron`), or the `chrome/extension` folder of the extracted archive.
-2. Copy the extension ID from Chrome. Run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID` (`/opt/keyshoal/chrome/…` for `keyshoal-electron`), or `./chrome/install-chrome-host.sh YOUR_EXTENSION_ID` in the extracted archive. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
+1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension`.
+2. Copy the extension ID from Chrome. Run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
 3. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
 
-The desktop must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. If you use the portable archive, keep it at the same location. If you move it, reload the unpacked extension and re-run the installer with its current ID. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
+The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
 
 ## iPhone and Android
 
 The Expo app in `mobile/` runs on the Rust core: [Android](docs/android.md) and [iOS](docs/ios.md). Create a vault and save its Emergency Kit as a PDF or print it; the app then asks for two groups of the recovery key before you finish. Unlock needs only the passphrase. **Forgot passphrase?** takes the recovery key, typed or scanned from the kit's QR, and sets a new passphrase for the same vault. **Delete vault…** removes this device's copy after a typed confirmation. Settings has **Change passphrase**, **Show Emergency Kit** and **Rotate recovery key**.
 
-To add a device, open **Devices** on an unlocked one and choose **Show setup QR** or **Copy setup code**; join on the new device with that code and the passphrase. The code never contains the recovery key. Devices find each other on the local network (`_keyshoal-v3._tcp`) while the app is open and unlocked, and sync encrypted changes; **Pause sync** works offline. If two devices edit the same login offline, both versions are kept until you choose one. The v3 apps don't sync with the Electron app or the JS-core preview.
+To add a device, open **Devices** on an unlocked one and choose **Show setup QR** or **Copy setup code**; join on the new device with that code and the passphrase. The code never contains the recovery key. Devices find each other on the local network (`_keyshoal-v3._tcp`) while the app is open and unlocked, and sync encrypted changes; **Pause sync** works offline. If two devices edit the same login offline, both versions are kept until you choose one. The apps don't sync with the retired Electron app or JS-core preview.
 
 See [iOS build and device tests](docs/ios.md), [Android build and tests](docs/android.md), [Windows installation and build](docs/windows.md), and [Security design and limitations](docs/security.md).
 
 ## Development checks
 
+Each app's own page lists its tests: [Linux](docs/linux.md#building-and-testing), [Windows](docs/windows.md#tests), [Android](docs/android.md) and [iOS](docs/ios.md). From the repository root:
+
 ```sh
-npm test
-npm run test:desktop
-npm run test:chrome
-npm run test:sync
-npm run export:ios
+npm ci                     # Playwright for the Chrome tests, the Expo app, and the vector check
+npm run check:vectors      # recompute docs/spec.md's test vectors in JavaScript
+npm run export:ios         # the Expo app's JS bundle
 ```
 
-Use isolated X11 for the UI tests. Screenshot evidence needs FFmpeg with X11 capture and xdotool. Chrome automation needs `xdotool`, OpenSSL, and `npm exec -- playwright install chromium`. On a machine with Xvfb, run the UI tests under `xvfb-run -a`. Set `KEYSHOAL_REQUIRE_LAN=1` to run the real Bonjour/TCP integration test. The peer UI test requires local multicast and TCP as well as X11.
-
-See [visual verification](docs/verification.md) for the Windows and Linux screenshot archives and what each test covers.
+See [verification](docs/verification.md) for the CI jobs and the evidence each one publishes.
 
 ## Rust core for the native apps
 
@@ -69,8 +50,9 @@ The native apps share one Rust core, in a Cargo workspace under `crates/`:
 - `keyshoal-net`: the LAN transport for Linux and Windows (framed TCP and DNS-SD).
 - `keyshoal-ffi`: the app API, with UniFFI.
 - `keyshoal-gtk`: the Ubuntu app (GTK 4 and libadwaita), which calls `keyshoal-ffi` directly. It builds only on Linux, with `libgtk-4-dev` and `libadwaita-1-dev`; on other systems it compiles to a stub.
+- `keyshoal-chrome-host`: the Chrome native-messaging relay for Linux and Windows, and on Windows the per-user pipe broker the WinUI app starts.
 
-[docs/spec.md](docs/spec.md) gives the v3 format, key hierarchy and protocol, with test vectors. The v3 format does not sync with the Electron app.
+[docs/spec.md](docs/spec.md) gives the v3 format, key hierarchy and protocol, with test vectors, and the Chrome relay's protocol.
 
 ```sh
 cargo test --workspace --all-features

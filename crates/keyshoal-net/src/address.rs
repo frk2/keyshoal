@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-/// Whether a peer address is on the local network, as in `desktop/sync.js`:
+/// Whether a peer address is on the local network (`docs/spec.md`):
 /// IPv4 10/8, 127/8, 172.16/12, 192.168/16 and 169.254/16; IPv6 loopback,
 /// unique-local fc00::/7, and link-local fe80::/10. An outbound link-local
 /// address needs an interface (scope ID); an inbound one is accepted as is.

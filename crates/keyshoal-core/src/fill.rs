@@ -1,5 +1,5 @@
-//! Chrome fill rules, ported from `desktop/bridge.js` (`answerNative`) and
-//! `packages/vault/vault.js` (`allowedOrigin`).
+//! Chrome fill rules: what the app answers to the extension's requests, as
+//! `docs/spec.md` ("Chrome fill rules") sets them.
 
 use serde_json::{Value, json};
 

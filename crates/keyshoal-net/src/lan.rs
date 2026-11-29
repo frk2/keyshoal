@@ -13,7 +13,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::{PeerHost, PeerSession, frame, local_address};
 
-/// The DNS-SD service type. Version 3 does not see the JS apps' `_keyshoal-v2._tcp`.
+/// The DNS-SD service type. Version 3 does not see the retired v2 apps' `_keyshoal-v2._tcp`.
 pub const SERVICE_TYPE: &str = "_keyshoal-v3._tcp.local.";
 const TIMEOUT: Duration = Duration::from_millis(6500);
 const TICK: Duration = Duration::from_millis(2800);
@@ -52,7 +52,7 @@ pub struct LanOptions {
     pub instance: Option<String>,
 }
 
-/// `ks-` and 24 random hex digits, as the JS apps use.
+/// `ks-` and 24 random hex digits (`docs/spec.md`).
 pub fn instance_name() -> String {
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).expect("OS randomness");

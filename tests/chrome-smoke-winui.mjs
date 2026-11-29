@@ -1,5 +1,5 @@
 // The Chrome autofill smoke test against the WinUI app (apps/windows). The
-// Chrome half is chrome-fixture.mjs, as in chrome-smoke.mjs; the app is driven
+// Chrome half is chrome-fixture.mjs, as in gtk/chrome_smoke.mjs; the app is driven
 // through UI Automation by `Keyshoal.UiTests drive`. Fixed test secrets only.
 //
 //   KEYSHOAL_TEST_PACKAGE=<extracted ZIP>\keyshoal-winui-x64\Keyshoal.exe

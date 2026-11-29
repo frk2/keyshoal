@@ -10,12 +10,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
+  # The JavaScript that is left: the independent check of the spec's test
+  # vectors (its own pinned @noble packages), and the Expo app's JS bundle.
+  js:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       EXPO_NO_TELEMETRY: '1'
-      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/evidence
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,63 +25,18 @@ jobs:
         with:
           node-version: '22.22.1'
           cache: npm
-      - run: npm ci
-      - run: npm exec -- install-electron
-      - run: npm exec -- playwright install --with-deps chromium
-      - run: sudo apt-get install -y apparmor ffmpeg xdotool xvfb xauth
-      - run: KEYSHOAL_REQUIRE_LAN=1 npm test
-      - run: npm run package:linux
-      - name: Check the .deb and portable archive contents
-        run: node tests/deb-check.mjs dist/keyshoal-electron_*_amd64.deb dist/keyshoal-linux-x64.tar.xz
-      - name: Install the .deb and start it with the sandbox enabled
-        id: linux-package
+      - run: npm ci --ignore-scripts
+      - name: Check the spec's test vectors with an independent JS implementation
         run: |
-          # Restrict unprivileged user namespaces as Ubuntu 23.10+ desktops do,
-          # so only the package's AppArmor profile can let the sandbox start.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-          mkdir -p "$RUNNER_TEMP/portable"
-          tar -xJf dist/keyshoal-linux-x64.tar.xz -C "$RUNNER_TEMP/portable"
-          if xvfb-run -a "$RUNNER_TEMP/portable/keyshoal-linux-x64/keyshoal" --ozone-platform=x11 > "$RUNNER_TEMP/portable.log" 2>&1; then
-            echo 'The unprofiled portable build started despite the restriction.' >&2; exit 1
-          fi
-          grep -q 'No usable sandbox' "$RUNNER_TEMP/portable.log"
-          if grep -q 'SUID sandbox helper' "$RUNNER_TEMP/portable.log"; then exit 1; fi
-          sudo apt-get install -y "./$(ls dist/keyshoal-electron_*_amd64.deb)"
-          sudo grep -qx 'keyshoal (unconfined)' /sys/kernel/security/apparmor/profiles
-          test -z "$(find /opt/keyshoal -perm /6022)"
-          xvfb-run -a node tests/package-smoke.mjs /opt/keyshoal/keyshoal
-      - name: Verify packaged desktop UI
-        env:
-          KEYSHOAL_TEST_PACKAGE: /opt/keyshoal/keyshoal
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node tests/desktop-smoke.mjs
-      - name: Verify Chrome autofill against the packaged app
-        if: ${{ !cancelled() && steps.linux-package.outcome == 'success' }}
-        env:
-          KEYSHOAL_TEST_PACKAGE: /opt/keyshoal/keyshoal
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node tests/chrome-smoke.mjs
-      - name: Verify three packaged Bonjour replicas
-        if: ${{ !cancelled() && steps.linux-package.outcome == 'success' }}
-        env:
-          KEYSHOAL_TEST_PACKAGE: /opt/keyshoal/keyshoal
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node tests/peer-smoke.mjs
-      - run: node tests/check-evidence.mjs
+          set -o pipefail
+          mkdir -p build/js-evidence
+          npm run --silent check:vectors | tee build/js-evidence/js-vectors.log
       - run: npm run export:ios
-      - name: Generate Linux checksum
-        working-directory: dist
-        run: sha256sum keyshoal-linux-x64.tar.xz keyshoal-electron_*_amd64.deb > SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: keyshoal-electron-linux-x64
-          path: |
-            dist/keyshoal-linux-x64.tar.xz
-            dist/keyshoal-electron_*_amd64.deb
-            dist/SHA256SUMS
-          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: keyshoal-electron-linux-smoke-screens
-          path: ${{ env.KEYSHOAL_EVIDENCE }}
+          name: js-evidence
+          path: build/js-evidence
           if-no-files-found: error
 
   linux-gtk:
@@ -173,6 +129,33 @@ jobs:
           test ! -e /usr/bin/keyshoal
           sudo apt-get purge -y keyshoal
           test ! -e /etc/apparmor.d/keyshoal
+      # Install over a stand-in for keyshoal-electron, the Electron package's
+      # later name: apt removes it, its prerm unloads the AppArmor profile,
+      # the profile file stays with the removed package, and the GTK
+      # package says how to purge it.
+      - name: Install the .deb in place of keyshoal-electron
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          old=$(tests/gtk/old_electron_deb.sh "$RUNNER_TEMP/old" keyshoal-electron)
+          sudo apt-get install -y "$old"
+          sudo grep -qx 'keyshoal (unconfined)' /sys/kernel/security/apparmor/profiles
+          sudo apt-get install -y "./$(ls dist/keyshoal_*_amd64.deb)" 2>&1 | tee "$KEYSHOAL_EVIDENCE/replace-electron.log"
+          dpkg -s keyshoal | grep -q '^Status: install ok installed'
+          test "$(dpkg-query -W -f='${db:Status-Status}' keyshoal-electron)" = config-files
+          if sudo grep -q '^keyshoal ' /sys/kernel/security/apparmor/profiles; then
+            echo 'The Electron AppArmor profile is still loaded.' >&2; exit 1
+          fi
+          test ! -e /opt/keyshoal
+          test -x /usr/lib/keyshoal/chrome/keyshoal-chrome-host
+          grep -q 'The Chrome extension moved' "$KEYSHOAL_EVIDENCE/replace-electron.log"
+          grep -q 'sudo apt purge keyshoal-electron' "$KEYSHOAL_EVIDENCE/replace-electron.log"
+          test -f /etc/apparmor.d/keyshoal
+          sudo apt-get purge -y keyshoal-electron
+          test ! -e /etc/apparmor.d/keyshoal
+          dpkg -s keyshoal | grep -q '^Status: install ok installed'
+          sudo apt-get purge -y keyshoal
+          test ! -e /usr/bin/keyshoal
       - name: Generate checksum
         working-directory: dist
         run: sha256sum keyshoal_*_amd64.deb > SHA256SUMS
@@ -365,76 +348,6 @@ jobs:
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: warn
 
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/windows-evidence
-      KEYSHOAL_TEST_POWERSHELL: pwsh.exe
-      KEYSHOAL_TEST_PACKAGE: dist/keyshoal-win32-x64/keyshoal.exe
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '22.22.1'
-          cache: npm
-      - run: npm ci
-      - run: npm exec -- install-electron
-      - run: npm exec -- playwright install chromium
-      - name: Test vault and Bonjour transport
-        env:
-          KEYSHOAL_REQUIRE_LAN: '1'
-        run: npm test
-      - name: Build Windows x64 package
-        id: windows-package
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Visual C++ developer tools were not found.' }
-          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          npm run package:windows
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify packaged desktop UI
-        run: node tests/desktop-smoke.mjs
-      - name: Verify Chrome autofill against the packaged app
-        if: ${{ !cancelled() && steps.windows-package.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          if (!(Get-Command openssl -ErrorAction SilentlyContinue)) {
-            $env:KEYSHOAL_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
-          }
-          node tests/chrome-smoke.mjs
-      - name: Verify three packaged Bonjour replicas
-        if: ${{ !cancelled() && steps.windows-package.outcome == 'success' }}
-        run: node tests/peer-smoke.mjs
-      - run: node tests/check-evidence.mjs
-      - run: node tests/windows-package-smoke.mjs dist/keyshoal-win32-x64/keyshoal.exe
-        if: ${{ !cancelled() && steps.windows-package.outcome == 'success' }}
-      - name: Generate Windows checksum
-        shell: pwsh
-        working-directory: dist
-        run: |
-          $file = 'keyshoal-win32-x64.zip'
-          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath SHA256SUMS -Encoding ascii -Value "$digest  $file"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: keyshoal-windows-x64
-          path: |
-            dist/keyshoal-win32-x64.zip
-            dist/SHA256SUMS
-          if-no-files-found: error
-          compression-level: 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: keyshoal-windows-smoke-screens
-          path: ${{ env.KEYSHOAL_EVIDENCE }}
-          if-no-files-found: error
-
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -465,6 +378,10 @@ jobs:
         run: |
           set -o pipefail
           cargo test --workspace --all-features 2>&1 | tee "$RUST_EVIDENCE/cargo-test-linux.log"
+      - name: Chrome relay tests (keyshoal-chrome-host, Linux)
+        run: |
+          set -o pipefail
+          cargo test --locked -p keyshoal-chrome-host 2>&1 | tee "$RUST_EVIDENCE/chrome-host-linux.log"
       - name: Two instances find each other over DNS-SD
         run: |
           set -o pipefail
@@ -474,14 +391,6 @@ jobs:
         with:
           command: check
           rust-version: '1.100.1'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '22.22.1'
-          cache: npm
-      - name: Check the spec's test vectors with an independent JS implementation
-        run: |
-          npm ci --ignore-scripts
-          node scripts/check-rust-vectors.mjs | tee "$RUST_EVIDENCE/js-vectors.log"
       - name: Build for x86_64-unknown-linux-gnu
         run: cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-unknown-linux-gnu
       - name: Build for aarch64-linux-android
@@ -539,6 +448,11 @@ jobs:
           set -o pipefail
           mkdir -p build/rust-evidence
           cargo test --workspace --all-features 2>&1 | tee build/rust-evidence/cargo-test-windows.log
+      - name: Chrome relay tests (keyshoal-chrome-host, Windows)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p keyshoal-chrome-host 2>&1 | tee build/rust-evidence/chrome-host-windows.log
       - name: Build for x86_64-pc-windows-msvc
         shell: bash
         run: |

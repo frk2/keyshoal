@@ -11,9 +11,9 @@ public sealed class VaultAccessException(string message) : Exception(message);
 /// <summary>
 /// The vault directory on Windows: <c>%LOCALAPPDATA%\Keyshoal</c>, owned by the
 /// current user, with a protected DACL that grants only the user and SYSTEM.
-/// These are the rules of <c>desktop/chrome-host-win.c --private-directory</c>
-/// and <c>--check-vault</c>, which the Electron app uses, and of
-/// <c>tests/check-windows-vault-acl.ps1</c>.
+/// These are the rules of <c>keyshoal-chrome-host.exe --private-directory</c>
+/// and <c>--check-vault</c> (<c>crates/keyshoal-chrome-host/src/acl.rs</c>),
+/// and of <c>tests/check-windows-vault-acl.ps1</c>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static partial class VaultDirectory
@@ -27,7 +27,7 @@ public static partial class VaultDirectory
     /// <summary>
     /// <c>KEYSHOAL_DATA_DIR</c> (for tests and portable setups) or
     /// <c>%LOCALAPPDATA%\Keyshoal</c>. It must be an absolute path on a drive
-    /// letter, and not a drive root, as in <c>desktop/windows.js</c>.
+    /// letter, and not a drive root.
     /// </summary>
     public static string Resolve(string? configured, string? localAppData)
     {
@@ -109,7 +109,7 @@ public static partial class VaultDirectory
         }
     }
 
-    /// <summary>The check of <c>check_acl</c> and <c>private_path</c> in chrome-host-win.c.</summary>
+    /// <summary>The check of <c>acl::accepts</c> and <c>private_path</c> in crates/keyshoal-chrome-host.</summary>
     public static bool IsPrivate(FileSystemInfo item, SecurityIdentifier user, bool directory)
     {
         item.Refresh();

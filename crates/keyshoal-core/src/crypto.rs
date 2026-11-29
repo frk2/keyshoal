@@ -20,7 +20,7 @@ pub const MAC: usize = 32;
 /// Smallest sealed box: nonce, at least one byte, and the tag.
 pub const MIN_SEALED: usize = NONCE + 1 + AEAD_TAG;
 
-/// Argon2id v1.3 parameters, the same as the JS core: 64 MiB, 3 passes, 4 lanes.
+/// Argon2id v1.3 parameters (`docs/spec.md`): 64 MiB, 3 passes, 4 lanes.
 pub const ARGON2_M_KIB: u32 = 65_536;
 pub const ARGON2_T: u32 = 3;
 pub const ARGON2_P: u32 = 4;
