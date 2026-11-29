@@ -58,9 +58,11 @@ public final class KeyshoalNativeModule: Module {
 
         // Share and print sheets stay in the app on iOS, so going to the
         // background (home, app switch, device lock or sleep) always locks.
+        // Not on the serial vault queue: the core locks at once even while a
+        // KDF (unlock, create…) runs, and that call then fails with Locked.
         OnAppEntersBackground { [weak self] in
             guard let self else { return }
-            self.queue.async { self.lockNow() }
+            DispatchQueue.global(qos: .userInitiated).async { self.lockNow() }
         }
         OnDestroy { [weak self] in self?.lockNow() }
 
@@ -94,7 +96,7 @@ public final class KeyshoalNativeModule: Module {
             try wrap { try self.core().recover(recoveryKey: recoveryKey, newPassphrase: newPassphrase) }
             self.nearby?.wake()
         }.runOnQueue(queue)
-        AsyncFunction("lock") { () -> Void in self.lockNow() }.runOnQueue(queue)
+        AsyncFunction("lock") { () -> Void in self.lockNow() }.runOnQueue(DispatchQueue.global(qos: .userInitiated))
         // Android only: there, print and share sheets put the app in the background.
         Function("holdLock") { (_: Bool) in }
         AsyncFunction("deleteVault") { () throws in
@@ -214,6 +216,18 @@ public final class KeyshoalNativeModule: Module {
             UIPasteboard.general.setItems([["public.utf8-plain-text": text]],
                                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(30)])
         }.runOnQueue(.main)
+        AsyncFunction("writeCacheFile") { (name: String, base64: String) throws -> String in
+            guard let data = Data(base64Encoded: base64),
+                  let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                throw CoreError(code: "INPUT", description: "Keyshoal could not write the file.")
+            }
+            let dir = caches.appendingPathComponent("kit", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent((name as NSString).lastPathComponent)
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            return file.absoluteString
+        }
+        AsyncFunction("removeKitFiles") { () -> Void in removeCachedPdfs() }
         AsyncFunction("removeCacheFile") { (uri: String) -> Void in
             guard let url = URL(string: uri), url.isFileURL,
                   let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }

@@ -103,8 +103,12 @@ async function savePdf(device) {
     const menu = (await device.dump()).find(n => /Show roots/i.test(n.desc));
     if (menu) { await device.shell('input', 'tap', String(menu.cx), String(menu.cy)); await device.tapText(/^Downloads$/); }
   }
+  // The suggested name is the print job's name: it must not carry the PDF itself.
+  const suggested = (await device.waitFor('android:id/title', { scroll: false })).text;
+  assert(suggested === 'Keyshoal Emergency Kit.pdf', 'the print job is named after the file only');
   await device.clear('android:id/title');
   await device.shell('input', 'text', 'Keyshoal-Emergency-Kit.pdf');
+  await new Promise(r => setTimeout(r, 300));
   await device.hideKeyboard();
   await device.tap('android:id/button1', { scroll: false });
   await device.waitFor('kit-screen', { timeout: 30_000, scroll: false });

@@ -1,5 +1,5 @@
-// QR codes drawn from the `qrcode` package's matrix: as React Native views
-// (one view per horizontal run of dark modules) and as SVG for the kit PDF.
+// QR codes drawn from the `qrcode` package's matrix as React Native views:
+// one view per horizontal run of dark modules.
 import React, { useMemo } from 'react';
 import { View } from 'react-native';
 import QRCode from 'qrcode/lib/core/qrcode';
@@ -35,12 +35,4 @@ export function Qr({ value, size = 220, testID, accessibilityLabel }) {
       left: (x + quiet) * unit, top: (y + quiet) * unit, width: w * unit + 0.5, height: unit + 0.5,
     }} />)}
   </View>;
-}
-
-export function qrSvg(value, size = 150) {
-  const code = runs(value);
-  const quiet = 4;
-  const total = code.size + quiet * 2;
-  const path = code.runs.map(([x, y, w]) => `M${x + quiet} ${y + quiet}h${w}v1h-${w}z`).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
 }

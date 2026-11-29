@@ -50,6 +50,16 @@ export class Device {
       try {
         const xml = (await this.adb('exec-out', 'uiautomator', 'dump', '/dev/tty')).toString();
         const nodes = parse(xml);
+        // A loaded CI emulator can show "System UI isn't responding": wait for it.
+        if (nodes.some(n => /isn.t responding/i.test(n.text))) {
+          const wait = nodes.find(n => /^Wait$/i.test(n.text));
+          if (wait) {
+            console.log(`  ${this.serial}: dismissed a "not responding" dialog`);
+            await this.shell('input', 'tap', String(wait.cx), String(wait.cy));
+            await sleep(1000);
+            continue;
+          }
+        }
         if (nodes.length) return nodes;
       } catch { /* the window was changing */ }
       await sleep(300);

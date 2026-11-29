@@ -70,4 +70,8 @@ export const syncStatus = () => native.syncStatus();
 export const addLockListener = listener => module.addListener('onLock', listener);
 
 export const copy = text => native.copy(text);
+/** Writes base64 data to a file in the app's cache (for sharing) and returns its file:// URI. */
+export const writeCacheFile = (name, base64) => native.writeCacheFile(name, base64);
 export const removeCacheFile = uri => native.removeCacheFile(uri);
+/** Deletes every kit PDF the app wrote to its cache. */
+export const removeKitFiles = () => native.removeKitFiles();

@@ -55,7 +55,9 @@ function useRunner(generation) {
       // A lock came while this ran. If the core finished an unlock, create or
       // recover meanwhile, lock it again so it matches the screen.
       if (failure?.code === 'STALE') Keyshoal.lock().catch(() => {});
-      else if (version === generation.current) setError(message(failure));
+      // LOCKED: a lock cancelled the call (the core drops a KDF's result when
+      // a lock lands during it). The lock itself clears the screen; no error.
+      else if (failure?.code !== 'LOCKED' && version === generation.current) setError(message(failure));
     }
     finally { pending.current = false; setBusy(null); }
   }, [generation]);
@@ -85,6 +87,8 @@ function Vault() {
   const external = useRef(null);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
 
   const notify = useCallback(text => {
     clearTimeout(toastTimer.current);
@@ -129,25 +133,21 @@ function Vault() {
   }, [lock]);
 
   // Print and share sheets put the app in the background; keep the vault
-  // unlocked for them (sync still stops) unless they outlast the idle limit.
-  // On iOS they stay inside the app, so nothing changes there. The screen
-  // turning off still locks, and a lock closes the sheet (native side).
+  // unlocked for them (sync still stops) until the app is back in front, or
+  // lock if that took longer than the idle limit. On iOS they stay inside
+  // the app, so nothing changes there. The screen turning off still locks,
+  // and a lock closes the sheet (native side).
   const withExternal = useCallback(async work => {
     if (Platform.OS !== 'android') return work();
-    const started = Date.now();
-    const version = generation.current;
-    external.current = started;
+    external.current = Date.now();
     Keyshoal.holdLock(true);
     try { return await work(); }
-    finally {
-      Keyshoal.holdLock(false);
+    catch (failure) {
       external.current = null;
-      if (version === generation.current) {
-        if (Date.now() - started > IDLE_LOCK_MS) lock();
-        else { touch(); if (!pausedRef.current) Keyshoal.syncStart().catch(() => {}); }
-      }
+      Keyshoal.holdLock(false);
+      throw failure;
     }
-  }, [lock, touch]);
+  }, []);
 
   const opened = useCallback(async () => {
     const version = generation.current;
@@ -174,7 +174,17 @@ function Vault() {
     });
     const change = AppState.addEventListener('change', next => {
       if (next === 'background' && !external.current) lock();
-      if (next === 'active' && lastActive.current && Date.now() - lastActive.current > IDLE_LOCK_MS) lock();
+      if (next === 'active') {
+        const sheet = external.current;
+        external.current = null;
+        if (sheet) Keyshoal.removeKitFiles().catch(() => {});
+        if (lastActive.current && Date.now() - Math.max(lastActive.current, sheet ?? 0) > IDLE_LOCK_MS) lock();
+        else if (sheet && phaseRef.current === 'unlocked') {
+          // Sync stopped while the sheet was in front.
+          touch();
+          if (!pausedRef.current) Keyshoal.syncStart().catch(() => {});
+        }
+      }
     });
     // The native side locks on its own when the app goes to the background
     // or the screen turns off; clear every screen that may hold a secret.
@@ -183,7 +193,7 @@ function Vault() {
       setPhase(current => (current === 'unlocked' ? 'locked' : current));
     });
     return () => { change.remove(); locked.remove(); };
-  }, [lock, reset, setError]);
+  }, [lock, reset, setError, touch]);
 
   // While unlocked: poll sync status, and reload the list when sync brought changes.
   useEffect(() => {

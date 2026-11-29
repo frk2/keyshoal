@@ -164,6 +164,12 @@ class KeyshoalNativeModule : Module() {
     OnActivityEntersForeground {
       protectWindow()
       expireClip()
+      // Back from the print or share screen: the hold ends here, not when its
+      // promise resolves (print resolves as soon as the dialog is asked for).
+      if (holding) {
+        holding = false
+        main.removeCallbacks(holdWatch)
+      }
     }
     OnActivityEntersBackground { if (holding) nearby?.stop() else lockNow() }
     OnDestroy {
@@ -292,7 +298,14 @@ class KeyshoalNativeModule : Module() {
 
     // --- Device helpers --------------------------------------------------------
     AsyncFunction("copy") { text: String -> copy(text) }.runOnQueue(Queues.MAIN)
+    AsyncFunction("writeCacheFile") { name: String, base64: String ->
+      val dir = File(context.cacheDir, "kit").apply { mkdirs() }
+      val file = File(dir, File(name).name)
+      file.writeBytes(android.util.Base64.decode(base64, android.util.Base64.DEFAULT))
+      Uri.fromFile(file).toString()
+    }
     AsyncFunction("removeCacheFile") { uri: String -> removeCacheFile(uri) }
+    AsyncFunction("removeKitFiles") { removeCachedPdfs() }
   }
 
   /** Copies a secret, marked sensitive, and clears it after 30 s unless something else was copied. */
