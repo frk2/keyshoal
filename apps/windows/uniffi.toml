@@ -1,0 +1,5 @@
+# Options for uniffi-bindgen-cs v0.12.0+v0.32.0 (see docs/windows.md).
+[bindings.csharp]
+namespace = "Keyshoal.Ffi"
+cdylib_name = "keyshoal_ffi"
+access_modifier = "public"

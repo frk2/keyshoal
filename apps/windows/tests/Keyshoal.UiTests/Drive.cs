@@ -1,0 +1,138 @@
+using FlaUI.Core.Definitions;
+using static Keyshoal.UiTests.Flows;
+
+namespace Keyshoal.UiTests;
+
+/// <summary>
+/// <c>Keyshoal.UiTests drive -pid &lt;pid&gt; -name &lt;name&gt; [-evidence &lt;dir&gt;] &lt;command&gt; [args]</c>:
+/// one step on a running app, for tests/chrome-smoke-winui.mjs. A value
+/// comes back on the last line as <c>result: …</c>.
+/// </summary>
+internal static class Drive
+{
+    public static int Run(string[] args)
+    {
+        int? pid = null;
+        var name = "app";
+        var evidence = Path.Combine(Path.GetTempPath(), "ks-drive");
+        var rest = new List<string>();
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "-pid":
+                    pid = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                case "-name":
+                    name = args[++i];
+                    break;
+                case "-evidence":
+                    evidence = args[++i];
+                    break;
+                default:
+                    rest.Add(args[i]);
+                    break;
+            }
+        }
+        if (pid is null || rest.Count == 0)
+        {
+            Console.Error.WriteLine("Usage: Keyshoal.UiTests drive -pid <pid> [-name <name>] <command> [args]");
+            return 2;
+        }
+        Directory.CreateDirectory(Path.Combine(evidence, "logs"));
+        var context = new TestContext(Environment.ProcessPath ?? "", evidence, Path.GetTempPath());
+        var s = AppSession.Attach(context, name, pid.Value);
+        try
+        {
+            var result = Step(s, rest[0], rest.Skip(1).ToArray());
+            Console.WriteLine("result: " + result);
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"drive {rest[0]} failed: {error.Message}");
+            try
+            {
+                SafeCapture.Screen(Path.Combine(evidence, $"failed-drive-{name}-{rest[0]}.png"));
+            }
+            catch (Exception)
+            {
+            }
+            return 1;
+        }
+        finally
+        {
+            if (rest[0] != "close")
+            {
+                s.Detach();
+            }
+        }
+    }
+
+    private static string Step(AppSession s, string command, string[] a)
+    {
+        switch (command)
+        {
+            case "create-vault":
+                PassKitCheck(s, CreateVault(s));
+                return "";
+            case "pause-sync":
+                SetPaused(s, true);
+                return "";
+            case "resume-sync":
+                SetPaused(s, false);
+                return "";
+            case "wait-status":
+                s.WaitStatus(a[0], TimeSpan.FromSeconds(90));
+                return s.SyncStatus();
+            case "add-login":
+                AddLogin(s, a[0], a[1], a[2], a[3]);
+                return "";
+            case "edit-login":
+                EditLogin(s, a[0], a[1], a[2]);
+                return "";
+            case "wait-login":
+                s.Nav("Logins");
+                s.WaitUntil(() => s.Logins().Contains(a[0]), $"login '{a[0]}'", TimeSpan.FromSeconds(90));
+                return "";
+            case "setup-code":
+                var code = SetupCode(s);
+                s.Click("ShowSetupCode");
+                return code;
+            case "join":
+                Join(s, a[0]);
+                return "";
+            case "resolve":
+                s.Nav("Logins");
+                var conflicted = s.Until(() => s.Logins().FirstOrDefault(n => n.EndsWith(", conflict", StringComparison.Ordinal)),
+                    TimeSpan.FromSeconds(60), "a conflicted login");
+                s.SelectLogin(conflicted);
+                s.Find("ConflictInfo");
+                for (var n = 1; n <= 4; n++)
+                {
+                    if (s.TryFind("VersionTitle" + n) is { } title && AppSession.Read(title) == a[0])
+                    {
+                        s.Click("KeepVersion" + n);
+                        s.WaitText("DetailTitle", a[0]);
+                        return "";
+                    }
+                }
+                throw new CheckFailed($"No version titled '{a[0]}'.");
+            case "delete-login":
+                s.Nav("Logins");
+                s.SelectLogin(a[0]);
+                s.Click("DeleteLogin");
+                s.ClickName("Delete login", ControlType.Button);
+                s.WaitUntil(() => !s.Logins().Contains(a[0]), $"'{a[0]}' to be deleted");
+                return "";
+            case "lock":
+                Lock(s);
+                return "";
+            case "close":
+                s.Close();
+                return "";
+            default:
+                throw new CheckFailed("Unknown drive command " + command);
+        }
+    }
+}
