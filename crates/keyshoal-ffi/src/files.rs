@@ -10,7 +10,7 @@
 //! `keyshoal-v3.keys.pending`; [`Files::settle`] finishes or discards that
 //! step after a crash.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -52,13 +52,28 @@ impl Files {
         self.path(STORE).exists() || self.path(KEYS).exists()
     }
 
+    /// Opens a vault file without following a symbolic link (`O_NOFOLLOW` on
+    /// Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and refuses anything
+    /// but a regular file.
     fn read(&self, name: &str, max: usize) -> io::Result<Option<Vec<u8>>> {
-        let file = match File::open(self.path(name)) {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+        let file = match options.open(self.path(name)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            #[cfg(unix)]
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(not_regular()),
             Err(error) => return Err(error),
         };
-        if file.metadata()?.len() > max as u64 {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(not_regular());
+        }
+        if meta.len() > max as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "The vault file is too large.",
@@ -175,6 +190,13 @@ impl Files {
     }
 }
 
+fn not_regular() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "A vault file is a link or not a regular file.",
+    )
+}
+
 fn private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -205,7 +227,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
+    fs::File::open(dir)?.sync_all()?;
     let _ = dir;
     Ok(())
 }

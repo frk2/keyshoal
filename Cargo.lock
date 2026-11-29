@@ -676,6 +676,7 @@ dependencies = [
  "getrandom",
  "keyshoal-core",
  "keyshoal-net",
+ "libc",
  "tempfile",
  "thiserror",
  "uniffi",
