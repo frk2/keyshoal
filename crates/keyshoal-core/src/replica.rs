@@ -155,7 +155,14 @@ impl Replica {
                 continue;
             }
             let meta = match visible {
-                Some(event) => record::open_catalogue(&self.keys, record, event.catalogue_box())?,
+                // One damaged record must not hide every other login: it is
+                // listed as damaged, so the user can delete it.
+                Some(event) => record::open_catalogue(&self.keys, record, event.catalogue_box())
+                    .unwrap_or_else(|_| Catalogue {
+                        title: "Damaged login".into(),
+                        origin: String::new(),
+                        username: String::new(),
+                    }),
                 None => Catalogue {
                     title: "Deleted login".into(),
                     origin: String::new(),
@@ -468,7 +475,8 @@ impl Replica {
 
     /// Every current, non-deleted version of every login, for recovery.
     /// Each side of a conflict becomes its own login, with "(version N)" added
-    /// to its title.
+    /// to its title. A version that does not open is skipped, so one damaged
+    /// record cannot block a rotation.
     pub fn current_logins(&self) -> Result<Vec<LoginFields>> {
         let mut out = Vec::new();
         for (record, heads) in self.journal.heads() {
@@ -478,7 +486,12 @@ impl Replica {
                 .filter(|event| !event.is_deletion())
                 .collect();
             for (index, event) in live.iter().enumerate() {
-                let meta = record::open_catalogue(&self.keys, record, event.catalogue_box())?;
+                let (Ok(meta), Ok(password)) = (
+                    record::open_catalogue(&self.keys, record, event.catalogue_box()),
+                    record::open_password(&self.keys, record, event.password_box()),
+                ) else {
+                    continue;
+                };
                 let suffix = if live.len() > 1 {
                     format!(" (version {})", index + 1)
                 } else {
@@ -497,7 +510,7 @@ impl Replica {
                     title,
                     origin: meta.origin,
                     username: meta.username,
-                    password: record::open_password(&self.keys, record, event.password_box())?,
+                    password,
                 });
             }
         }

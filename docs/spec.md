@@ -163,6 +163,9 @@ password box    = Seal(K_password,  L("record/password")  ‖ vault ID ‖ recor
   canonical form.
 - Listing, merging and sync never open a password box. Only an explicit reveal
   or fill opens one.
+- A record whose catalogue box does not open is listed as "Damaged login",
+  with an empty origin, so it can be deleted and never fills. Rotation skips
+  a version that does not open.
 
 ## Vault settings
 
