@@ -320,6 +320,8 @@ fn lan_starts_and_stops() {
     app.create(PASS.into(), "Home".into()).unwrap();
     app.lan_start().unwrap();
     assert!(app.sync_status().lan_running);
+    app.lan_sync_now();
     app.lan_stop();
+    app.lan_sync_now();
     assert!(!app.sync_status().lan_running);
 }

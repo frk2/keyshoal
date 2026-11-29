@@ -906,6 +906,12 @@ impl Keyshoal {
         }
     }
 
+    /// Syncs with the LAN neighbours now instead of at the next tick, for a
+    /// "Sync now" button. Does nothing when the LAN transport is not running.
+    pub fn lan_sync_now(&self) {
+        self.changed();
+    }
+
     pub fn lan_stop(&self) {
         let lan = self.lan.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(lan) = lan {
