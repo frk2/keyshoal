@@ -6,10 +6,10 @@
 # The recovery key is copied from the screen into Maestro's memory while it
 # is shown, then hidden again; kit screenshots show it hidden. Maestro's
 # console lines for typed text are filtered out of the saved log, and its
-# debug output is not kept.
+# debug output is not kept. The keyboard is closed by tapping a screen's own
+# text: Maestro's hideKeyboard can tap the app's buttons on iOS.
 appId: app.keyshoal.vault
 env:
-  OUT: build/ios-evidence
   PASS_1: fixture-passphrase-one
   PASS_2: fixture-passphrase-two
   PASS_3: fixture-passphrase-three
@@ -33,7 +33,8 @@ env:
 - tapOn:
     id: create-confirm
 - inputText: ${PASS_1}
-- hideKeyboard
+- tapOn:
+    text: ".*Choose a passphrase you can remember.*"
 - takeScreenshot: ${OUT}/ios-02-create
 - tapOn:
     id: create-submit
@@ -128,7 +129,8 @@ env:
     visible:
       id: check-matched
     timeout: 10000
-- hideKeyboard
+- tapOn:
+    text: "Type groups .*"
 - tapOn:
     id: check-finish
 - extendedWaitUntil:
@@ -152,7 +154,6 @@ env:
 - tapOn:
     id: editor-password
 - inputText: Fixture-Password-1
-- hideKeyboard
 - tapOn:
     id: editor-save
 - extendedWaitUntil:
@@ -196,7 +197,8 @@ env:
     visible:
       text: Wrong passphrase.
     timeout: 30000
-- hideKeyboard
+- tapOn:
+    text: "Your vault on this device"
 - takeScreenshot: ${OUT}/ios-14-unlock-wrong
 - tapOn:
     id: unlock-pass
@@ -222,7 +224,8 @@ env:
 - tapOn:
     id: change-confirm
 - inputText: ${PASS_2}
-- hideKeyboard
+- tapOn:
+    text: ".*Your other devices get the new passphrase.*"
 - takeScreenshot: ${OUT}/ios-15-change-passphrase
 - tapOn:
     id: change-submit
@@ -267,7 +270,8 @@ env:
 - tapOn:
     id: forgot-confirm
 - inputText: ${PASS_3}
-- hideKeyboard
+- tapOn:
+    text: "Type the recovery key .*"
 - takeScreenshot: ${OUT}/ios-16-forgot
 - tapOn:
     id: forgot-submit
@@ -295,7 +299,8 @@ env:
 - tapOn:
     id: delete-confirm
 - inputText: delete
-- hideKeyboard
+- tapOn:
+    text: "Without another device.*"
 - takeScreenshot: ${OUT}/ios-18-delete
 - tapOn:
     id: delete-submit
