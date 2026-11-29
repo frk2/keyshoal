@@ -1,0 +1,314 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using FlaUI.Core;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Capturing;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using FlaUI.UIA3;
+using Application = FlaUI.Core.Application;
+
+namespace Keyshoal.UiTests;
+
+/// <summary>Test failure with a message for the log.</summary>
+internal sealed class CheckFailed(string message) : Exception(message);
+
+/// <summary>Where the packaged app is and where evidence goes.</summary>
+internal sealed record TestContext(string AppExe, string Evidence, string Work)
+{
+    public string AppDir => Path.GetDirectoryName(AppExe)!;
+    public string ChromeHost => Path.Combine(AppDir, "chrome", "keyshoal-chrome-host.exe");
+}
+
+/// <summary>
+/// One running Keyshoal window with its own vault folder, driven through
+/// UI Automation the way a person or a screen reader would.
+/// </summary>
+internal sealed class AppSession : IDisposable
+{
+    public const string Pass = "Synthetic automation fixture only";
+    public const string NewPass = "Synthetic replacement fixture";
+    public static readonly TimeSpan Wait = TimeSpan.FromSeconds(20);
+
+    private static readonly UIA3Automation Automation = new();
+    private readonly TestContext context;
+    private Application? app;
+
+    public AppSession(TestContext context, string name, string? dataDir = null, IDictionary<string, string>? env = null)
+    {
+        this.context = context;
+        Name = name;
+        DataDir = dataDir ?? Path.Combine(context.Work, name, "Keyshoal");
+        Directory.CreateDirectory(Path.GetDirectoryName(DataDir)!);
+        LogFile = Path.Combine(context.Evidence, "logs", name + ".log");
+        Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
+        Env = env is null ? new Dictionary<string, string>() : new Dictionary<string, string>(env);
+        Start();
+    }
+
+    public string Name { get; }
+    public string DataDir { get; }
+    public string LogFile { get; }
+    public Dictionary<string, string> Env { get; }
+    public Window Window { get; private set; } = null!;
+    public int ProcessId => app!.ProcessId;
+    public nint Handle => Window.Properties.NativeWindowHandle.Value;
+
+    public void Start()
+    {
+        var info = new ProcessStartInfo(context.AppExe) { UseShellExecute = false, WorkingDirectory = context.AppDir };
+        info.Environment["KEYSHOAL_DATA_DIR"] = DataDir;
+        info.Environment["KEYSHOAL_LOG"] = LogFile;
+        foreach (var (key, value) in Env)
+        {
+            info.Environment[key] = value;
+        }
+        app = Application.Launch(info);
+        Window = app.GetMainWindow(Automation, TimeSpan.FromSeconds(40))
+            ?? throw new CheckFailed($"{Name}: the Keyshoal window did not appear.");
+        Log($"started pid {app.ProcessId}");
+    }
+
+    public void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {Name}: {message}");
+
+    // --- Finding -----------------------------------------------------------
+
+    public AutomationElement? TryFind(string automationId) =>
+        Window.FindFirstDescendant(cf => cf.ByAutomationId(automationId));
+
+    public AutomationElement Find(string automationId, TimeSpan? timeout = null)
+    {
+        return Until(() => TryFind(automationId), timeout, $"element '{automationId}'");
+    }
+
+    public AutomationElement FindByName(string name, ControlType? type = null, TimeSpan? timeout = null)
+    {
+        return Until(() => Window.FindFirstDescendant(cf =>
+            type is { } t ? cf.ByName(name).And(cf.ByControlType(t)) : cf.ByName(name)), timeout, $"element named '{name}'");
+    }
+
+    public T Until<T>(Func<T?> probe, TimeSpan? timeout, string what) where T : class
+    {
+        var deadline = DateTime.UtcNow + (timeout ?? Wait);
+        Exception? last = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (probe() is { } found)
+                {
+                    return found;
+                }
+            }
+            catch (Exception error) when (error is not CheckFailed)
+            {
+                last = error;
+            }
+            Thread.Sleep(150);
+        }
+        CheckCrash();
+        throw new CheckFailed($"{Name}: timed out waiting for {what}{(last is null ? "" : " (" + last.Message + ")")}");
+    }
+
+    public void WaitUntil(Func<bool> condition, string what, TimeSpan? timeout = null) =>
+        Until(() => condition() ? (object)true : null, timeout, what);
+
+    public void Gone(string automationId, TimeSpan? timeout = null) =>
+        WaitUntil(() => TryFind(automationId) is null, $"'{automationId}' to go away", timeout);
+
+    /// <summary>Throws if the app logged an unhandled exception or exited.</summary>
+    public void CheckCrash()
+    {
+        if (File.Exists(LogFile) && File.ReadAllText(LogFile).Contains("Unhandled", StringComparison.Ordinal))
+        {
+            throw new CheckFailed($"{Name}: the app logged an unhandled exception; see {LogFile}.");
+        }
+        if (app is { HasExited: true })
+        {
+            throw new CheckFailed($"{Name}: the app exited with code {app.ExitCode}.");
+        }
+    }
+
+    // --- Acting ------------------------------------------------------------
+
+    public void Front()
+    {
+        try
+        {
+            Window.SetForeground();
+        }
+        catch (Exception)
+        {
+            Window.Focus();
+        }
+        Thread.Sleep(150);
+    }
+
+    public void Click(string automationId)
+    {
+        var element = Find(automationId);
+        WaitUntil(() => element.IsEnabled, $"'{automationId}' to be enabled");
+        Invoke(element);
+    }
+
+    public void ClickName(string name, ControlType? type = null) => Invoke(FindByName(name, type));
+
+    public static void Invoke(AutomationElement element)
+    {
+        if (element.Patterns.Invoke.PatternOrDefault is { } invoke)
+        {
+            invoke.Invoke();
+        }
+        else if (element.Patterns.SelectionItem.PatternOrDefault is { } item)
+        {
+            item.Select();
+        }
+        else if (element.Patterns.Toggle.PatternOrDefault is { } toggle)
+        {
+            toggle.Toggle();
+        }
+        else
+        {
+            element.Click();
+        }
+        Thread.Sleep(120);
+    }
+
+    public void SetText(string automationId, string text)
+    {
+        var element = Find(automationId);
+        if (element.Patterns.Value.PatternOrDefault is { } value && !value.IsReadOnly.Value)
+        {
+            value.SetValue(text);
+        }
+        else
+        {
+            TypeInto(element, text);
+        }
+        Thread.Sleep(80);
+    }
+
+    /// <summary>Password boxes take keystrokes only.</summary>
+    public void TypeSecret(string automationId, string text) => TypeInto(Find(automationId), text);
+
+    private void TypeInto(AutomationElement element, string text)
+    {
+        Front();
+        element.Focus();
+        element.Click();
+        Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+        Keyboard.Press(VirtualKeyShort.DELETE);
+        Keyboard.Type(text);
+        Thread.Sleep(100);
+    }
+
+    public string Text(string automationId) => Read(Find(automationId));
+
+    public static string Read(AutomationElement element)
+    {
+        if (element.Patterns.Value.PatternOrDefault is { } value)
+        {
+            return value.Value.Value ?? "";
+        }
+        return element.Name ?? "";
+    }
+
+    public void WaitText(string automationId, string contains, TimeSpan? timeout = null) =>
+        WaitUntil(() => TryFind(automationId) is { } e && Read(e).Contains(contains, StringComparison.Ordinal),
+            $"'{automationId}' to show '{contains}'", timeout);
+
+    // --- Screens -------------------------------------------------------------
+
+    public string SyncStatus() => TryFind("SyncStatusText")?.Name ?? "";
+
+    public void WaitStatus(string contains, TimeSpan? timeout = null) =>
+        WaitUntil(() => SyncStatus().Contains(contains, StringComparison.Ordinal), $"sync status '{contains}' (now '{SyncStatus()}')", timeout);
+
+    public void Nav(string page)
+    {
+        var id = page switch { "Logins" => "NavLogins", "Devices" => "NavDevices", "Lock" => "NavLock", _ => null };
+        var element = id is null
+            ? Until(() => Window.FindFirstDescendant(cf => cf.ByName(page).And(cf.ByControlType(ControlType.ListItem))), null, page)
+            : Find(id);
+        Invoke(element);
+    }
+
+    public IReadOnlyList<string> Logins()
+    {
+        var list = Find("LoginList");
+        return list.FindAllChildren(cf => cf.ByControlType(ControlType.ListItem)).Select(i => i.Name).ToList();
+    }
+
+    public void SelectLogin(string name)
+    {
+        var item = Until(() => Find("LoginList").FindFirstChild(cf => cf.ByName(name)), null, $"login '{name}' in the list");
+        item.Patterns.SelectionItem.Pattern.Select();
+        Thread.Sleep(150);
+    }
+
+    // --- Evidence ------------------------------------------------------------
+
+    /// <summary>
+    /// A PNG of the window. Elements in <paramref name="redact"/> hold random
+    /// secrets (recovery key, setup code) and are painted over before saving.
+    /// </summary>
+    public void Shot(string file, params AutomationElement?[] redact)
+    {
+        Front();
+        Thread.Sleep(350);
+        var window = Window.BoundingRectangle;
+        using var image = Capture.Rectangle(window);
+        var bitmap = image.Bitmap;
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            foreach (var element in redact)
+            {
+                if (element is null)
+                {
+                    continue;
+                }
+                var r = element.BoundingRectangle;
+                r.Offset(-window.X, -window.Y);
+                g.FillRectangle(Brushes.DimGray, r);
+                using var font = new Font("Segoe UI", 9);
+                g.DrawString("redacted", font, Brushes.White, r.X + 4, r.Y + 2);
+            }
+        }
+        var path = Path.Combine(context.Evidence, file);
+        bitmap.Save(path, ImageFormat.Png);
+        Log("screenshot " + file);
+    }
+
+    public void Close()
+    {
+        if (app is null)
+        {
+            return;
+        }
+        try
+        {
+            app.Close();
+            if (!app.WaitWhileMainHandleIsMissing(TimeSpan.FromMilliseconds(10)))
+            {
+            }
+            var process = Process.GetProcessById(app.ProcessId);
+            if (!process.WaitForExit(8000))
+            {
+                process.Kill();
+            }
+        }
+        catch (ArgumentException)
+        {
+            // Already gone.
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        app.Dispose();
+        app = null;
+    }
+
+    public void Dispose() => Close();
+}

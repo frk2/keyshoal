@@ -33,3 +33,7 @@ Thumbs.db
 credentials.json
 .playwright-cli/
 /target/
+
+# .NET build output (apps/windows)
+bin/
+obj/
