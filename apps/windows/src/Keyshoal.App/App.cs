@@ -23,7 +23,9 @@ internal sealed partial class App : Application, IXamlMetadataProvider
     public App(AppInstance instance)
     {
         this.instance = instance;
-        UnhandledException += (_, e) => Log("Unhandled: " + e.Exception);
+        UnhandledException += (_, e) => Log("Unhandled (XAML): " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("Unhandled (domain): " + e.ExceptionObject);
+        TaskScheduler.UnobservedTaskException += (_, e) => Log("Unhandled (task): " + e.Exception);
     }
 
     public IXamlType GetXamlType(Type type) => provider.GetXamlType(type);
@@ -34,6 +36,7 @@ internal sealed partial class App : Application, IXamlMetadataProvider
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        Log("launched");
         Resources.MergedDictionaries.Add(new XamlControlsResources());
         var controller = new AppController(DispatcherQueue.GetForCurrentThread());
         controller.Open(Path.Combine(AppContext.BaseDirectory, "chrome", "keyshoal-chrome-host.exe"));
@@ -71,6 +74,19 @@ internal static class Program
     /// </summary>
     [STAThread]
     private static int Main()
+    {
+        try
+        {
+            return Run();
+        }
+        catch (Exception error)
+        {
+            App.Log("Unhandled (main): " + error);
+            throw;
+        }
+    }
+
+    private static int Run()
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var folder = Environment.GetEnvironmentVariable("KEYSHOAL_DATA_DIR") ??

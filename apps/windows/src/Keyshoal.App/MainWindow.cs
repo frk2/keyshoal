@@ -51,9 +51,12 @@ internal sealed class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "keyshoal.ico"));
-        var scale = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary) is { } area
-            ? Math.Clamp(area.WorkArea.Width / 1280.0, 0.8, 1.6) : 1.0;
-        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(1180 * scale), (int)(760 * scale)));
+        // 1180 x 760 device-independent pixels, within 90% of the work area.
+        var scale = Native.GetDpiForWindow(Handle) / 96.0;
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var width = Math.Min((int)(1180 * scale), (int)(area.Width * 0.9));
+        var height = Math.Min((int)(760 * scale), (int)(area.Height * 0.9));
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
         statusPanel = Ui.Row(6, statusDot, statusText);
         statusPanel.VerticalAlignment = VerticalAlignment.Center;
@@ -128,6 +131,7 @@ internal sealed class MainWindow : Window
 
     public void Show(UIElement content)
     {
+        App.Log("show " + (content as FrameworkElement)?.Tag);
         if (content is not FrameworkElement { Tag: Shell })
         {
             shell?.Detach();

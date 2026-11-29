@@ -138,7 +138,9 @@ internal sealed class AppController : IDisposable
     public async Task<EmergencyKit> CreateAsync(string passphrase, string name)
     {
         var vault = Require();
+        App.Log("create: start");
         var kit = await Task.Run(() => vault.Create(passphrase, name));
+        App.Log("create: done");
         Opened();
         return kit;
     }
@@ -203,6 +205,7 @@ internal sealed class AppController : IDisposable
 
     private void Opened()
     {
+        App.Log("opened");
         Touch();
         if (!SyncPaused)
         {
@@ -231,10 +234,13 @@ internal sealed class AppController : IDisposable
     {
         try
         {
+            App.Log("lan: start");
             Vault?.LanStart();
+            App.Log("lan: started");
         }
-        catch (KeyshoalException)
+        catch (KeyshoalException error)
         {
+            App.Log("lan: " + error.Message);
             // sync_status reports Unavailable.
         }
     }

@@ -33,6 +33,9 @@ internal sealed class AppSession : IDisposable
     public static readonly TimeSpan Wait = TimeSpan.FromSeconds(20);
 
     private static readonly UIA3Automation Automation = new();
+
+    /// <summary>Sessions of the running scenario, for the failure report.</summary>
+    public static readonly List<AppSession> Started = [];
     private readonly TestContext context;
     private Application? app;
 
@@ -45,6 +48,7 @@ internal sealed class AppSession : IDisposable
         LogFile = Path.Combine(context.Evidence, "logs", name + ".log");
         Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
         Env = env is null ? new Dictionary<string, string>() : new Dictionary<string, string>(env);
+        Started.Add(this);
         Start();
     }
 
@@ -170,6 +174,7 @@ internal sealed class AppSession : IDisposable
 
     public void Click(string automationId)
     {
+        Log("click " + automationId);
         var element = Find(automationId);
         WaitUntil(() => element.IsEnabled, $"'{automationId}' to be enabled");
         Invoke(element);
@@ -200,6 +205,7 @@ internal sealed class AppSession : IDisposable
 
     public void SetText(string automationId, string text)
     {
+        Log("set " + automationId);
         var element = Find(automationId);
         if (element.Patterns.Value.PatternOrDefault is { } value && !value.IsReadOnly.Value)
         {
@@ -213,7 +219,11 @@ internal sealed class AppSession : IDisposable
     }
 
     /// <summary>Password boxes take keystrokes only.</summary>
-    public void TypeSecret(string automationId, string text) => TypeInto(Find(automationId), text);
+    public void TypeSecret(string automationId, string text)
+    {
+        Log("type into " + automationId);
+        TypeInto(Find(automationId), text);
+    }
 
     private void TypeInto(AutomationElement element, string text)
     {
@@ -309,27 +319,47 @@ internal sealed class AppSession : IDisposable
         {
             return;
         }
+        var pid = app.ProcessId;
         try
         {
-            app.Close();
-            if (!app.WaitWhileMainHandleIsMissing(TimeSpan.FromMilliseconds(10)))
+            using var process = Process.GetProcessById(pid);
+            if (!process.HasExited)
             {
+                process.CloseMainWindow();
+                if (!process.WaitForExit(8000))
+                {
+                    process.Kill();
+                    process.WaitForExit(5000);
+                }
             }
-            var process = Process.GetProcessById(app.ProcessId);
-            if (!process.WaitForExit(8000))
+            else
             {
-                process.Kill();
+                Log($"had already exited with code {process.ExitCode}");
             }
         }
-        catch (ArgumentException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            // Already gone.
-        }
-        catch (InvalidOperationException)
-        {
+            Log("had already exited");
         }
         app.Dispose();
         app = null;
+    }
+
+    /// <summary>For a failed scenario: is the app still running, and what did it log?</summary>
+    public void Report()
+    {
+        try
+        {
+            Log(app is null ? "closed" : app.HasExited ? $"EXITED with code {app.ExitCode}" : "still running");
+        }
+        catch (Exception error)
+        {
+            Log("state unknown: " + error.Message);
+        }
+        if (File.Exists(LogFile))
+        {
+            Console.WriteLine(File.ReadAllText(LogFile));
+        }
     }
 
     public void Dispose() => Close();

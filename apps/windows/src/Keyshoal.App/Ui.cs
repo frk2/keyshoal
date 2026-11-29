@@ -30,7 +30,15 @@ internal static class Ui
         return element;
     }
 
-    public static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+    public static Brush Brush(string key)
+    {
+        if (Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush)
+        {
+            return brush;
+        }
+        App.Log("Missing theme brush " + key);
+        return new SolidColorBrush(Microsoft.UI.Colors.Gray);
+    }
 
     public static TextBlock Text(string text, string style = "BodyTextBlockStyle", bool wrap = true)
     {

@@ -33,7 +33,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\keyshoal.ico" CopyToOutputDirectory="PreserveNewest" />
-    <!-- From cargo build -p keyshoal-ffi -features lan -release -target x86_64-pc-windows-msvc (scripts/build.ps1). -->
+    <!-- From the cargo build of keyshoal-ffi for x86_64-pc-windows-msvc in scripts/build.ps1. -->
     <None Include="$(KeyshoalFfiDll)" Condition="Exists('$(KeyshoalFfiDll)')"
           Link="keyshoal_ffi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

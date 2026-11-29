@@ -66,6 +66,9 @@ internal static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetForegroundWindow(nint hwnd);
 
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDpiForWindow(nint hwnd);
+
     /// <summary>Replaces the window procedure; returns the previous one for <see cref="CallPrevious"/>.</summary>
     public static nint Subclass(nint hwnd, WndProc proc) =>
         SetWindowLongPtr(hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(proc));

@@ -74,6 +74,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement OpenError(string message, string? dir)
     {
+        App.Log("view OpenError");
         var panel = Ui.Stack(12,
             Ui.Heading("Keyshoal can't open your vault"),
             Ui.Text(message).Id("OpenError"),
@@ -83,6 +84,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement Welcome()
     {
+        App.Log("view Welcome");
         var panel = Ui.Stack(12,
             Ui.Heading("Welcome to Keyshoal"),
             Ui.Text("Keyshoal keeps your website logins in an encrypted vault on this PC and syncs it with your other devices on the same network. There is no account and no cloud."),
@@ -94,6 +96,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement Create()
     {
+        App.Log("view Create");
         var name = Ui.TextBox("Vault name", "VaultName");
         name.Text = "Personal vault";
         var passphrase = Ui.Password("Passphrase", "NewPassphrase");
@@ -128,6 +131,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement Join()
     {
+        App.Log("view Join");
         var code = Ui.TextBox("Setup code", "SetupCode", "Paste the setup code from your other device");
         code.AcceptsReturn = false;
         code.TextWrapping = TextWrapping.Wrap;
@@ -157,6 +161,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement Unlock()
     {
+        App.Log("view Unlock");
         var passphrase = Ui.Password("Passphrase", "UnlockPassphrase");
         var message = Ui.Message("UnlockError");
         StackPanel? form = null;
@@ -194,6 +199,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement Recover()
     {
+        App.Log("view Recover");
         var key = Ui.TextBox("Recovery key", "RecoveryKey", "XXXX-XXXX-XXXX-…");
         key.FontFamily = Ui.Mono;
         key.CharacterCasing = CharacterCasing.Upper;
@@ -229,6 +235,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
 
     public UIElement DeleteVault()
     {
+        App.Log("view DeleteVault");
         var confirm = Ui.TextBox("Type delete to confirm", "DeleteConfirm");
         var message = Ui.Message("DeleteError");
         var delete = Ui.Button("Delete vault", (_, _) => { }, id: "DeleteVault");

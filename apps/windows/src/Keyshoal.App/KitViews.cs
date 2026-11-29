@@ -22,6 +22,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
 {
     public UIElement Kit(EmergencyKit kit, KitMode mode, string? notice = null)
     {
+        App.Log("kit view " + mode);
         var message = Ui.Message("KitMessage");
         if (notice is not null)
         {

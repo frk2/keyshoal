@@ -66,6 +66,10 @@ internal static class Program
                 failed.Add(name);
                 Console.WriteLine($"=== {name} FAILED after {clock.Elapsed.TotalSeconds:F0} s: {error.Message}");
                 Console.WriteLine(error.StackTrace);
+                foreach (var session in AppSession.Started)
+                {
+                    session.Report();
+                }
                 try
                 {
                     FlaUI.Core.Capturing.Capture.Screen().ToFile(Path.Combine(evidence, $"failed-{name}.png"));
@@ -74,6 +78,7 @@ internal static class Program
                 {
                 }
             }
+            AppSession.Started.Clear();
             KillLeftovers();
         }
         Console.WriteLine(failed.Count == 0 ? "All UI scenarios passed." : "Failed: " + string.Join(", ", failed));

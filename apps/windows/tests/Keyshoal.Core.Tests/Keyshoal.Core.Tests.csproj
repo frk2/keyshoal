@@ -13,7 +13,7 @@
     <ProjectReference Include="..\..\src\Keyshoal.Core\Keyshoal.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- keyshoal_ffi.dll (Windows) or libkeyshoal_ffi.so (Linux), from cargo build -p keyshoal-ffi --features lan --release (on Windows with --target x86_64-pc-windows-msvc). -->
+    <!-- keyshoal_ffi.dll (Windows) or libkeyshoal_ffi.so (Linux): cargo build of keyshoal-ffi with the lan feature, in release (see docs/windows.md). -->
     <None Include="$(KeyshoalRepoRoot)/target/x86_64-pc-windows-msvc/release/keyshoal_ffi.dll" Condition="Exists('$(KeyshoalRepoRoot)/target/x86_64-pc-windows-msvc/release/keyshoal_ffi.dll')" CopyToOutputDirectory="PreserveNewest" Link="keyshoal_ffi.dll" />
     <None Include="$(KeyshoalRepoRoot)/target/release/libkeyshoal_ffi.so" Condition="Exists('$(KeyshoalRepoRoot)/target/release/libkeyshoal_ffi.so')" CopyToOutputDirectory="PreserveNewest" Link="libkeyshoal_ffi.so" />
   </ItemGroup>
