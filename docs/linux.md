@@ -1,21 +1,38 @@
 # Linux installation
 
-The archive contains a portable, unsigned Linux executable and Chrome companion. Use the artifact from a successful review build and check its SHA-256 digest. Keep the application up to date because Electron security fixes are delivered with each new build.
+Each review build publishes two Linux x64 files with their SHA-256 digests in `SHA256SUMS`:
 
-## Ubuntu with restricted user namespaces
+- `keyshoal_VERSION_amd64.deb` for Ubuntu and Debian. Use this on Ubuntu 23.10 and later.
+- `keyshoal-linux-x64.tar.xz`, a portable folder for distributions that allow Chromium's unprivileged user namespace sandbox.
 
-Ubuntu hosts that restrict unprivileged user namespaces may refuse to start an extracted Electron app. For admins who choose to install Keyshoal system-wide, the included AppArmor profile grants Chromium's user namespace sandbox to exactly the root-owned `/opt/keyshoal/keyshoal` executable. It does not change the global kernel restriction and does not require a setuid executable.
+Neither is signed, and there is no auto-updater. Install each new build, because Electron security fixes arrive with it.
 
-Run from the extracted Linux distribution folder on a host with AppArmor enabled. Ensure `/opt/keyshoal` is a fresh installation path and not a symlink.
+## Ubuntu and Debian
 
 ```sh
-sudo install -d -o root -g root -m 0755 /opt/keyshoal
-sudo cp -a . /opt/keyshoal/
-sudo chown -R root:root /opt/keyshoal
-sudo chmod -R a+rX,go-w /opt/keyshoal
-sudo install -m 0644 /opt/keyshoal/docs/keyshoal.apparmor /etc/apparmor.d/keyshoal
-sudo apparmor_parser -r -T /etc/apparmor.d/keyshoal
-/opt/keyshoal/keyshoal
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt install ./keyshoal_0.1.0_amd64.deb
 ```
 
-Ubuntu's policy controls the ability to start the sandbox. The app itself enforces sandboxed Electron renderers. Never use a password vault with the sandbox disabled. Use the Chrome extension and installer under `/opt/keyshoal/chrome` after a system-wide install so their paths are stable. Other distributions that allow Chromium’s unprivileged sandbox do not need this AppArmor profile.
+Open **Keyshoal** from the app menu or run `keyshoal`. To update, install the newer `.deb` the same way. To uninstall, run `sudo apt remove keyshoal`. Your vault in `${XDG_CONFIG_HOME:-~/.config}/keyshoal` stays.
+
+### What the package changes, and why
+
+Ubuntu 23.10 and later stop programs from creating unprivileged user namespaces unless an AppArmor profile allows it. Chromium needs them for the sandbox that isolates each Keyshoal window from the vault. Without one, Electron would fall back to a setuid-root helper or refuse to start.
+
+The package installs:
+
+- The app in `/opt/keyshoal`, owned by root and not writable by users, with a `/usr/bin/keyshoal` link and a menu entry.
+- `/etc/apparmor.d/keyshoal`, a profile that allows user namespaces for exactly `/opt/keyshoal/keyshoal`. It does not confine or grant anything else, and it does not lower the restriction for other programs. The package loads it on install and unloads it on removal.
+
+The install folder must be root-owned for this to be safe. The profile is matched by path, so if a user could write to `/opt/keyshoal`, any program running as that user could put its own file there and get the same exception.
+
+Keyshoal ships no setuid file. Do not make `chrome-sandbox` from another build setuid root, and do not lower `kernel.apparmor_restrict_unprivileged_userns` system-wide for Keyshoal. Never start a password vault with `--no-sandbox`.
+
+## Portable archive
+
+On distributions without the Ubuntu restriction, such as Fedora, Arch, or Debian 12 with defaults, extract the archive and run `./keyshoal` from the extracted folder. On Ubuntu 23.10 or later the portable folder stops with Chromium's `No usable sandbox!` error. Install the `.deb` instead.
+
+## Chrome extension
+
+After installing the `.deb`, load the unpacked extension from `/opt/keyshoal/chrome/extension` and run `/opt/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. With the portable archive, use the `chrome` folder in the extracted archive and keep that folder in place. The [README](../README.md#chrome-extension-on-linux) has the full steps.

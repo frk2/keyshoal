@@ -2,11 +2,13 @@
 
 A local-first password manager for website logins. Keyshoal generates passwords, keeps them in a two-secret encrypted vault, and syncs encrypted changes between equal replicas over Wi-Fi. Every device keeps the whole vault and works offline. Chrome can fill a login from the unlocked desktop vault.
 
-**Early preview.** Portable Linux and Windows x64 packages include the Chrome companion. The Expo iOS build supports the Simulator and still needs an iPhone-signed build and real-device verification. The application and protocol have not had an independent security review.
+**Early preview.** Linux x64 (`.deb` and portable) and Windows x64 packages include the Chrome companion. The Expo iOS build supports the Simulator and still needs an iPhone-signed build and real-device verification. The application and protocol have not had an independent security review.
 
 ## Linux
 
-Use the Linux archive from the review build, or build it with Node 22.22+, a C compiler, and the usual Electron GTK/NSS desktop libraries.
+On Ubuntu or Debian, install the `.deb` from the review build with `sudo apt install ./keyshoal_0.1.0_amd64.deb`. It installs a root-owned copy in `/opt/keyshoal` and a per-app AppArmor profile, so Chromium's sandbox works on Ubuntu 23.10 and later without a setuid helper. On other distributions you can use the portable `keyshoal-linux-x64.tar.xz` instead: extract it and run `./keyshoal`. See [Linux installation](docs/linux.md) for what the package changes and why. Do not use `--no-sandbox` with a vault. Neither build is signed, and there is no auto-updater.
+
+To build both with Node 22.22+, a C compiler, `dpkg-deb`, and the usual Electron GTK/NSS desktop libraries:
 
 ```sh
 npm ci
@@ -14,7 +16,7 @@ npm exec -- install-electron
 npm run package:linux
 ```
 
-Extract `dist/keyshoal-linux-x64.tar.xz` (replace `x64` if building on another architecture), then run `./keyshoal` from the extracted folder. If Ubuntu refuses to start Electron’s sandbox, follow the [per-app AppArmor setup](docs/linux.md). Do not use `--no-sandbox` with a vault. The included build is a portable archive, not a signed package or auto-updater.
+The files are written to `dist/` (replace `x64`/`amd64` if building on another architecture).
 
 Create a vault, use a strong passphrase, and save the random security key offline **separately**. On desktop you need both to unlock. There is no account, reset service, or recovery if either is lost. Logins are saved in `${XDG_CONFIG_HOME:-~/.config}/keyshoal/logins.vault`. Copy this encrypted file while the app is closed for a backup and retain both secrets separately.
 
@@ -24,11 +26,11 @@ Download and extract the Windows x64 ZIP from the review build, then open `keysh
 
 ## Chrome extension on Linux
 
-1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select the extracted `chrome/extension` folder.
-2. Copy the extension ID from Chrome. In the same extracted archive run `./chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
+1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/opt/keyshoal/chrome/extension` after installing the `.deb`, or the `chrome/extension` folder of the extracted archive.
+2. Copy the extension ID from Chrome. Run `/opt/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`, or `./chrome/install-chrome-host.sh YOUR_EXTENSION_ID` in the extracted archive. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
 3. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
 
-The desktop must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keep the extracted archive at the same location. If you move it, reload the unpacked extension and re-run the installer with its current ID. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
+The desktop must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. If you use the portable archive, keep it at the same location. If you move it, reload the unpacked extension and re-run the installer with its current ID. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
 
 ## iOS and sync
 

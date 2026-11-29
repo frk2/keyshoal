@@ -9,6 +9,8 @@ import { getCurrentFuseWire, FuseV1Options as F, FuseState } from '@electron/fus
 const file = path.resolve(process.argv[2]);
 assert.equal(lstatSync(file).mode & 0o777, 0o755);
 assert.equal(lstatSync(path.join(path.dirname(file), 'resources', 'app.asar')).mode & 0o777, 0o644);
+// The package must never ship Chromium's setuid sandbox helper.
+assert.equal(lstatSync(path.join(path.dirname(file), 'chrome-sandbox'), { throwIfNoEntry: false }), undefined);
 const fuses = await getCurrentFuseWire(file);
 assert.equal(fuses[F.RunAsNode], FuseState.DISABLE);
 assert.equal(fuses[F.EnableNodeOptionsEnvironmentVariable], FuseState.DISABLE);
