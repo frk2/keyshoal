@@ -160,6 +160,34 @@ public sealed class BindingTests : IDisposable
         Assert.False(vault.SyncStatus().LanRunning);
     }
 
+    [Fact]
+    public async Task ALockDuringUnlockCancelsItWithLocked()
+    {
+        using var vault = new Vault(TempDir());
+        vault.Create(Pass, "Personal vault");
+        vault.Lock();
+        var cancelled = false;
+        for (var attempt = 0; attempt < 5 && !cancelled; attempt++)
+        {
+            var unlock = Task.Run(() => vault.Unlock(Pass));
+            Thread.Sleep(20);
+            vault.Lock();
+            try
+            {
+                await unlock;
+                vault.Lock(); // The unlock finished first; try again.
+            }
+            catch (KeyshoalException.Locked)
+            {
+                cancelled = true;
+            }
+            Assert.Equal(VaultState.Locked, vault.State());
+        }
+        Assert.True(cancelled, "A lock during the unlock KDF never cancelled it.");
+        vault.Unlock(Pass);
+        Assert.Equal(VaultState.Unlocked, vault.State());
+    }
+
     /// <summary>Runs one exchange in memory, as the LAN transport would over TCP.</summary>
     internal static void Exchange(Vault initiator, Vault responder)
     {

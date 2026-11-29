@@ -5,8 +5,15 @@ using Vault = Keyshoal.Ffi.Keyshoal;
 
 namespace Keyshoal.App;
 
-/// <summary>The vault locked while a slow call ran; its result was dropped.</summary>
-internal sealed class LockedMeanwhileException() : Exception("Keyshoal locked before this finished.");
+/// <summary>
+/// The vault locked while a slow call ran. Either the core cancelled the call
+/// (its <c>Locked</c> error: nothing applied) or the call finished and this
+/// app dropped its result (<see cref="Applied"/>). Screens show no error.
+/// </summary>
+internal sealed class LockedMeanwhileException(bool applied) : Exception("Keyshoal locked before this finished.")
+{
+    public bool Applied { get; } = applied;
+}
 
 /// <summary>
 /// Owns the one vault object and the platform glue around it: the vault ACL,
@@ -213,7 +220,16 @@ internal sealed class AppController : IDisposable
     private async Task<T> Guarded<T>(Func<T> work)
     {
         var ticket = gate.Begin();
-        var result = await Task.Run(work);
+        T result;
+        try
+        {
+            result = await Task.Run(work);
+        }
+        catch (KeyshoalException.Locked)
+        {
+            // The core cancels a KDF call when a lock happens meanwhile.
+            throw new LockedMeanwhileException(applied: false);
+        }
         if (!gate.StillOpen(ticket))
         {
             var vault = Vault;
@@ -223,7 +239,7 @@ internal sealed class AppController : IDisposable
                 State = VaultState.Locked;
             }
             StateChanged?.Invoke();
-            throw new LockedMeanwhileException();
+            throw new LockedMeanwhileException(applied: true);
         }
         return result;
     }
@@ -290,9 +306,8 @@ internal sealed class AppController : IDisposable
                 return true;
             });
         }
-        catch (LockedMeanwhileException)
+        catch (LockedMeanwhileException dropped) when (dropped.Applied)
         {
-            // The change itself succeeded (a failed one throws its own error).
             PendingNotice = "Your passphrase change was saved just before Keyshoal locked. Unlock with the new passphrase.";
             throw;
         }
