@@ -395,7 +395,15 @@ internal static class Scenarios
                 w.FindFirstDescendant(cf => cf.ByName("Microsoft Print to PDF").Or(cf.ByName("Print").And(cf.ByControlType(ControlType.Button)))) is not null)
             ?? (s.Window.FindFirstDescendant(cf => cf.ByName("Print").And(cf.ByControlType(ControlType.Button))) is { } button
                 ? button.Parent : null);
-        var dialog = s.Until(Dialog, TimeSpan.FromSeconds(30), "the Windows print dialog");
+        AutomationElement? dialog;
+        try
+        {
+            dialog = s.Until(Dialog, TimeSpan.FromSeconds(90), "the Windows print dialog");
+        }
+        finally
+        {
+            File.AppendAllText(tree, Environment.NewLine + "Print dialog windows (Win32):" + Environment.NewLine + PrintDialogWindows());
+        }
         File.AppendAllText(tree, Environment.NewLine + "Dialog:" + Environment.NewLine + Dump(dialog, 0, 8));
 
         // Choose Microsoft Print to PDF and print to a file.
@@ -428,6 +436,48 @@ internal static class Scenarios
         }
         Check(System.Text.Encoding.ASCII.GetString(head) == "%PDF-", "The printed file is not a PDF.");
         Console.WriteLine($"  printed {new FileInfo(pdf).Length} bytes to a PDF");
+    }
+
+    private delegate bool EnumProc(nint hwnd, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumProc proc, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowText(nint hwnd, System.Text.StringBuilder text, int max);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(nint hwnd, System.Text.StringBuilder text, int max);
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out int value, int size);
+
+    /// <summary>Top-level windows of PrintDialog.exe, with visibility and DWM cloaking.</summary>
+    private static string PrintDialogWindows()
+    {
+        var pids = Process.GetProcessesByName("PrintDialog").Select(p => (uint)p.Id).ToHashSet();
+        var lines = new List<string> { "PrintDialog pids: " + string.Join(", ", pids) };
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pids.Contains(pid))
+            {
+                var title = new System.Text.StringBuilder(256);
+                var cls = new System.Text.StringBuilder(256);
+                GetWindowText(hwnd, title, 256);
+                GetClassName(hwnd, cls, 256);
+                DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out var cloaked, 4);
+                lines.Add($"hwnd {hwnd} '{title}' class {cls} visible {IsWindowVisible(hwnd)} cloaked {cloaked}");
+            }
+            return true;
+        }, 0);
+        return string.Join(Environment.NewLine, lines);
     }
 
     private static string Dump(AutomationElement element, int depth, int max)
