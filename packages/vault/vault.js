@@ -77,20 +77,99 @@ function passphraseBytes(passphrase, creating = false) {
   return encoded;
 }
 
-async function derive(passphrase, securityKey, salt, vaultId, creating = false) {
+const LABELS = ['catalogue', 'password', 'file', 'journal', 'transport'];
+
+async function deriveRoot(passphrase, securityKey, salt, creating = false) {
   if (!isKey(securityKey)) throw new Error('Enter the 64-character security key.');
   const pass = passphraseBytes(passphrase, creating);
   const key = hexToBytes(securityKey);
-  let mixed, root;
+  let mixed;
   try {
     mixed = hmac(sha256, key, pass);
     pass.fill(0);
     key.fill(0);
-    root = await argon2idAsync(mixed, salt, KDF);
-    return Object.fromEntries(['catalogue', 'password', 'file', 'journal', 'transport'].map(label =>
-      [label, hkdf(sha256, root, vaultId, name(label), 32)]));
+    return await argon2idAsync(mixed, salt, KDF);
   } finally {
-    for (const bytes of [pass, key, mixed, root]) bytes?.fill(0);
+    for (const bytes of [pass, key, mixed]) bytes?.fill(0);
+  }
+}
+
+function keysFromRoot(root, vaultId) {
+  return Object.fromEntries(LABELS.map(label => [label, hkdf(sha256, root, vaultId, name(label), 32)]));
+}
+
+// A device's local key file. It is never synced. It holds the vault root key
+// twice: sealed under a key stretched from the passphrase alone, and sealed
+// under a key derived from the security key alone. Either secret therefore
+// opens this device's copy; the passphrase box also carries the security key
+// so an unlocked device can still show it and make setup codes.
+const KEYRING_MAGIC = utf8ToBytes('KSKEYS01');
+const KEYRING_HEADER = 40;
+const PASS_BOX = NONCE + 64 + 16;
+const KEY_BOX = NONCE + 32 + 16;
+export const KEYRING_BYTES = KEYRING_HEADER + PASS_BOX + KEY_BOX;
+
+function keyringParts(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== KEYRING_BYTES || !equal(bytes.subarray(0, 8), KEYRING_MAGIC)) {
+    throw new Error('Unsupported or damaged Keyshoal key file.');
+  }
+  return {
+    header: bytes.subarray(0, KEYRING_HEADER),
+    id: bytes.subarray(8, 24),
+    salt: bytes.subarray(24, KEYRING_HEADER),
+    pass: bytes.subarray(KEYRING_HEADER, KEYRING_HEADER + PASS_BOX),
+    key: bytes.subarray(KEYRING_HEADER + PASS_BOX)
+  };
+}
+
+export function keyringVaultId(bytes) { return bytesToHex(keyringParts(bytes).id); }
+
+async function passphraseKek(passphrase, salt, id, creating) {
+  const pass = passphraseBytes(passphrase, creating);
+  let stretched;
+  try {
+    stretched = await argon2idAsync(pass, salt, KDF);
+    return hkdf(sha256, stretched, id, name('keyring/passphrase'), 32);
+  } finally {
+    pass.fill(0);
+    stretched?.fill(0);
+  }
+}
+
+function recoveryKek(securityKey, id) {
+  if (!isKey(securityKey)) throw new Error('Enter the 64-character security key.');
+  const key = hexToBytes(securityKey);
+  try { return hkdf(sha256, key, id, name('keyring/recovery'), 32); }
+  finally { key.fill(0); }
+}
+
+function seal(random, key, aad, plaintext) {
+  const nonce = checkedRandom(random, NONCE);
+  return concatBytes(nonce, xchacha20poly1305(key, nonce, aad).encrypt(plaintext));
+}
+
+function open(key, aad, sealed, message) {
+  try { return xchacha20poly1305(key, sealed.subarray(0, NONCE), aad).decrypt(sealed.subarray(NONCE)); }
+  catch { throw new Error(message); }
+}
+
+// Returns { root, securityKey } for a passphrase, or { root } for a security key.
+export async function openKeyring(bytes, vaultId, { passphrase, securityKey }) {
+  const parts = keyringParts(bytes);
+  if (vaultId !== undefined && bytesToHex(parts.id) !== vaultId) throw new Error('This key file belongs to a different vault.');
+  let kek, plain;
+  try {
+    if (passphrase !== undefined) {
+      kek = await passphraseKek(passphrase, parts.salt, parts.id, false);
+      plain = open(kek, concatBytes(parts.header, name('keyring/passphrase')), parts.pass, 'Wrong passphrase.');
+      return { root: plain.slice(0, 32), securityKey: bytesToHex(plain.subarray(32)) };
+    }
+    kek = recoveryKek(securityKey, parts.id);
+    plain = open(kek, concatBytes(parts.header, name('keyring/recovery')), parts.key, 'Wrong security key.');
+    return { root: plain.slice() };
+  } finally {
+    kek?.fill(0);
+    plain?.fill(0);
   }
 }
 
@@ -157,13 +236,15 @@ function unbox(key, aad, ciphertext) {
 
 // The catalogue and password boxes are separate. Only reveal() opens a password box.
 export class Vault {
+  #root;
   #keys;
   #id;
   #salt;
   #random;
   #records;
-  constructor(keys, id, salt, random, records = new Map()) {
-    this.#keys = keys;
+  constructor(root, id, salt, random, records = new Map()) {
+    this.#root = Uint8Array.from(root);
+    this.#keys = keysFromRoot(this.#root, id);
     this.#id = id;
     this.#salt = salt;
     this.#random = random;
@@ -176,20 +257,52 @@ export class Vault {
     const secret = checkedRandom(random, 32);
     const securityKey = bytesToHex(secret);
     secret.fill(0);
-    const keys = await derive(passphrase, securityKey, salt, id, true);
-    return { vault: new Vault(keys, id, salt, random), securityKey };
+    const root = await deriveRoot(passphrase, securityKey, salt, true);
+    try { return { vault: new Vault(root, id, salt, random), securityKey }; }
+    finally { root.fill(0); }
   }
 
   static async unlock(bytes, passphrase, securityKey, random) {
+    const { salt } = parse(bytes);
+    const root = await deriveRoot(passphrase, securityKey, salt);
+    try { return Vault.withRoot(bytes, root, random); }
+    finally { root.fill(0); }
+  }
+
+  // Opens a vault from a root key unsealed from this device's key file.
+  static withRoot(bytes, root, random) {
     const { raw, id, salt } = parse(bytes);
-    const keys = await derive(passphrase, securityKey, salt, id);
-    const vault = new Vault(keys, id, salt, random);
+    const vault = new Vault(root, id, salt, random);
     try {
       vault.replace(raw);
       return vault;
     } catch (error) {
       vault.close();
       throw error;
+    }
+  }
+
+  get vaultId() { return bytesToHex(this.#id); }
+
+  // Seals this vault's root key into a new local key file. Pass creating=true
+  // for a passphrase the user just chose, so it must meet the creation rules.
+  async sealKeyring(passphrase, securityKey, creating = false) {
+    this.#requireOpen();
+    const salt = checkedRandom(this.#random, 16);
+    const header = concatBytes(KEYRING_MAGIC, this.#id, salt);
+    let key, plain, passKek, keyKek;
+    try {
+      if (!isKey(securityKey)) throw new Error('Enter the 64-character security key.');
+      key = hexToBytes(securityKey);
+      plain = concatBytes(this.#root, key);
+      passKek = await passphraseKek(passphrase, salt, this.#id, creating);
+      keyKek = recoveryKek(securityKey, this.#id);
+      this.#requireOpen();
+      return concatBytes(header,
+        seal(this.#random, passKek, concatBytes(header, name('keyring/passphrase')), plain),
+        seal(this.#random, keyKek, concatBytes(header, name('keyring/recovery')), this.#root));
+    } finally {
+      for (const bytes of [key, plain, passKek, keyKek]) bytes?.fill(0);
     }
   }
 
@@ -343,6 +456,8 @@ export class Vault {
 
   close() {
     if (this.#keys) Object.values(this.#keys).forEach(key => key.fill(0));
+    this.#root?.fill(0);
+    this.#root = null;
     this.#keys = null;
     this.#records.clear();
   }

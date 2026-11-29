@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { instance, createVault, addLogin, evidence } from './smoke-utils.mjs';
@@ -42,14 +42,20 @@ try {
   await page.getByRole('heading', { name: 'Unlock Keyshoal' }).waitFor();
   assert.equal(await page.getByText('Demo account', { exact: true }).count(), 0);
   await shot('06-locked');
-  async function unlock(inputKey) {
-    await page.locator('#passphrase').fill(pass);
-    await page.locator('#key').fill(inputKey);
+  // Day to day, the passphrase alone unlocks this device.
+  assert.equal(await page.locator('#key').isVisible(), false);
+  const keyFile = path.join(path.dirname(file), 'logins.keys');
+  const keyring = readFileSync(keyFile);
+  for (const text of [key, pass, Buffer.from(key, 'hex')]) assert.equal(keyring.includes(text), false);
+  if (process.platform !== 'win32') assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  async function unlock(inputPass, inputKey) {
+    await page.locator('#passphrase').fill(inputPass);
+    if (inputKey) await page.locator('#key').fill(inputKey);
     await page.getByRole('button', { name: 'Unlock vault' }).click();
   }
-  await unlock('0'.repeat(64));
-  await page.getByText(/Wrong security key or passphrase/).waitFor();
-  await unlock(key);
+  await unlock(pass + 'x');
+  await page.getByText('Wrong passphrase.', { exact: true }).waitFor();
+  await unlock(pass);
   await page.getByRole('searchbox', { name: 'Search logins' }).fill('demo account');
   await page.locator('#items button').filter({ hasText: 'Demo account' }).click();
   await shot('07-search');
@@ -66,7 +72,66 @@ try {
   await page.getByRole('button', { name: 'Delete login' }).click();
   await page.getByRole('heading', { name: 'No logins yet' }).waitFor();
   await shot('10-deleted');
-  console.log('Desktop smoke passed: reject 9-character passphrase, create and reopen with 10 characters, generate, mask/reveal/hide, copy, private ciphertext, reject wrong key, search, edit, delete, native bridge ready.');
+
+  // A vault restored without its key file needs both secrets once.
+  rmSync(keyFile);
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('heading', { name: 'Unlock Keyshoal' }).waitFor();
+  await page.locator('#key').waitFor();
+  await page.getByText('Enter the passphrase and security key once', { exact: false }).waitFor();
+  await shot('11-key-needed-once');
+  await unlock(pass, key);
+  await page.getByRole('heading', { name: 'No logins yet' }).waitFor();
+  assert.ok(existsSync(keyFile));
+  const recoveredSecret = await addLogin(page, 'https://recover.example.test', 'Recovered account');
+
+  // A lost passphrase: the security key moves the logins into a new vault.
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Forgot passphrase?' }).click();
+  await page.getByRole('heading', { name: 'Recover your vault' }).waitFor();
+  const newPass = 'Recovered fixture 42';
+  async function recover(inputKey) {
+    await page.locator('#key').fill(inputKey);
+    await page.getByLabel('New passphrase', { exact: true }).fill(newPass);
+    await page.getByLabel('Confirm new passphrase').fill(newPass);
+    await page.getByRole('button', { name: 'Recover vault' }).click();
+  }
+  await recover('1'.repeat(64));
+  await page.getByText('Wrong security key.', { exact: true }).waitFor();
+  await shot('12-recover-vault');
+  await recover(key);
+  const newKey = await page.locator('#backup-value').textContent({ timeout: 15_000 });
+  assert.match(newKey, /^[a-f0-9]{64}$/);
+  assert.notEqual(newKey, key);
+  await page.getByText(/^Recovered 1 login into a new vault/).waitFor();
+  await page.getByRole('button', { name: 'I saved my security key' }).click();
+  await page.locator('#items button').filter({ hasText: 'Recovered account' }).click();
+  await page.getByRole('button', { name: 'Reveal' }).click();
+  await page.waitForFunction(expected => document.getElementById('secret').textContent === expected, recoveredSecret);
+  await page.getByRole('button', { name: 'Hide', exact: true }).click();
+  await shot('13-recovered');
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await unlock(pass);
+  await page.getByText('Wrong passphrase.', { exact: true }).waitFor();
+  await unlock(newPass);
+  await page.getByRole('heading', { name: 'Logins' }).waitFor();
+
+  // Delete the whole vault from the locked screen.
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete vault…' }).click();
+  await page.getByRole('heading', { name: 'Delete this vault?' }).waitFor();
+  await page.locator('#delete-word').fill('remove');
+  await page.getByRole('button', { name: 'Delete vault', exact: true }).click();
+  await page.getByText('Type delete to confirm.', { exact: true }).waitFor();
+  assert.ok(existsSync(file));
+  await page.locator('#delete-word').fill('delete');
+  await shot('14-confirm-delete-vault');
+  await page.getByRole('button', { name: 'Delete vault', exact: true }).click();
+  await page.getByRole('heading', { name: 'Create your vault' }).waitFor();
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(keyFile), false);
+  await shot('15-vault-deleted');
+  console.log('Desktop smoke passed: reject 9-character passphrase, create with 10 characters, generate, mask/reveal/hide, copy, private ciphertext and key file, passphrase-only unlock, reject wrong passphrase, search, edit, delete login, key needed once without a key file, recover with the security key into a new vault, reject wrong key, delete the vault, native bridge ready.');
 } finally {
   await run.close();
 }

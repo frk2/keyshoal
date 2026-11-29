@@ -4,9 +4,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
 import { generatePassword, isId } from '@keyshoal/vault';
-import { Replica } from '@keyshoal/vault/replica';
+import { Replica, vaultIdOf } from '@keyshoal/vault/replica';
+import { KEYRING_BYTES, keyringVaultId } from '@keyshoal/vault';
 import { decodeSetup, encodeSetup, MAX_JOURNAL } from '@keyshoal/vault/protocol';
-import { privateDirectory, readPrivate, writePrivate } from './files.js';
+import { privateDirectory, readPrivate, removePrivate, renamePrivate, writePrivate } from './files.js';
 import { PeerNetwork } from './sync.js';
 import { answerNative, startBridge } from './bridge.js';
 import { checkWindowsVault, startWindowsBridge, windowsDataDirectory } from './windows.js';
@@ -19,7 +20,7 @@ const windowsHost = windows ? path.join(
   'keyshoal-chrome-host.exe'
 ) : null;
 const LOCK_MS = 5 * 60 * 1000;
-let dir, vaultFile, win, hub, bridge, active, securityKey, unlockPending, clipboardValue, clipboardTimer, lockTimer;
+let dir, vaultFile, keyFile, pendingKeyFile, win, hub, bridge, active, securityKey, unlockPending, clipboardValue, clipboardTimer, lockTimer;
 let generation = 0;
 let bridgeReady = false;
 let bridgeError = '';
@@ -61,18 +62,36 @@ function commit(bytes) {
   vault().replace(bytes);
   sendChanged();
 }
+// Recovery writes the new vault's key file to a pending name first, then the
+// new vault, then moves the key file into place. If Keyshoal stops between
+// those steps, the pending file is kept only when it matches the vault.
+function readKeyring(bytes = readPrivate(vaultFile, MAX_JOURNAL)) {
+  const pending = readPrivate(pendingKeyFile, KEYRING_BYTES);
+  if (pending) {
+    let matches = false;
+    try { matches = Boolean(bytes) && keyringVaultId(pending) === vaultIdOf(bytes); } catch { /* damaged */ }
+    if (matches) renamePrivate(pendingKeyFile, keyFile);
+    else removePrivate(pendingKeyFile);
+  }
+  const keyring = readPrivate(keyFile, KEYRING_BYTES);
+  if (!keyring || !bytes) return undefined;
+  try { return keyringVaultId(keyring) === vaultIdOf(bytes) ? keyring : undefined; }
+  catch { return undefined; }
+}
 function status() {
+  const bytes = active ? undefined : readPrivate(vaultFile, MAX_JOURNAL);
   return {
-    state: active ? 'open' : readPrivate(vaultFile, MAX_JOURNAL) ? 'locked' : 'new',
+    state: active ? 'open' : bytes ? 'locked' : 'new',
+    keyring: active ? true : Boolean(bytes && readKeyring(bytes)),
     catalogue: active ? active.catalogue() : [],
     sync: hub.status(), bridgeReady, bridgeError
   };
 }
-async function access(mode, input, secret) {
+async function access(mode, input, secret, extra) {
   if (active || unlockPending) throw new Error('A vault is already open or unlocking.');
   unlockPending = true;
   const start = generation;
-  let next, key = secret;
+  let next, key = secret, keyring, moved;
   try {
     const bytes = readPrivate(vaultFile, MAX_JOURNAL);
     if (mode === 'create') {
@@ -80,29 +99,63 @@ async function access(mode, input, secret) {
       const result = await Replica.create(input, randomBytes);
       next = result.vault;
       key = result.securityKey;
+      keyring = await next.sealKeyring(input, key, true);
     } else if (mode === 'join') {
       if (bytes) throw new Error('A vault already exists on this device.');
       const setup = decodeSetup(secret);
       key = setup.key;
       next = await Replica.join(setup.bootstrap, input, key, randomBytes);
+      keyring = await next.sealKeyring(input, key);
+    } else if (mode === 'recover') {
+      if (!bytes) throw new Error('There is no vault on this device to recover.');
+      const existing = readKeyring(bytes);
+      if (!existing) throw new Error('This device has no key file for the vault. Unlock it once with the passphrase and security key.');
+      if (input !== extra) throw new Error('The passphrases don’t match.');
+      const result = await Replica.recover(bytes, existing, secret, input, randomBytes);
+      next = result.vault;
+      key = result.securityKey;
+      moved = result.moved;
+      keyring = await next.sealKeyring(input, key, true);
     } else {
       if (!bytes) throw new Error('Create a vault first.');
       if (windows) checkWindowsVault(windowsHost, vaultFile);
-      next = await Replica.unlock(bytes, input, key, randomBytes);
+      const existing = readKeyring(bytes);
+      if (existing) ({ vault: next, securityKey: key } = await Replica.unlockWithPassphrase(bytes, existing, input, randomBytes));
+      else {
+        // A vault from an earlier version, or restored without its key file:
+        // both secrets once, then this device remembers them in a key file.
+        next = await Replica.unlock(bytes, input, key, randomBytes);
+        keyring = await next.sealKeyring(input, key);
+      }
     }
     if (start !== generation) throw new Error('Unlock cancelled.');
-    if (mode !== 'unlock' || bytes.subarray(0, 8).toString('ascii') !== 'KSREPL02') writePrivate(vaultFile, next.bytes());
+    if (mode === 'recover') {
+      writePrivate(pendingKeyFile, keyring);
+      writePrivate(vaultFile, next.bytes());
+      renamePrivate(pendingKeyFile, keyFile);
+    } else {
+      if (mode !== 'unlock' || bytes.subarray(0, 8).toString('ascii') !== 'KSREPL02') writePrivate(vaultFile, next.bytes());
+      if (keyring) writePrivate(keyFile, keyring);
+    }
     active = next;
     securityKey = key;
     touch();
     void hub.start();
-    return mode === 'create' ? { securityKey: key } : {};
+    return ['create', 'recover'].includes(mode) ? { securityKey: key, recovered: mode === 'recover', moved } : {};
   } catch (error) {
     next?.close();
     throw error;
   } finally {
     unlockPending = false;
   }
+}
+// Deletes this device's vault and key file. Other replicas keep their copies.
+function deleteVault(confirmation) {
+  if (confirmation !== 'delete') throw new Error('Type delete to confirm.');
+  if (unlockPending) throw new Error('Wait for the vault to finish unlocking.');
+  lock();
+  for (const file of [pendingKeyFile, keyFile, vaultFile]) removePrivate(file);
+  sendChanged();
 }
 const trustedId = id => {
   if (!isId(id)) throw new Error('Invalid login or device.');
@@ -120,6 +173,8 @@ const handlers = {
   create: pass => access('create', pass),
   unlock: (pass, key) => access('unlock', pass, key),
   join: (pass, setup) => access('join', pass, setup),
+  recover: (key, pass, confirm) => access('recover', pass, key, confirm),
+  deleteVault,
   lock,
   activity: () => touch(),
   reveal: (id, version) => vault().reveal(trustedId(id), version),
@@ -180,6 +235,8 @@ function open() {
   if (!windows) process.umask(0o077);
   dir = windows ? windowsDataDirectory(windowsHost) : privateDirectory(path.join(app.getPath('appData'), 'keyshoal'));
   vaultFile = path.join(dir, 'logins.vault');
+  keyFile = path.join(dir, 'logins.keys');
+  pendingKeyFile = path.join(dir, 'logins.keys.pending');
   app.setPath('userData', privateDirectory(path.join(dir, 'desktop')));
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => { if (win && !win.isDestroyed()) win.show(); });

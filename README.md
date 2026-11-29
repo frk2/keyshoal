@@ -16,7 +16,12 @@ npm run package:linux
 
 Extract `dist/keyshoal-linux-x64.tar.xz` (replace `x64` if building on another architecture), then run `./keyshoal` from the extracted folder. If Ubuntu refuses to start Electron’s sandbox, follow the [per-app AppArmor setup](docs/linux.md). Do not use `--no-sandbox` with a vault. The included build is a portable archive, not a signed package or auto-updater.
 
-Create a vault, use a strong passphrase, and save the random security key offline **separately**. On desktop you need both to unlock. There is no account, reset service, or recovery if either is lost. Logins are saved in `${XDG_CONFIG_HOME:-~/.config}/keyshoal/logins.vault`. Copy this encrypted file while the app is closed for a backup and retain both secrets separately.
+Create a vault, use a strong passphrase, and save the random security key offline **separately**. Day to day you unlock a desktop with the passphrase alone. You need the security key only when you create the vault and for recovery:
+
+- **Forgot passphrase?** on the unlock screen takes the security key and a new passphrase. Keyshoal moves the current logins, and both sides of any unresolved conflict, into a new vault with a new security key. On your other devices, delete the old vault and join again with a setup code from the recovered one.
+- **Delete vault…** on the unlock screen permanently removes this device's vault and key file after you type `delete`. Other devices keep their own copies.
+
+There is no account or reset service. If you lose both the passphrase and the security key, the vault cannot be opened. Logins are saved in `${XDG_CONFIG_HOME:-~/.config}/keyshoal/logins.vault`, and this device's key file in `logins.keys` beside it. For a backup, copy `logins.vault` while the app is closed. A restored vault without its key file needs the passphrase and the security key once.
 
 ## Windows x64
 
