@@ -413,6 +413,15 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
 - **Delete vault** locks and removes both files and any temporary files under
   one lock, so no unlock or sync can write in between, then stops LAN sync.
   It does not securely erase disk blocks.
+- **No call waits for a KDF.** Create, unlock, join, recover, change
+  passphrase and rotate run Argon2id without holding the vault's lock. Each
+  notes a vault epoch first, and the epoch goes up on every lock, delete and
+  newly opened vault. The result is installed only if the epoch is unchanged;
+  otherwise it is dropped and zeroized, and the call fails with `Locked`. A
+  lock or delete during a KDF therefore wins at once. A passphrase change is
+  applied to the vault as it is when its KDF ends, and is sealed again if a
+  newer passphrase value arrived by sync meanwhile. Rotation copies the
+  logins after its KDF.
 - **A sync step is all or nothing.** The merge, key-file update and write
   happen on a copy, which replaces the open vault only after the files are
   written.
