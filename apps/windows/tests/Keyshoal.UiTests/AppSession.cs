@@ -48,6 +48,28 @@ internal sealed class AppSession : IDisposable
         Start();
     }
 
+    private AppSession(TestContext context, string name, int pid)
+    {
+        this.context = context;
+        Name = name;
+        DataDir = "";
+        LogFile = Path.Combine(context.Evidence, "logs", name + ".log");
+        Env = [];
+        app = Application.Attach(pid);
+        Window = app.GetMainWindow(Automation, TimeSpan.FromSeconds(40))
+            ?? throw new CheckFailed($"{Name}: the Keyshoal window did not appear.");
+    }
+
+    /// <summary>Drives a Keyshoal window another process started (tests/chrome-smoke-winui.mjs).</summary>
+    public static AppSession Attach(TestContext context, string name, int pid) => new(context, name, pid);
+
+    /// <summary>Leaves an attached app running.</summary>
+    public void Detach()
+    {
+        app?.Dispose();
+        app = null;
+    }
+
     public string Name { get; }
     public string DataDir { get; }
     public string LogFile { get; }

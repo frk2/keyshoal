@@ -11,6 +11,10 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "drive")
+        {
+            return Drive.Run(args);
+        }
         string? appExe = null;
         string? evidence = null;
         var names = new List<string>();
