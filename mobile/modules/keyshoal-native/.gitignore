@@ -1,0 +1,5 @@
+# Built by mobile/scripts/build-rust-*.sh
+/ios/Generated/
+/android/src/main/jniLibs/
+/android/src/main/java/uniffi/
+/android/build/
