@@ -809,12 +809,19 @@ impl App {
                 set_error(&c.error, "");
                 c.button.set_label("Creating…");
                 let busy = [c.button.clone().upcast(), c.page.root.clone().upcast()];
-                // Marked before the core commits, so a lock or a crash before
-                // the save check brings the kit back at the next unlock.
-                crate::kit::mark_unconfirmed(&app, KitMode::Create);
+                // Marked as soon as the core committed (it drops the vault if a
+                // lock came during the KDF), so a lock or a crash before the
+                // save check brings the kit back at the next unlock.
+                let dir = app.data_dir.clone();
                 app.background(
                     &busy,
-                    move |ks| ks.create(pass, name),
+                    move |ks| {
+                        let created = ks.create(pass, name);
+                        if created.is_ok() {
+                            crate::kit::mark_unconfirmed(&dir, KitMode::Create);
+                        }
+                        created
+                    },
                     |app, result| {
                         app.forms.create.button.set_label("Create vault");
                         match result {
@@ -823,10 +830,7 @@ impl App {
                                 app.revision.set(u64::MAX);
                                 crate::kit::start(app, KitMode::Create, kit);
                             }
-                            Err(error) => {
-                                crate::kit::clear_unconfirmed(app);
-                                set_error(&app.forms.create.error, &error.to_string())
-                            }
+                            Err(error) => set_error(&app.forms.create.error, &error.to_string()),
                         }
                     },
                 );

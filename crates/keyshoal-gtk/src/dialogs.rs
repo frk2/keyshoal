@@ -508,19 +508,22 @@ pub fn rotate_key(app: &Rc<App>) {
         let secret = pass.text().to_string();
         pass.set_text("");
         app.toast("Making a new vault…");
-        // Marked first: the core commits the new vault before the kit shows.
-        crate::kit::mark_unconfirmed(&app, KitMode::Rotate { moved: 0 });
+        // Marked as soon as the core committed the new vault, before the kit shows.
+        let dir = app.data_dir.clone();
         app.background(
             &[],
-            move |ks| ks.rotate_recovery_key(secret),
+            move |ks| {
+                let rotated = ks.rotate_recovery_key(secret);
+                if let Ok(rotation) = &rotated {
+                    let mode = KitMode::Rotate {
+                        moved: rotation.moved,
+                    };
+                    crate::kit::mark_unconfirmed(&dir, mode);
+                }
+                rotated
+            },
             |app, result| match result {
                 Ok(rotation) => {
-                    crate::kit::mark_unconfirmed(
-                        app,
-                        KitMode::Rotate {
-                            moved: rotation.moved,
-                        },
-                    );
                     app.stop_sync();
                     crate::kit::start(
                         app,
@@ -530,10 +533,7 @@ pub fn rotate_key(app: &Rc<App>) {
                         rotation.kit,
                     );
                 }
-                Err(e) => {
-                    crate::kit::clear_unconfirmed(app);
-                    app.toast(&e.to_string())
-                }
+                Err(e) => app.toast(&e.to_string()),
             },
         );
     });

@@ -245,7 +245,10 @@ fn parse_marker(text: &str) -> Option<KitMode> {
     })
 }
 
-pub fn mark_unconfirmed(app: &App, mode: KitMode) {
+/// Records an unconfirmed kit in `data_dir`. Call it once the core has
+/// committed the new vault (on the worker thread, before any lock can drop
+/// the result on the UI side).
+pub fn mark_unconfirmed(data_dir: &std::path::Path, mode: KitMode) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let Some(text) = marker_text(mode) else {
@@ -256,7 +259,7 @@ pub fn mark_unconfirmed(app: &App, mode: KitMode) {
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(app.data_dir.join(MARKER))
+        .open(data_dir.join(MARKER))
         .and_then(|mut file| file.write_all(text.as_bytes()));
     if let Err(error) = written {
         eprintln!("keyshoal: could not record the unconfirmed kit: {error}");
