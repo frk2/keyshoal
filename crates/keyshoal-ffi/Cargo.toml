@@ -24,6 +24,7 @@ keyshoal-net = { workspace = true, optional = true }
 uniffi.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+getrandom.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

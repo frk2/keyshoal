@@ -132,7 +132,7 @@ pub struct LoginVersion {
     pub username: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct LoginInput {
     pub title: String,
     /// Any `https://` or `http://` address; it is stored as its origin.
@@ -142,7 +142,7 @@ pub struct LoginInput {
 }
 
 /// What an app prints or saves as the Emergency Kit. Each app draws it.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct EmergencyKit {
     pub vault_name: String,
     pub created_at_ms: u64,
@@ -153,11 +153,41 @@ pub struct EmergencyKit {
     pub qr_payload: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct RotationResult {
     /// Logins moved into the new vault. Each side of a conflict counts.
     pub moved: u32,
     pub kit: EmergencyKit,
+}
+
+// Debug output never shows a password or the recovery key.
+impl std::fmt::Debug for LoginInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginInput")
+            .field("title", &self.title)
+            .field("origin", &self.origin)
+            .field("username", &self.username)
+            .field("password", &"..")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for EmergencyKit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmergencyKit")
+            .field("vault_name", &self.vault_name)
+            .field("created_at_ms", &self.created_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RotationResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RotationResult")
+            .field("moved", &self.moved)
+            .field("kit", &self.kit)
+            .finish()
+    }
 }
 
 /// Which passphrase is current.
@@ -167,6 +197,10 @@ pub struct PassphraseStatus {
     pub changed_at_ms: u64,
     /// Concurrent changes that lost to the current one.
     pub superseded_ms: Vec<u64>,
+    /// Current passphrase values in the journal that are damaged or do not
+    /// hold this vault's keys. They are ignored; the next change or
+    /// recovery replaces them.
+    pub invalid_changes: u32,
     /// Since unlock, sync brought a passphrase set on another device.
     pub updated_from_sync: bool,
 }
@@ -254,6 +288,7 @@ struct Inner {
     last_sync_ms: Option<u64>,
     passphrase_from_sync: bool,
     lan_unavailable: bool,
+    lan_running: bool,
     lan_neighbors: u32,
 }
 
@@ -285,7 +320,7 @@ impl Inner {
 
     fn kit(&self) -> Result<EmergencyKit> {
         let session = self.session.as_ref().ok_or(KeyshoalError::Locked)?;
-        let info = session.info()?;
+        let info = session.info();
         let key = session.recovery_key();
         Ok(EmergencyKit {
             vault_name: info
@@ -325,6 +360,9 @@ pub struct Keyshoal {
     inner: Arc<Mutex<Inner>>,
     #[cfg(feature = "lan")]
     lan: Mutex<Option<keyshoal_net::Lan>>,
+    /// The app called `lan_start` and not `lan_stop`.
+    #[cfg(feature = "lan")]
+    lan_wanted: std::sync::atomic::AtomicBool,
 }
 
 impl Keyshoal {
@@ -334,10 +372,60 @@ impl Keyshoal {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    // Lock order: `lan` before `inner`, never the other way round. The LAN
+    // threads call back into `inner` (events and sync sessions), so `inner`
+    // is never held while `lan` is taken, and a `Lan` is stopped with
+    // neither lock held.
+
     fn changed(&self) {
         #[cfg(feature = "lan")]
         if let Some(lan) = self.lan.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
             lan.sync_now();
+        }
+    }
+
+    /// Starts the LAN transport if the app asked for it. Called after any unlock.
+    fn after_open(&self) {
+        #[cfg(feature = "lan")]
+        if self.lan_wanted.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = self.lan_up();
+        }
+    }
+
+    /// Stops the LAN transport, if running, with no lock held while it stops.
+    fn lan_down(&self) {
+        #[cfg(feature = "lan")]
+        {
+            let running = self.lan.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(lan) = running {
+                lan.stop();
+            }
+        }
+    }
+
+    #[cfg(feature = "lan")]
+    fn lan_up(&self) -> Result<()> {
+        let mut slot = self.lan.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return Ok(());
+        }
+        // Lan::start reports `Started` to the host, which takes `inner`:
+        // allowed, because `lan` comes first in the lock order.
+        match keyshoal_net::Lan::start(
+            Arc::new(lan::Host(Arc::downgrade(&self.inner))),
+            keyshoal_net::LanOptions::default(),
+        ) {
+            Ok(started) => {
+                *slot = Some(started);
+                Ok(())
+            }
+            Err(error) => {
+                drop(slot);
+                self.lock_inner().lan_unavailable = true;
+                Err(KeyshoalError::Sync(format!(
+                    "Nearby sync is unavailable: {error}"
+                )))
+            }
         }
     }
 }
@@ -359,10 +447,13 @@ impl Keyshoal {
                 last_sync_ms: None,
                 passphrase_from_sync: false,
                 lan_unavailable: false,
+                lan_running: false,
                 lan_neighbors: 0,
             })),
             #[cfg(feature = "lan")]
             lan: Mutex::new(None),
+            #[cfg(feature = "lan")]
+            lan_wanted: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -392,7 +483,10 @@ impl Keyshoal {
             .files
             .write_new_vault(&session.store_bytes(), &session.key_file_bytes())?;
         inner.opened(session);
-        inner.kit()
+        let kit = inner.kit();
+        drop(inner);
+        self.after_open();
+        kit
     }
 
     /// Unlocks with the passphrase alone.
@@ -410,10 +504,14 @@ impl Keyshoal {
             });
         };
         let mut session = keyring::unlock(&store, &keys, &passphrase)?;
-        if session.reconcile()? {
-            inner.files.write_keys(&session.key_file_bytes())?;
+        // Taking a newer synced passphrase never blocks the unlock. If the
+        // key file cannot be written now, the next unlock tries again.
+        if session.reconcile() {
+            let _ = inner.files.write_keys(&session.key_file_bytes());
         }
         inner.opened(session);
+        drop(inner);
+        self.after_open();
         Ok(())
     }
 
@@ -430,6 +528,8 @@ impl Keyshoal {
             .files
             .write_new_vault(&session.store_bytes(), &session.key_file_bytes())?;
         inner.opened(session);
+        drop(inner);
+        self.after_open();
         Ok(())
     }
 
@@ -456,12 +556,15 @@ impl Keyshoal {
             .write_same_vault(&session.store_bytes(), Some(&session.key_file_bytes()))?;
         inner.opened(session);
         drop(inner);
+        self.after_open();
         self.changed();
         Ok(())
     }
 
-    /// Forgets the keys in memory. Sync pauses until the next unlock.
+    /// Forgets the keys in memory. LAN sync stops advertising until the next
+    /// unlock, and restarts then if `lan_start` was called.
     pub fn lock(&self) {
+        self.lan_down();
         let mut inner = self.lock_inner();
         inner.session = None;
         inner.peers.clear();
@@ -470,8 +573,13 @@ impl Keyshoal {
 
     /// Locks and removes this device's vault file and key file.
     pub fn delete_vault(&self) -> Result<()> {
-        self.lock();
-        self.lock_inner().files.delete()?;
+        self.lan_down();
+        // One lock for both steps, so no unlock or sync can write in between.
+        let mut inner = self.lock_inner();
+        inner.session = None;
+        inner.peers.clear();
+        inner.revision += 1;
+        inner.files.delete()?;
         Ok(())
     }
 
@@ -507,9 +615,13 @@ impl Keyshoal {
             .files
             .write_new_vault(&fresh.store_bytes(), &fresh.key_file_bytes())?;
         inner.opened(fresh);
+        let kit = inner.kit()?;
+        drop(inner);
+        self.lan_down();
+        self.after_open();
         Ok(RotationResult {
             moved: moved as u32,
-            kit: inner.kit()?,
+            kit,
         })
     }
 
@@ -552,10 +664,11 @@ impl Keyshoal {
     pub fn passphrase_status(&self) -> Result<PassphraseStatus> {
         let mut inner = self.lock_inner();
         let from_sync = inner.passphrase_from_sync;
-        let status = inner.session()?.passphrase_status()?;
+        let status = inner.session()?.passphrase_status();
         Ok(PassphraseStatus {
             changed_at_ms: status.changed_at_ms,
             superseded_ms: status.superseded,
+            invalid_changes: status.invalid as u32,
             updated_from_sync: from_sync,
         })
     }
@@ -695,10 +808,8 @@ impl Keyshoal {
             .collect();
         let matched = recent.iter().filter(|p| p.matched).count() as u32;
         let peers = recent.len() as u32;
-        #[cfg(feature = "lan")]
-        let lan_running = self.lan.lock().unwrap_or_else(|p| p.into_inner()).is_some();
-        #[cfg(not(feature = "lan"))]
-        let lan_running = false;
+        // Read from `inner` only: taking `lan` here would invert the lock order.
+        let lan_running = inner.lan_running;
         let mode = if inner.session.is_none() {
             SyncMode::Paused
         } else if inner.lan_unavailable {
@@ -733,27 +844,26 @@ struct Driver {
 }
 
 impl Driver {
+    /// One step, all or nothing: the merge, the key file update and the
+    /// write happen on a copy, which replaces the open session only once the
+    /// files are written. Any error leaves memory and disk as they were.
     fn receive(&mut self, packet: &[u8]) -> Result<()> {
         let inner = self.inner.upgrade().ok_or(KeyshoalError::Locked)?;
         let mut inner = inner.lock().unwrap_or_else(|p| p.into_inner());
-        let session = inner.session()?;
-        let before = session.clone();
+        let mut next = inner.session()?.clone();
         let Some(outcome) = self
             .session
-            .receive(&mut session.replica, packet, &mut OsRandom)?
+            .receive(&mut next.replica, packet, &mut OsRandom)?
         else {
             return Ok(());
         };
         if outcome.added > 0 {
-            let adopted = session.reconcile()?;
-            let (store, keys) = (
-                session.store_bytes(),
-                adopted.then(|| session.key_file_bytes()),
-            );
-            if let Err(error) = inner.files.write_same_vault(&store, keys.as_deref()) {
-                inner.session = Some(before);
-                return Err(error.into());
-            }
+            let adopted = next.reconcile();
+            let keys = adopted.then(|| next.key_file_bytes());
+            inner
+                .files
+                .write_same_vault(&next.store_bytes(), keys.as_deref())?;
+            inner.session = Some(next);
             inner.revision += 1;
             inner.passphrase_from_sync |= adopted;
         }
@@ -871,7 +981,14 @@ mod lan {
             };
             let mut inner = inner.lock().unwrap_or_else(|p| p.into_inner());
             match event {
-                LanEvent::Started { .. } | LanEvent::Stopped => inner.lan_unavailable = false,
+                LanEvent::Started { .. } => {
+                    inner.lan_unavailable = false;
+                    inner.lan_running = true;
+                }
+                LanEvent::Stopped => {
+                    inner.lan_running = false;
+                    inner.lan_neighbors = 0;
+                }
                 LanEvent::Unavailable(_) => inner.lan_unavailable = true,
                 LanEvent::Neighbors(n) => inner.lan_neighbors = n as u32,
             }
@@ -883,27 +1000,16 @@ mod lan {
 #[uniffi::export]
 impl Keyshoal {
     /// Starts LAN sync: listen, advertise `_keyshoal-v3._tcp`, and sync with
-    /// neighbours every 2.8 seconds while unlocked. Desktop builds only.
+    /// neighbours every 2.8 seconds. It runs only while the vault is
+    /// unlocked: called while locked, it starts at the next unlock, and lock
+    /// stops it until then. Desktop builds only.
     pub fn lan_start(&self) -> Result<()> {
-        let mut lan = self.lan.lock().unwrap_or_else(|p| p.into_inner());
-        if lan.is_some() {
+        self.lan_wanted
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if self.state() != VaultState::Unlocked {
             return Ok(());
         }
-        match keyshoal_net::Lan::start(
-            Arc::new(lan::Host(Arc::downgrade(&self.inner))),
-            keyshoal_net::LanOptions::default(),
-        ) {
-            Ok(started) => {
-                *lan = Some(started);
-                Ok(())
-            }
-            Err(error) => {
-                self.lock_inner().lan_unavailable = true;
-                Err(KeyshoalError::Sync(format!(
-                    "Nearby sync is unavailable: {error}"
-                )))
-            }
-        }
+        self.lan_up()
     }
 
     /// Syncs with the LAN neighbours now instead of at the next tick, for a
@@ -913,10 +1019,9 @@ impl Keyshoal {
     }
 
     pub fn lan_stop(&self) {
-        let lan = self.lan.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(lan) = lan {
-            lan.stop();
-        }
+        self.lan_wanted
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.lan_down();
         self.lock_inner().lan_unavailable = false;
     }
 }

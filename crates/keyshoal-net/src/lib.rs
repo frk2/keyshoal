@@ -16,7 +16,8 @@ mod lan;
 pub use address::local_address;
 pub use frame::{MIN_FRAME, read_frame, write_frame};
 pub use lan::{
-    Lan, LanEvent, LanOptions, SERVICE_TYPE, instance_name, run_initiator, run_responder,
+    EXCHANGE_DEADLINE, Lan, LanEvent, LanOptions, SERVICE_TYPE, instance_name, run_initiator,
+    run_initiator_within, run_responder, run_responder_within,
 };
 
 /// One side of one sync exchange, as the app's core sees it.

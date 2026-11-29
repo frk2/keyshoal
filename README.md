@@ -60,3 +60,20 @@ npm run export:ios
 Use isolated X11 for the UI tests. Screenshot evidence needs FFmpeg with X11 capture and xdotool. Chrome automation needs `xdotool`, OpenSSL, and `npm exec -- playwright install chromium`. On a machine with Xvfb, run the UI tests under `xvfb-run -a`. Set `KEYSHOAL_REQUIRE_LAN=1` to run the real Bonjour/TCP integration test. The peer UI test requires local multicast and TCP as well as X11.
 
 See [visual verification](docs/verification.md) for the Windows and Linux screenshot archives and what each test covers.
+
+## Rust core for the native apps
+
+The native apps share one Rust core, in a Cargo workspace under `crates/`:
+
+- `keyshoal-core`: the vault, key file, journal, merge, sync protocol, setup codes, password generator and Chrome fill rules. It does no I/O of its own.
+- `keyshoal-net`: the LAN transport for Linux and Windows (framed TCP and DNS-SD).
+- `keyshoal-ffi`: the app API, with UniFFI.
+
+[docs/spec.md](docs/spec.md) gives the v3 format, key hierarchy and protocol, with test vectors. The v3 format does not sync with the Electron app.
+
+```sh
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo deny check
+cargo build -p keyshoal-ffi && cargo run -p keyshoal-bindgen -- generate target/debug/libkeyshoal_ffi.so --language swift --out-dir build/bindings/swift
+```

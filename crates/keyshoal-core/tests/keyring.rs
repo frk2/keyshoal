@@ -54,7 +54,7 @@ fn a_new_vault_unlocks_with_the_passphrase_alone_and_stores_no_secret_in_the_cle
         assert!(!contains(&key_file, secret) && !contains(&store, secret));
     }
     assert_eq!(
-        session.info().unwrap().unwrap(),
+        session.info().unwrap(),
         keyring::VaultInfo {
             name: "Home".into(),
             created_at_ms: T0
@@ -287,14 +287,14 @@ fn setup_codes_carry_no_recovery_key_and_join_with_the_passphrase() {
     assert!(b.replica.catalogue().unwrap().is_empty());
     sync(&mut b.replica, &mut a.replica, &mut rng);
     assert!(
-        !b.reconcile().unwrap(),
+        !b.reconcile(),
         "the joined device already has the current wrap"
     );
     assert_eq!(
         b.replica.reveal(&id, None).unwrap().as_str(),
         "shared secret"
     );
-    assert_eq!(b.info().unwrap().unwrap().name, "Home");
+    assert_eq!(b.info().unwrap().name, "Home");
     // The joined device has its own key file, with the same passphrase and recovery key.
     assert_ne!(b.key_file_bytes(), a.key_file_bytes());
     let reopened = keyring::unlock(&b.store_bytes(), &b.key_file_bytes(), PASS).unwrap();
@@ -344,8 +344,8 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     .unwrap();
 
     sync(&mut b.replica, &mut a.replica, &mut rng);
-    assert!(b.reconcile().unwrap());
-    assert!(!b.reconcile().unwrap());
+    assert!(b.reconcile());
+    assert!(!b.reconcile());
     assert_eq!(
         keyring::unlock(&b.store_bytes(), &b.key_file_bytes(), PASS).unwrap_err(),
         Error::WrongPassphrase
@@ -357,10 +357,11 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     )
     .unwrap();
     assert_eq!(
-        b.passphrase_status().unwrap(),
+        b.passphrase_status(),
         keyring::PassphraseStatus {
             changed_at_ms: T0 + DAY,
-            superseded: vec![]
+            superseded: vec![],
+            invalid: 0
         }
     );
     // New setup codes carry the new wrap.
@@ -382,14 +383,15 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     )
     .unwrap();
     sync(&mut a.replica, &mut b.replica, &mut rng);
-    assert!(a.reconcile().unwrap());
-    assert!(!b.reconcile().unwrap());
+    assert!(a.reconcile());
+    assert!(!b.reconcile());
     for device in [&a, &b] {
         assert_eq!(
-            device.passphrase_status().unwrap(),
+            device.passphrase_status(),
             keyring::PassphraseStatus {
                 changed_at_ms: T0 + 3 * DAY,
-                superseded: vec![T0 + 2 * DAY]
+                superseded: vec![T0 + 2 * DAY],
+                invalid: 0
             }
         );
         keyring::unlock(
@@ -417,8 +419,8 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     )
     .unwrap();
     sync(&mut b.replica, &mut a.replica, &mut rng);
-    assert!(b.reconcile().unwrap());
-    let status = b.passphrase_status().unwrap();
+    assert!(b.reconcile());
+    let status = b.passphrase_status();
     assert_eq!(status.superseded, Vec::<u64>::new());
     assert!(status.changed_at_ms > T0 + 3 * DAY);
     keyring::unlock(
@@ -431,7 +433,7 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     // Equal change times: the greater event ID wins, the same on both sides.
     let mut c = keyring::join(&mut rng, &b.setup_code(), "Fourth fixture passphrase").unwrap();
     sync(&mut c.replica, &mut b.replica, &mut rng);
-    let at = b.passphrase_status().unwrap().changed_at_ms + DAY;
+    let at = b.passphrase_status().changed_at_ms + DAY;
     b.change_passphrase(
         &mut rng,
         "Fourth fixture passphrase",
@@ -447,8 +449,8 @@ fn a_passphrase_change_syncs_and_concurrent_changes_pick_the_same_winner() {
     )
     .unwrap();
     sync(&mut b.replica, &mut c.replica, &mut rng);
-    b.reconcile().unwrap();
-    c.reconcile().unwrap();
+    b.reconcile();
+    c.reconcile();
     assert_eq!(b.key_file().wrap(), c.key_file().wrap());
 }
 
@@ -489,7 +491,7 @@ fn forgot_passphrase_keeps_the_vault_and_no_device_rejoins() {
         .save(&mut rng, &fields("From B", "b secret"), None)
         .unwrap();
     sync(&mut b.replica, &mut a.replica, &mut rng);
-    assert!(b.reconcile().unwrap());
+    assert!(b.reconcile());
     assert_eq!(a.replica.catalogue().unwrap().len(), 2);
     keyring::unlock(
         &b.store_bytes(),
@@ -549,7 +551,7 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
     assert_ne!(fresh.replica.vault_id(), a.replica.vault_id());
     assert_ne!(fresh.recovery_key().expose(), a.recovery_key().expose());
     assert_eq!(
-        fresh.info().unwrap().unwrap(),
+        fresh.info().unwrap(),
         keyring::VaultInfo {
             name: "Home".into(),
             created_at_ms: T0 + DAY
@@ -602,4 +604,210 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
     let mut rejoined = keyring::join(&mut rng, &fresh.setup_code(), PASS).unwrap();
     sync(&mut rejoined.replica, &mut fresh.replica, &mut rng);
     assert_eq!(rejoined.replica.catalogue().unwrap().len(), 3);
+}
+
+#[test]
+fn a_sync_never_moves_a_key_file_back_to_an_older_passphrase() {
+    // Review item 1: A changes P1 to P2; C joins from A's setup code with P2;
+    // C's first sync is with B, which only knows P1.
+    let mut rng = TestRandom::new(40);
+    let mut a = keyring::create(&mut rng, PASS, "Home", T0).unwrap();
+    let mut b = keyring::join(&mut rng, &a.setup_code(), PASS).unwrap();
+    sync(&mut b.replica, &mut a.replica, &mut rng);
+    a.change_passphrase(&mut rng, PASS, "Second fixture passphrase", T0 + DAY)
+        .unwrap();
+    let mut c = keyring::join(&mut rng, &a.setup_code(), "Second fixture passphrase").unwrap();
+    sync(&mut c.replica, &mut b.replica, &mut rng);
+    assert!(
+        !c.reconcile(),
+        "an older wrap from B must not replace C's newer one"
+    );
+    keyring::unlock(
+        &c.store_bytes(),
+        &c.key_file_bytes(),
+        "Second fixture passphrase",
+    )
+    .unwrap();
+    assert_eq!(
+        keyring::unlock(&c.store_bytes(), &c.key_file_bytes(), PASS).unwrap_err(),
+        Error::WrongPassphrase
+    );
+    assert_eq!(c.passphrase_status().changed_at_ms, T0 + DAY);
+    // B still adopts the newer one when it meets A.
+    sync(&mut b.replica, &mut a.replica, &mut rng);
+    assert!(b.reconcile());
+    sync(&mut c.replica, &mut b.replica, &mut rng);
+    assert!(!c.reconcile());
+    keyring::unlock(
+        &c.store_bytes(),
+        &c.key_file_bytes(),
+        "Second fixture passphrase",
+    )
+    .unwrap();
+
+    // The same after a forgot-passphrase recovery on A.
+    let mut d = keyring::join(&mut rng, &b.setup_code(), "Second fixture passphrase").unwrap();
+    sync(&mut d.replica, &mut b.replica, &mut rng);
+    let mut a = keyring::recover(
+        &mut rng,
+        &a.store_bytes(),
+        &a.key_file_bytes(),
+        &a.recovery_key().formatted(),
+        "Recovered fixture passphrase",
+        T0 + 2 * DAY,
+    )
+    .unwrap();
+    let mut e = keyring::join(&mut rng, &a.setup_code(), "Recovered fixture passphrase").unwrap();
+    sync(&mut e.replica, &mut d.replica, &mut rng);
+    assert!(!e.reconcile());
+    keyring::unlock(
+        &e.store_bytes(),
+        &e.key_file_bytes(),
+        "Recovered fixture passphrase",
+    )
+    .unwrap();
+    sync(&mut d.replica, &mut a.replica, &mut rng);
+    assert!(d.reconcile());
+}
+
+#[test]
+fn a_bad_passphrase_value_never_blocks_unlock_or_recovery_and_is_never_adopted() {
+    use keyshoal_core::{
+        Passphrase, RootKey,
+        journal::{Event, Kind},
+        keyring::{Wrap, pass_kek},
+        replica::SETTING_PASSPHRASE,
+    };
+    let mut rng = TestRandom::new(41);
+    let mut a = keyring::create(&mut rng, PASS, "Home", T0).unwrap();
+    let mut b = keyring::join(&mut rng, &a.setup_code(), PASS).unwrap();
+    sync(&mut b.replica, &mut a.replica, &mut rng);
+    let vault_id = *a.replica.vault_id();
+
+    // (1) A value that does not decrypt replaces the current one.
+    let keys = a.replica.keys().clone();
+    let parents = a.replica.journal().settings()[&SETTING_PASSPHRASE].clone();
+    let garbage = Event::new(
+        &keys,
+        Kind::Setting,
+        SETTING_PASSPHRASE,
+        &parents,
+        &[7u8; 80],
+        &[],
+    )
+    .unwrap();
+    a.replica.merge(vec![garbage]).unwrap();
+    assert_eq!(a.passphrase_status().invalid, 1);
+    assert!(!a.reconcile());
+    let (store, key_file) = (a.store_bytes(), a.key_file_bytes());
+    let mut opened = keyring::unlock(&store, &key_file, PASS).unwrap();
+    assert!(!opened.reconcile());
+    assert_eq!(opened.passphrase_status().changed_at_ms, T0);
+    // (2) A value that decrypts but is malformed.
+    a.replica
+        .put_setting(&mut rng, &SETTING_PASSPHRASE, T0 + DAY, b"short")
+        .unwrap();
+    assert!(!a.reconcile());
+    assert_eq!(a.passphrase_status().invalid, 1);
+    // (3) A well-formed wrap of another root key, under this vault's ID.
+    let pass = Passphrase::new("Attacker-chosen passphrase").unwrap();
+    let other = RootKey::generate(&mut rng).unwrap();
+    let wrap = Wrap::seal(
+        &mut rng,
+        &vault_id,
+        &other,
+        a.recovery_key(),
+        &pass,
+        T0 + 2 * DAY,
+    )
+    .unwrap();
+    let mut payload = wrap.bytes()[8..].to_vec();
+    payload.extend_from_slice(pass_kek(&vault_id, &pass, &wrap.salt).unwrap().as_ref());
+    a.replica
+        .put_setting(&mut rng, &SETTING_PASSPHRASE, T0 + 2 * DAY, &payload)
+        .unwrap();
+    sync(&mut b.replica, &mut a.replica, &mut rng);
+    assert!(
+        !b.reconcile(),
+        "a wrap that does not hold this vault's root key is never adopted"
+    );
+    assert_eq!(b.passphrase_status().invalid, 1);
+    keyring::unlock(&b.store_bytes(), &b.key_file_bytes(), PASS).unwrap();
+    assert!(
+        keyring::unlock(
+            &b.store_bytes(),
+            &b.key_file_bytes(),
+            "Attacker-chosen passphrase"
+        )
+        .is_err()
+    );
+
+    // Recovery still works, and its value replaces every bad one.
+    let mut recovered = keyring::recover(
+        &mut rng,
+        &store,
+        &key_file,
+        &a.recovery_key().formatted(),
+        "Recovered fixture passphrase",
+        T0,
+    )
+    .unwrap();
+    assert_eq!(recovered.passphrase_status().invalid, 0);
+    assert!(recovered.passphrase_status().changed_at_ms > T0);
+    let mut fixed = keyring::recover(
+        &mut rng,
+        &a.store_bytes(),
+        &a.key_file_bytes(),
+        &a.recovery_key().formatted(),
+        "Recovered fixture passphrase",
+        T0,
+    )
+    .unwrap();
+    let status = fixed.passphrase_status();
+    assert_eq!(status.invalid, 0);
+    assert!(
+        status.changed_at_ms > T0 + 2 * DAY,
+        "the floor counts the bad values' times"
+    );
+    sync(&mut b.replica, &mut fixed.replica, &mut rng);
+    assert!(b.reconcile());
+    keyring::unlock(
+        &b.store_bytes(),
+        &b.key_file_bytes(),
+        "Recovered fixture passphrase",
+    )
+    .unwrap();
+    assert!(!recovered.reconcile() && !fixed.reconcile());
+}
+
+#[test]
+fn rotation_succeeds_when_split_conflicts_pass_the_login_limit() {
+    use keyshoal_core::limits::MAX_LOGINS;
+    let mut rng = TestRandom::new(42);
+    let mut a = keyring::create(&mut rng, PASS, "Home", T0).unwrap();
+    let shared = a
+        .replica
+        .save(&mut rng, &fields("Shared", "base"), None)
+        .unwrap();
+    for n in 1..MAX_LOGINS {
+        a.replica
+            .save(&mut rng, &fields(&format!("Login {n}"), "x"), None)
+            .unwrap();
+    }
+    assert!(
+        a.replica
+            .save(&mut rng, &fields("One too many", "x"), None)
+            .is_err()
+    );
+    let mut b = a.replica.clone();
+    a.replica
+        .save(&mut rng, &fields("Shared", "from A"), Some(&shared))
+        .unwrap();
+    b.save(&mut rng, &fields("Shared", "from B"), Some(&shared))
+        .unwrap();
+    common::exchange(&mut a.replica, &mut b, &mut rng).unwrap();
+    assert_eq!(a.replica.catalogue().unwrap().len(), MAX_LOGINS);
+    let (fresh, moved) = a.rotate(&mut rng, PASS, T0 + DAY).unwrap();
+    assert_eq!(moved, MAX_LOGINS + 1);
+    assert_eq!(fresh.replica.catalogue().unwrap().len(), MAX_LOGINS + 1);
 }

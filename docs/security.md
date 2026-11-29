@@ -2,6 +2,8 @@
 
 Keyshoal protects a closed vault copied from disk and authenticates data exchanged on an untrusted LAN. It does not protect secrets from a compromised operating system, browser, or unlocked app. The application and protocol have not been independently audited.
 
+The sections from “Two secrets” to “Chrome boundary” describe the Electron app and the JS core (`packages/vault`, format v1/v2). The native apps use the Rust core (format v3), described in [The v3 Rust core](#the-v3-rust-core) and, byte for byte, in [spec.md](spec.md). The two formats do not sync with each other.
+
 ## Two secrets, the device key file, and per-record encryption
 
 - A system CSPRNG generates the 32-byte security key, 16-byte vault ID and 16-byte KDF salt. No device saves the passphrase. iOS stores the security key in the current device’s unlocked-only Keychain. Linux and Windows desktops keep a local key file instead (below).
@@ -38,3 +40,63 @@ A QR or setup code transfers the security key and authenticated empty header, ne
 ## Chrome boundary
 
 The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` with no broad host permission or persistent browser password cache. Chrome permits only the ID in the locally installed native host manifest. The stdio relay never reads a vault file. On Linux it uses a private per-user Unix socket. On Windows the desktop starts a local named-pipe broker restricted to the current user's SID and session. The broker refuses remote clients and a preexisting pipe name, and the relay verifies the broker’s account and session. The broker exits with the desktop. The Windows package hardens Electron’s ASAR loading and checks embedded archive integrity, which does not replace Authenticode signing. The user opens the real popup and selects an exact HTTPS match. Fill stays bound to the original top-frame document, checks origin and form targets again, declines conflicts, and does not submit. Browsers and pages receiving a filled password can read it. Active same-user malware and a compromised Chrome or same-origin site are outside the trust model.
+
+## The v3 Rust core
+
+`crates/keyshoal-core` is used by every native app through `crates/keyshoal-ffi`.
+
+**Key hierarchy**
+- A vault has a random 32-byte root key, made once.
+- HKDF-SHA-256, salted with the vault ID, derives separate catalogue, password, event, store, sync and setting keys from the root key.
+- Nothing is derived from the passphrase or the recovery key, so a passphrase change does not re-encrypt anything.
+
+**Device key file**
+- Each device keeps `keyshoal-v3.keys` (`KSKEYS03`, 224 bytes). It is never synced as a file.
+- It seals the root key twice: under `HKDF(Argon2id(NFC passphrase, salt), vault ID)`, with the parameters of the JS core, and under `HKDF(recovery key, vault ID)`.
+- The passphrase box also carries the recovery key, so an unlocked device can show the Emergency Kit again.
+- Unlock asks only for the passphrase, and checks that both boxes hold the same root key.
+
+**Recovery key**
+- 256 random bits, shown once in the Emergency Kit as 14 groups of 4 Crockford base32 digits, with a 24-bit checksum that catches typos.
+- It opens this device's recovery box and nothing else.
+- Forgot passphrase sets a new passphrase on the same vault, so no device rejoins.
+- With the key file, either secret alone opens this device's copy. Someone who copies `keyshoal-v3.keys` can guess the passphrase offline at Argon2id cost. Someone who has the recovery key and the key file needs no passphrase. Keep the kit offline and the passphrase long.
+
+**Setup code**
+- It carries the vault ID and the passphrase wrap: the root key and recovery key sealed under the passphrase. It never carries the recovery key in the clear.
+- A new device asks for the passphrase. A setup code is as sensitive as a key file: guessing the passphrase against it costs one Argon2id run per guess.
+
+**Synced passphrase**
+- A passphrase change or a recovery appends an encrypted setting event to the journal, sealed again under a root-derived key.
+- Every unlocked device that receives it rewrites its own key file, so the vault keeps one passphrase.
+- A copy of the store file alone therefore holds nothing to guess against.
+- Concurrent changes resolve the same way everywhere: the latest change time wins, then the greatest event ID. A change made after seeing another always wins.
+- A passphrase change does **not** revoke someone who knew the old passphrase and kept a key file or setup code. The root key is the same.
+- A device adopts a synced wrap only when it is newer than its own key file's, and only after checking that the wrap opens to this vault's root key and recovery key. The check uses the wrap's KEK, carried inside the encrypted setting; the KEK does not reveal the passphrase. A damaged or foreign passphrase value is skipped and never blocks unlock or recovery. The next change or recovery replaces it.
+
+**Rotation**
+- Rotating the recovery key is the revocation step. It makes a new vault ID, root key and recovery key, and moves the current logins.
+- Old devices' packets stop authenticating, and they must delete the vault and join again.
+- History and tombstones are not carried. Anyone who kept the old vault and an old secret can still read the logins as they were before rotation, so change any password that matters.
+
+**Records and journal**
+- Records, the change graph, conflicts and tombstones work as in the JS replica above, in a fresh binary format.
+- Each event names its kind and is authenticated with the event key. The store file is authenticated with the store key.
+- Merge is set union, all or nothing. Property tests show that replicas exchanging in any order converge to the union of all changes.
+- Listing, merging and sync never open a password box.
+
+**Sync**
+- One exchange is three XChaCha20-Poly1305 packets (hello, offer, fill) under the sync key. Each is bound to the vault ID and to a hash of the packets before it, so a packet cannot be replayed into another exchange.
+- After one exchange both sides hold the union. Each packet's size is checked before it is decrypted.
+- Desktop discovery is DNS-SD `_keyshoal-v3._tcp`, with the address, frame and time limits of the JS transport. Mobile apps use their own discovery and move the same packets.
+- A whole exchange must finish within 30 s. A neighbour that fails 3 exchanges in a row is dropped for 10 minutes. Listening and advertising stop while the vault is locked.
+- As before, this is vault-group authentication without forward secrecy. Any device with the root key is a full member.
+
+**Implementation**
+- The code uses RustCrypto (`argon2`, `chacha20poly1305` with XChaCha20-Poly1305, `hkdf`, `hmac`, `sha2`) and OS randomness through `getrandom`.
+- MACs, digests and checksums are compared in constant time with `subtle`.
+- Keys, passphrases and recovery keys are held in `zeroize`/`secrecy` types that clear on drop, and are built in place without stack copies. They print as `..` in debug output, as do `LoginInput`'s password and the Emergency Kit's recovery key in the FFI records.
+- `keyshoal-core` and `keyshoal-net` have `#![forbid(unsafe_code)]`. The UniFFI layer generates the only `unsafe` code.
+- A password crosses the FFI boundary only through `reveal` and `fill_answer`, and leaves Rust's control there. The foreign runtime (Swift, Kotlin, C#) does not guarantee erasure.
+- Files are written to a new, exclusively created temporary file with a random name, flushed and renamed. A change of vault ID goes through a pending key file. A sync step is all or nothing. See spec.md, “Files on a device”.
+- Not covered: rollback by replacing both files with older authentic copies, compaction of the journal, and secure erasure of old ciphertext on disk.

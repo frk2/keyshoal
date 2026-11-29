@@ -22,11 +22,12 @@ use zeroize::Zeroizing;
 use crate::{
     Error, Passphrase, Random, Replica, Result, RootKey, base32,
     crypto::{self, NONCE, argon2id, ct_eq, hkdf, label, sha256},
+    journal::EventId,
     journal::store_vault_id,
     keys::{VaultId, VaultKeys},
     random::array,
     record::LoginFields,
-    replica::{SETTING_INFO, SETTING_PASSPHRASE},
+    replica::{SETTING_INFO, SETTING_PASSPHRASE, SettingValue},
 };
 
 pub const KEY_FILE_MAGIC: &[u8; 8] = b"KSKEYS03";
@@ -44,6 +45,8 @@ pub const KEY_FILE: usize = 8 + 16 + WRAP + RECOVERY_BOX;
 /// Recovery key: 32 key bytes and a 3-byte checksum, 56 base32 digits in 14 groups of 4.
 pub const RECOVERY_BYTES: usize = 32 + 3;
 pub const RECOVERY_GROUPS: usize = 14;
+/// Passphrase setting payload: the wrap without its change time, and its KEK.
+pub const PASS_SETTING: usize = WRAP - 8 + 32;
 /// Setup code payload: vault ID, wrap, 4-byte checksum.
 pub const SETUP_BYTES: usize = 16 + WRAP + 4;
 pub const MAX_VAULT_NAME_CHARS: usize = 64;
@@ -70,11 +73,20 @@ fn recovery_check(key: &[u8; 32]) -> [u8; 3] {
 
 impl RecoveryKey {
     pub fn generate(rng: &mut dyn Random) -> Result<Self> {
-        Ok(Self(Zeroizing::new(array(rng)?)))
+        let mut key = Zeroizing::new([0u8; 32]);
+        rng.fill(key.as_mut())?;
+        Ok(Self(key))
     }
 
+    /// For tests and vectors: the array is a copy the caller must not keep.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
+    }
+
+    fn from_slice(bytes: &[u8]) -> Self {
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&bytes[..32]);
+        Self(key)
     }
 
     /// Parses what a user typed or a QR held: case, spaces and dashes do not
@@ -90,13 +102,13 @@ impl RecoveryKey {
         };
         let digits = base32::normalize(body).ok_or(err.clone())?;
         let bytes = base32::decode(&digits, RECOVERY_BYTES).ok_or(err)?;
-        let key: [u8; 32] = bytes[..32].try_into().expect("32 bytes");
-        if !ct_eq(&recovery_check(&key), &bytes[32..]) {
+        let key = Self::from_slice(&bytes[..32]);
+        if !ct_eq(&recovery_check(key.expose()), &bytes[32..]) {
             return Err(Error::Input(
                 "This recovery key has a typo. Check each group against your Emergency Kit.",
             ));
         }
-        Ok(Self(Zeroizing::new(key)))
+        Ok(key)
     }
 
     pub fn expose(&self) -> &[u8; 32] {
@@ -219,6 +231,17 @@ impl Wrap {
         pass: &Passphrase,
         changed_at_ms: u64,
     ) -> Result<Self> {
+        Ok(Self::seal_with_kek(rng, vault, root, recovery, pass, changed_at_ms)?.0)
+    }
+
+    fn seal_with_kek(
+        rng: &mut dyn Random,
+        vault: &VaultId,
+        root: &RootKey,
+        recovery: &RecoveryKey,
+        pass: &Passphrase,
+        changed_at_ms: u64,
+    ) -> Result<(Self, crypto::Key)> {
         let salt: [u8; 16] = array(rng)?;
         let kek = pass_kek(vault, pass, &salt)?;
         let mut plain = Zeroizing::new([0u8; 64]);
@@ -230,11 +253,12 @@ impl Wrap {
             &pass_aad(vault, changed_at_ms, &salt),
             plain.as_ref(),
         )?;
-        Ok(Self {
+        let wrap = Self {
             changed_at_ms,
             salt,
             sealed: sealed.try_into().expect("fixed box size"),
-        })
+        };
+        Ok((wrap, kek))
     }
 
     /// Opens the wrap. Takes one Argon2id run.
@@ -246,9 +270,27 @@ impl Wrap {
             &self.sealed,
         )
         .ok_or(Error::WrongPassphrase)?;
-        let root = RootKey::from_bytes(plain[..32].try_into().expect("32 bytes"));
-        let recovery = RecoveryKey::from_bytes(plain[32..64].try_into().expect("32 bytes"));
-        Ok((root, recovery))
+        Self::keys_of(&plain).ok_or(Error::Damaged("Damaged passphrase wrap."))
+    }
+
+    /// Opens the wrap with its key-encryption key, without the passphrase.
+    pub fn open_with_kek(&self, vault: &VaultId, kek: &[u8; 32]) -> Option<(RootKey, RecoveryKey)> {
+        let plain = crypto::open(
+            kek,
+            &pass_aad(vault, self.changed_at_ms, &self.salt),
+            &self.sealed,
+        )?;
+        Self::keys_of(&plain)
+    }
+
+    fn keys_of(plain: &[u8]) -> Option<(RootKey, RecoveryKey)> {
+        if plain.len() != 64 {
+            return None;
+        }
+        Some((
+            RootKey::from_slice(&plain[..32])?,
+            RecoveryKey::from_slice(&plain[32..]),
+        ))
     }
 
     pub fn bytes(&self) -> [u8; WRAP] {
@@ -270,15 +312,26 @@ impl Wrap {
         })
     }
 
-    /// The setting payload: the wrap after its change time.
-    fn payload(&self) -> Vec<u8> {
-        self.bytes()[8..].to_vec()
+    /// The passphrase setting's payload: the wrap after its change time,
+    /// then its key-encryption key, so a device that holds the root key can
+    /// check what the wrap holds before it adopts it. The setting box seals
+    /// the payload under a root-derived key.
+    fn setting_payload(&self, kek: &[u8; 32]) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(self.bytes()[8..].to_vec());
+        out.extend_from_slice(kek);
+        out
     }
 
-    fn from_setting(changed_at_ms: u64, payload: &[u8]) -> Result<Self> {
+    /// The wrap and key-encryption key of a passphrase setting's payload.
+    fn from_setting(changed_at_ms: u64, payload: &[u8]) -> Option<(Self, crypto::Key)> {
+        if payload.len() != PASS_SETTING {
+            return None;
+        }
         let mut bytes = changed_at_ms.to_be_bytes().to_vec();
-        bytes.extend_from_slice(payload);
-        Self::parse(&bytes)
+        bytes.extend_from_slice(&payload[..WRAP - 8]);
+        let mut kek = Zeroizing::new([0u8; 32]);
+        kek.copy_from_slice(&payload[WRAP - 8..]);
+        Some((Self::parse(&bytes).ok()?, kek))
     }
 }
 
@@ -359,9 +412,7 @@ impl KeyFile {
             &self.recovery,
         )
         .ok_or(Error::WrongRecoveryKey)?;
-        Ok(RootKey::from_bytes(plain[..].try_into().map_err(|_| {
-            Error::Damaged("Damaged Keyshoal key file.")
-        })?))
+        RootKey::from_slice(&plain).ok_or(Error::Damaged("Damaged Keyshoal key file."))
     }
 }
 
@@ -452,6 +503,9 @@ pub struct PassphraseStatus {
     pub changed_at_ms: u64,
     /// Change times of concurrent passphrase changes that lost.
     pub superseded: Vec<u64>,
+    /// Current passphrase values that do not open or do not hold this
+    /// vault's keys. They are ignored; the next change replaces them.
+    pub invalid: usize,
 }
 
 /// An unlocked vault on this device: its replica, its key file and the
@@ -460,6 +514,7 @@ pub struct PassphraseStatus {
 pub struct Session {
     pub replica: Replica,
     key_file: KeyFile,
+    root: RootKey,
     recovery: RecoveryKey,
 }
 
@@ -470,7 +525,7 @@ pub fn create(rng: &mut dyn Random, passphrase: &str, name: &str, now_ms: u64) -
     let vault_id: VaultId = array(rng)?;
     let root = RootKey::generate(rng)?;
     let recovery = RecoveryKey::generate(rng)?;
-    let wrap = Wrap::seal(rng, &vault_id, &root, &recovery, &pass, now_ms)?;
+    let (wrap, kek) = Wrap::seal_with_kek(rng, &vault_id, &root, &recovery, &pass, now_ms)?;
     let key_file = KeyFile::new(rng, vault_id, wrap.clone(), &root, &recovery)?;
     let mut replica = Replica::new(Arc::new(VaultKeys::derive(&root, vault_id)));
     put_info(
@@ -482,10 +537,16 @@ pub fn create(rng: &mut dyn Random, passphrase: &str, name: &str, now_ms: u64) -
         },
         now_ms,
     )?;
-    replica.put_setting(rng, &SETTING_PASSPHRASE, now_ms, &wrap.payload())?;
+    replica.put_setting(
+        rng,
+        &SETTING_PASSPHRASE,
+        now_ms,
+        &wrap.setting_payload(&kek),
+    )?;
     Ok(Session {
         replica,
         key_file,
+        root,
         recovery,
     })
 }
@@ -501,31 +562,32 @@ fn check_pair(store: &[u8], key_file: &[u8]) -> Result<KeyFile> {
 }
 
 /// Day-to-day unlock: the passphrase alone opens this device's key file.
+/// Call [`Session::reconcile`] afterwards; it never blocks the unlock.
 pub fn unlock(store: &[u8], key_file: &[u8], passphrase: &str) -> Result<Session> {
     let file = check_pair(store, key_file)?;
     let (root, recovery) = file
         .wrap
         .open(&file.vault_id, &Passphrase::existing(passphrase)?)?;
     // Both boxes must hold the same root key.
-    if !ct_eq(
-        file.open_recovery(&recovery)
-            .map_err(|_| Error::Damaged("Damaged Keyshoal key file."))?
-            .expose(),
-        root.expose(),
-    ) {
+    let boxed = file
+        .open_recovery(&recovery)
+        .map_err(|_| Error::Damaged("Damaged Keyshoal key file."))?;
+    if !ct_eq(boxed.expose(), root.expose()) {
         return Err(Error::Damaged("Damaged Keyshoal key file."));
     }
     let replica = Replica::open(Arc::new(VaultKeys::derive(&root, file.vault_id)), store)?;
     Ok(Session {
         replica,
         key_file: file,
+        root,
         recovery,
     })
 }
 
 /// Forgot passphrase: the recovery key opens this device's recovery box and
 /// the user sets a new passphrase. It stays the same vault; the new
-/// passphrase syncs to the other devices.
+/// passphrase syncs to the other devices. It works even when the journal
+/// holds passphrase values that are damaged.
 pub fn recover(
     rng: &mut dyn Random,
     store: &[u8],
@@ -542,9 +604,10 @@ pub fn recover(
     let mut session = Session {
         replica,
         key_file: file,
+        root,
         recovery,
     };
-    session.set_passphrase(rng, &root, &pass, now_ms)?;
+    session.set_passphrase(rng, &pass, now_ms)?;
     Ok(session)
 }
 
@@ -560,7 +623,21 @@ pub fn join(rng: &mut dyn Random, setup_code: &str, passphrase: &str) -> Result<
     Ok(Session {
         replica,
         key_file,
+        root,
         recovery,
+    })
+}
+
+fn parse_info(_changed_at_ms: u64, payload: &[u8]) -> Option<VaultInfo> {
+    if payload.len() < 9 {
+        return None;
+    }
+    let created_at_ms = u64::from_be_bytes(payload[..8].try_into().ok()?);
+    let name = core::str::from_utf8(&payload[8..]).ok()?;
+    let name = check_name(name).ok().filter(|n| n == name)?;
+    Some(VaultInfo {
+        name,
+        created_at_ms,
     })
 }
 
@@ -582,20 +659,14 @@ impl Session {
         &self.recovery
     }
 
-    pub fn info(&self) -> Result<Option<VaultInfo>> {
-        let Some(value) = self.replica.setting(&SETTING_INFO)? else {
-            return Ok(None);
-        };
-        let err = Error::Damaged("Damaged vault setting.");
-        if value.payload.len() < 9 {
-            return Err(err);
-        }
-        let created_at_ms = u64::from_be_bytes(value.payload[..8].try_into().expect("8 bytes"));
-        let name = core::str::from_utf8(&value.payload[8..]).map_err(|_| err.clone())?;
-        Ok(Some(VaultInfo {
-            name: check_name(name).map_err(|_| err)?,
-            created_at_ms,
-        }))
+    /// The vault's name and creation time. A damaged value is skipped.
+    pub fn info(&self) -> Option<VaultInfo> {
+        let value = self
+            .replica
+            .setting_where(&SETTING_INFO, |changed, payload| {
+                parse_info(changed, payload).is_some()
+            })?;
+        parse_info(value.changed_at_ms, &value.payload)
     }
 
     /// A setup code with the current passphrase wrap.
@@ -607,47 +678,119 @@ impl Session {
         .encode()
     }
 
-    pub fn passphrase_status(&self) -> Result<PassphraseStatus> {
-        Ok(match self.replica.setting(&SETTING_PASSPHRASE)? {
-            Some(value) => PassphraseStatus {
-                changed_at_ms: value.changed_at_ms,
-                superseded: value.superseded,
-            },
-            None => PassphraseStatus {
-                changed_at_ms: self.key_file.wrap.changed_at_ms,
-                superseded: Vec::new(),
-            },
-        })
+    /// True when a passphrase setting decrypts, parses, and its wrap opens
+    /// with its own KEK to exactly this vault's root key and recovery key.
+    fn holds_our_keys(&self, changed_at_ms: u64, payload: &[u8]) -> bool {
+        let Some((wrap, kek)) = Wrap::from_setting(changed_at_ms, payload) else {
+            return false;
+        };
+        match wrap.open_with_kek(&self.key_file.vault_id, &kek) {
+            Some((root, recovery)) => {
+                ct_eq(root.expose(), self.root.expose())
+                    && ct_eq(recovery.expose(), self.recovery.expose())
+            }
+            None => false,
+        }
     }
 
-    /// Takes the journal's current passphrase wrap into the key file. Call it
-    /// after unlock and after every merge; write the key file when it returns
-    /// true. The recovery box does not change.
-    pub fn reconcile(&mut self) -> Result<bool> {
-        let Some(value) = self.replica.setting(&SETTING_PASSPHRASE)? else {
-            return Ok(false);
-        };
-        let wrap = Wrap::from_setting(value.changed_at_ms, &value.payload)?;
-        if wrap == self.key_file.wrap {
-            return Ok(false);
+    /// The journal's winning passphrase value among the valid ones.
+    fn passphrase_winner(&self) -> Option<SettingValue> {
+        self.replica
+            .setting_where(&SETTING_PASSPHRASE, |changed, payload| {
+                self.holds_our_keys(changed, payload)
+            })
+    }
+
+    pub fn passphrase_status(&self) -> PassphraseStatus {
+        match self.passphrase_winner() {
+            Some(value) if value.changed_at_ms >= self.key_file.wrap.changed_at_ms => {
+                PassphraseStatus {
+                    changed_at_ms: value.changed_at_ms,
+                    superseded: value.superseded,
+                    invalid: value.invalid,
+                }
+            }
+            other => PassphraseStatus {
+                changed_at_ms: self.key_file.wrap.changed_at_ms,
+                superseded: Vec::new(),
+                invalid: other.map_or_else(
+                    || {
+                        self.replica
+                            .journal()
+                            .settings()
+                            .get(&SETTING_PASSPHRASE)
+                            .map_or(0, |heads| heads.len())
+                    },
+                    |value| value.invalid,
+                ),
+            },
         }
-        self.key_file.wrap = wrap;
-        Ok(true)
+    }
+
+    /// Takes the journal's winning passphrase wrap into the key file when it
+    /// is newer than the key file's. Call it after unlock and after every
+    /// merge, and write the key file when it returns true. It never moves the
+    /// key file back to an older passphrase, never adopts a value that does
+    /// not hold this vault's keys, and never fails. The recovery box does not
+    /// change.
+    pub fn reconcile(&mut self) -> bool {
+        let Some(value) = self.passphrase_winner() else {
+            return false;
+        };
+        let Some((wrap, _)) = Wrap::from_setting(value.changed_at_ms, &value.payload) else {
+            return false;
+        };
+        if wrap == self.key_file.wrap {
+            return false;
+        }
+        let ours = self.key_file.wrap.changed_at_ms;
+        let newer = match value.changed_at_ms.cmp(&ours) {
+            core::cmp::Ordering::Greater => true,
+            core::cmp::Ordering::Less => false,
+            // A tie: the journal's rule decides. If the key file's wrap is in
+            // the journal, adopt only a value with a greater event ID.
+            core::cmp::Ordering::Equal => match self.event_of_wrap(&self.key_file.wrap) {
+                Some(event) => value.event > event,
+                None => true,
+            },
+        };
+        if newer {
+            self.key_file.wrap = wrap;
+        }
+        newer
+    }
+
+    fn event_of_wrap(&self, wrap: &Wrap) -> Option<EventId> {
+        self.replica
+            .setting_heads(&SETTING_PASSPHRASE)
+            .into_iter()
+            .find_map(|(event, changed, payload)| {
+                let (found, _) = Wrap::from_setting(changed, payload.as_ref())?;
+                (found == *wrap).then_some(event)
+            })
     }
 
     fn set_passphrase(
         &mut self,
         rng: &mut dyn Random,
-        root: &RootKey,
         pass: &Passphrase,
         now_ms: u64,
     ) -> Result<()> {
-        // A later change must sort after the current one even if this clock is behind.
-        let floor = self.passphrase_status()?.changed_at_ms.saturating_add(1);
-        let wrap = Wrap::seal(
+        // A later change must sort after every current value, valid or not,
+        // even if this clock is behind, so it always replaces them.
+        let floor = self
+            .replica
+            .setting_heads(&SETTING_PASSPHRASE)
+            .iter()
+            .map(|(_, changed, _)| *changed)
+            .chain([self.key_file.wrap.changed_at_ms])
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let (wrap, kek) = Wrap::seal_with_kek(
             rng,
             &self.key_file.vault_id,
-            root,
+            &self.root,
             &self.recovery,
             pass,
             now_ms.max(floor),
@@ -657,7 +800,7 @@ impl Session {
             rng,
             &SETTING_PASSPHRASE,
             wrap.changed_at_ms,
-            &wrap.payload(),
+            &wrap.setting_payload(&kek),
         )?;
         self.replica = replica;
         self.key_file.wrap = wrap;
@@ -673,16 +816,16 @@ impl Session {
         now_ms: u64,
     ) -> Result<()> {
         let new = Passphrase::new(new)?;
-        let (root, _) = self
-            .key_file
+        self.key_file
             .wrap
             .open(&self.key_file.vault_id, &Passphrase::existing(current)?)?;
-        self.set_passphrase(rng, &root, &new, now_ms)
+        self.set_passphrase(rng, &new, now_ms)
     }
 
     /// Makes a new vault with a new root key and recovery key and moves the
-    /// current logins into it. Each side of a conflict becomes its own login.
-    /// History and deletions are not carried. Other devices must join again.
+    /// current logins into it. Each side of a conflict becomes its own login,
+    /// even past the login limit, so rotation always succeeds. History and
+    /// deletions are not carried. Other devices must join again.
     pub fn rotate(
         &self,
         rng: &mut dyn Random,
@@ -693,12 +836,12 @@ impl Session {
             .wrap
             .open(&self.key_file.vault_id, &Passphrase::existing(passphrase)?)?;
         let name = self
-            .info()?
+            .info()
             .map_or_else(|| "Keyshoal".to_owned(), |info| info.name);
         let mut fresh = create(rng, passphrase, &name, now_ms)?;
         let logins: Vec<LoginFields> = self.replica.current_logins()?;
         for login in &logins {
-            fresh.replica.save(rng, login, None)?;
+            fresh.replica.save_uncapped(rng, login)?;
         }
         Ok((fresh, logins.len()))
     }
