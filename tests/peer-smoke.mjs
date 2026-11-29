@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { decodeSetup } from '@keyshoal/vault/protocol';
 import { PASS, instance, createVault, addLogin, evidence } from './smoke-utils.mjs';
 import { link, sync, settled, edit, scanSetup, wait, row, revealButton } from './peer-ui-utils.mjs';
 
@@ -21,7 +20,6 @@ try {
   await sync(a, 'Pause');
   const original = await addLogin(a.page, origin, 'Shared demo account');
   const code = await scanSetup(a);
-  const { key } = decodeSetup(code);
   const b = await instance(); runs.push(b);
   const c = await instance(); runs.push(c);
   await link(b, code);
@@ -66,7 +64,7 @@ try {
   await b.page.getByRole('button', { name: 'Lock', exact: true }).click();
   await b.page.getByRole('heading', { name: 'Unlock Keyshoal' }).waitFor(wait);
   await b.page.locator('#passphrase').fill(PASS);
-  await b.page.locator('#key').fill(key);
+  assert.equal(await b.page.locator('#key').isVisible(), false);
   await b.page.getByRole('button', { name: 'Unlock vault' }).click();
   await hasPassword(b, 'Edited on B', versionB);
   await b.page.locator('#sync-badge').filter({ hasText: 'Offline · saved on this device' }).waitFor(wait);
