@@ -37,3 +37,7 @@ credentials.json
 # .NET build output (apps/windows)
 bin/
 obj/
+
+# Python bytecode
+__pycache__/
+*.pyc

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Keyshoal
+GenericName=Password Manager
+Comment=Keep website logins in an encrypted vault that syncs over your own network
+Exec=keyshoal
+Icon=app.keyshoal.Vault
+Terminal=false
+Categories=Utility;GTK;
+Keywords=password;vault;login;keys;
+StartupNotify=true
+StartupWMClass=keyshoal
+DBusActivatable=false
