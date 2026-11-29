@@ -1,6 +1,7 @@
 import { packager } from '@electron/packager';
 import { flipFuses, FuseV1Options as F, FuseVersion } from '@electron/fuses';
-import { chmod, cp, lstat, mkdir, readdir } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, rm } from 'node:fs/promises';
+import { buildDeb } from './package-deb.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -56,9 +57,16 @@ if (windows) {
   const tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
   execFileSync(tar, ['-acf', filename, '-C', path.dirname(directory), path.basename(directory)], { stdio: 'inherit' });
 } else {
+  // Chromium falls back to this setuid-root helper when it cannot use user
+  // namespaces, and then asks the user to make it root-owned with mode 4755.
+  // Keyshoal never needs it: the .deb's AppArmor profile enables the user
+  // namespace sandbox, and without the helper Chromium's error points to that
+  // AppArmor fix instead of to a setuid binary.
+  await rm(path.join(directory, 'chrome-sandbox'), { force: true });
   await distributionMode(directory);
   execFileSync('tar', ['-cJf', filename, '-C', path.dirname(directory), path.basename(directory)], {
     env: { ...process.env, XZ_OPT: '-T2 -3' }, stdio: 'inherit'
   });
+  console.log(await buildDeb(directory, distributionMode));
 }
 console.log(filename);
