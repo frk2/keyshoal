@@ -27,6 +27,7 @@ pub struct Files {
 const STORE: &str = "keyshoal-v3.vault";
 const KEYS: &str = "keyshoal-v3.keys";
 const PENDING: &str = "keyshoal-v3.keys.pending";
+const TEMP: &str = ".tmp";
 
 impl Files {
     pub fn open(dir: &str) -> io::Result<Self> {
@@ -76,18 +77,43 @@ impl Files {
         self.read(KEYS, KEY_FILE)
     }
 
+    /// Writes to a new temporary file with a random name, created
+    /// exclusively (`O_CREAT|O_EXCL`, which never follows a link) with mode
+    /// 0600 on Unix, then renames it over `name`.
     fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let temp = self.path(&format!("{name}.tmp"));
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random)
+            .map_err(|_| io::Error::other("Secure randomness unavailable."))?;
+        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let temp = self.path(&format!(".{name}.{suffix}{TEMP}"));
         let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
-        fs::rename(&temp, self.path(name))?;
+        if let Err(error) = written.and_then(|()| fs::rename(&temp, self.path(name))) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
         sync_dir(&self.dir)
+    }
+
+    /// Removes temporary files that an interrupted write left behind.
+    fn remove_temps(&self) -> io::Result<()> {
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".keyshoal-v3.")
+                && name.ends_with(TEMP)
+                && entry.file_type()?.is_file()
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Same vault: the store first, then the key file. If only the store
@@ -115,6 +141,7 @@ impl Files {
 
     /// Finishes or discards an interrupted new-vault write.
     pub fn settle(&self) -> io::Result<()> {
+        self.remove_temps()?;
         let Some(pending) = self.read(PENDING, KEY_FILE)? else {
             return Ok(());
         };
@@ -136,14 +163,8 @@ impl Files {
     /// Removes this device's vault file and key file. Like any file deletion,
     /// this does not securely erase the disk blocks.
     pub fn delete(&self) -> io::Result<()> {
-        for name in [
-            STORE,
-            KEYS,
-            PENDING,
-            &format!("{STORE}.tmp"),
-            &format!("{KEYS}.tmp"),
-            &format!("{PENDING}.tmp"),
-        ] {
+        self.remove_temps()?;
+        for name in [STORE, KEYS, PENDING] {
             match fs::remove_file(self.path(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}

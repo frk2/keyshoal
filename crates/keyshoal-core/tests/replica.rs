@@ -390,3 +390,55 @@ fn field_rules_match_the_js_core() {
     assert_eq!(a.search("nothing").unwrap().len(), 0);
     assert_eq!(a.search("").unwrap().len(), 1);
 }
+
+#[test]
+fn one_damaged_record_does_not_hide_the_others_or_block_rotation() {
+    let mut rng = TestRandom::new(9);
+    let k = keys(11);
+    let mut a = Replica::new(k.clone());
+    a.save(&mut rng, &fields("Healthy", "fine"), None).unwrap();
+    // A record whose catalogue box does not open, under a valid event MAC.
+    let broken = Event::new(
+        &k,
+        keyshoal_core::journal::Kind::Login,
+        [0x42; 16],
+        &Default::default(),
+        &[9u8; 60],
+        &[9u8; 60],
+    )
+    .unwrap();
+    a.merge(vec![broken]).unwrap();
+    let list = a.catalogue().unwrap();
+    assert_eq!(list.len(), 2);
+    let damaged = list.iter().find(|e| e.title == "Damaged login").unwrap();
+    assert!(a.reveal(&damaged.id, None).is_err());
+    assert_eq!(
+        a.current_logins().unwrap().len(),
+        1,
+        "rotation moves the healthy login and skips the damaged one"
+    );
+    a.delete(&damaged.id).unwrap();
+    assert_eq!(a.catalogue().unwrap().len(), 1);
+}
+
+#[test]
+fn canonical_origins_are_idempotent() {
+    for input in [
+        "https://EXAMPLE.com:443/x",
+        "http://[::ffff:1.2.3.4]:80",
+        "https://ëxample.com",
+        "http://0x7f.1",
+        "https://a%2eb.com",
+        "https://example.com.",
+        "https://例え.テスト",
+        "https://%65xample.com",
+        "https://EXAMPLE.com:0443",
+    ] {
+        let once = keyshoal_core::fill::allowed_origin(input).unwrap();
+        assert_eq!(
+            keyshoal_core::fill::allowed_origin(&once).unwrap(),
+            once,
+            "{input}"
+        );
+    }
+}

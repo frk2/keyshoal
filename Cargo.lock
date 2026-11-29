@@ -1078,6 +1078,7 @@ dependencies = [
 name = "keyshoal-ffi"
 version = "0.3.0"
 dependencies = [
+ "getrandom",
  "keyshoal-core",
  "keyshoal-net",
  "tempfile",
