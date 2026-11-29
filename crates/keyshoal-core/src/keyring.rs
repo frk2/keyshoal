@@ -177,7 +177,8 @@ fn pass_aad(vault: &VaultId, changed_at: u64, salt: &[u8; 16]) -> Vec<u8> {
     out
 }
 
-fn pass_kek(vault: &VaultId, pass: &Passphrase, salt: &[u8; 16]) -> Result<crypto::Key> {
+/// The passphrase key-encryption key. Public for test vectors.
+pub fn pass_kek(vault: &VaultId, pass: &Passphrase, salt: &[u8; 16]) -> Result<crypto::Key> {
     let stretched = argon2id(pass.bytes(), salt)?;
     Ok(hkdf(stretched.as_ref(), vault, &label("wrap/passphrase")))
 }
@@ -188,7 +189,8 @@ fn recovery_aad(vault: &VaultId) -> Vec<u8> {
     out
 }
 
-fn recovery_kek(vault: &VaultId, key: &RecoveryKey) -> crypto::Key {
+/// The recovery key-encryption key. Public for test vectors.
+pub fn recovery_kek(vault: &VaultId, key: &RecoveryKey) -> crypto::Key {
     hkdf(key.expose(), vault, &label("wrap/recovery"))
 }
 
@@ -301,7 +303,8 @@ impl fmt::Debug for KeyFile {
 }
 
 impl KeyFile {
-    fn new(
+    /// A key file holding `wrap` and a fresh recovery box.
+    pub fn new(
         rng: &mut dyn Random,
         vault_id: VaultId,
         wrap: Wrap,

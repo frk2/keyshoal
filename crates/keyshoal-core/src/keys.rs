@@ -44,6 +44,18 @@ impl VaultKeys {
     pub fn vault_id(&self) -> &VaultId {
         &self.vault_id
     }
+
+    /// Every derived key by name, for test vectors.
+    pub fn expose_for_vectors(&self) -> [(&'static str, &[u8; 32]); 6] {
+        [
+            ("catalogue", &self.catalogue),
+            ("password", &self.password),
+            ("event", &self.event),
+            ("store", &self.store),
+            ("sync", &self.sync),
+            ("setting", &self.setting),
+        ]
+    }
 }
 
 impl fmt::Debug for VaultKeys {
