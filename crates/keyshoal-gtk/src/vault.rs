@@ -29,6 +29,8 @@ pub struct VaultView {
     /// The login on the right now, so a refresh with no change to it keeps
     /// the page as it is (a revealed password stays revealed).
     shown: RefCell<Option<LoginSummary>>,
+    /// Rows that showed a password, masked again on reset.
+    revealed: RefCell<Vec<gtk::glib::WeakRef<adw::ActionRow>>>,
     conflicts: RefCell<usize>,
 }
 
@@ -152,12 +154,18 @@ impl VaultView {
             rows: RefCell::default(),
             selected: RefCell::default(),
             shown: RefCell::default(),
+            revealed: RefCell::default(),
             conflicts: RefCell::new(0),
         }
     }
 
     /// Back to an empty view: on lock, delete and open.
     pub fn reset(&self) {
+        for row in self.revealed.take() {
+            if let Some(row) = row.upgrade() {
+                row.set_subtitle("••••••••••••");
+            }
+        }
         self.search.set_text("");
         self.rows.replace(Vec::new());
         self.selected.replace(None);
@@ -379,13 +387,18 @@ fn show_login(app: &Rc<App>) {
 
     let id = item.id.clone();
     let weak = app.weak();
-    let row = password.clone();
+    // Weak: the row owns this button, so a strong capture would keep a
+    // revealed password alive after the page is gone.
+    let row = password.downgrade();
     reveal.connect_toggled(move |button| {
-        let Some(app) = weak.upgrade() else { return };
+        let (Some(app), Some(row)) = (weak.upgrade(), row.upgrade()) else {
+            return;
+        };
         if button.is_active() {
             match app.ks.reveal(id.clone(), None) {
                 Ok(secret) => {
                     row.set_subtitle(&secret);
+                    app.vault.revealed.borrow_mut().push(row.downgrade());
                     button.set_icon_name("view-conceal-symbolic");
                     button.set_tooltip_text(Some("Hide password"));
                     button.update_property(&[gtk::accessible::Property::Label("Hide password")]);
@@ -508,13 +521,18 @@ fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
                 app.weak(),
                 item.id.clone(),
                 version.version.clone(),
-                password.clone(),
+                password.downgrade(),
             );
             reveal.connect_toggled(move |button| {
-                let Some(app) = weak.upgrade() else { return };
+                let (Some(app), Some(row)) = (weak.upgrade(), row.upgrade()) else {
+                    return;
+                };
                 if button.is_active() {
                     match app.ks.reveal(id.clone(), Some(v.clone())) {
-                        Ok(secret) => row.set_subtitle(&secret),
+                        Ok(secret) => {
+                            row.set_subtitle(&secret);
+                            app.vault.revealed.borrow_mut().push(row.downgrade());
+                        }
                         Err(error) => app.toast(&error.to_string()),
                     }
                 } else {

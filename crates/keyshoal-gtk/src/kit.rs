@@ -102,7 +102,7 @@ impl KitPages {
         card.append(&qr);
         column.append(&card);
         column.append(&widgets::note(
-            "Print this or save the PDF somewhere offline. Keyshoal can’t recover your vault without it. Keep it apart from your devices. With it, Forgot passphrase? sets a new passphrase for this vault. The QR holds only the recovery key.",
+            "Print this, or save it as a PDF and keep the file offline (not in email or cloud storage). Keyshoal can’t recover your vault without it. Keep it apart from your devices. With it, Forgot passphrase? sets a new passphrase for this vault. The QR holds only the recovery key.",
         ));
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         buttons.set_halign(gtk::Align::Center);
@@ -352,22 +352,33 @@ pub fn connect(app: &Rc<App>) {
     });
 }
 
-/// Prints the kit shown now. `KEYSHOAL_TEST_KIT_PDF` exports straight to
-/// that file instead of opening the print dialog, for headless tests.
+/// Prints the kit shown now, through the print dialog (which also offers
+/// Print to File for a PDF). The page is drawn from `app.kit` when the
+/// print runs, so the operation holds no copy of the key, and a lock
+/// cancels it and closes the dialog.
 pub fn print(app: &Rc<App>) {
-    let Some(kit) = app.kit.borrow().as_ref().map(|(_, kit)| kit.clone()) else {
+    if app.kit.borrow().is_none() || app.print.borrow().is_some() {
         return;
-    };
+    }
     let operation = gtk::PrintOperation::new();
     operation.set_job_name("Keyshoal Emergency Kit");
     operation.set_n_pages(1);
     operation.set_embed_page_setup(true);
     operation.set_allow_async(true);
-    let kit = Rc::new(kit);
-    operation.connect_draw_page(move |_, context, _| draw_kit(context, &kit));
+    let weak = app.weak();
+    operation.connect_draw_page(move |operation, context, _| {
+        let kit = weak
+            .upgrade()
+            .and_then(|app| app.kit.borrow().as_ref().map(|(_, kit)| kit.clone()));
+        match kit {
+            Some(kit) => draw_kit(context, &kit),
+            None => operation.cancel(),
+        }
+    });
     let weak = app.weak();
     operation.connect_done(move |operation, result| {
         let Some(app) = weak.upgrade() else { return };
+        app.print.replace(None);
         match result {
             gtk::PrintOperationResult::Error => {
                 let message = operation
@@ -376,19 +387,15 @@ pub fn print(app: &Rc<App>) {
                     .unwrap_or_else(|| "Printing failed.".into());
                 app.toast(&message);
             }
-            gtk::PrintOperationResult::Apply => app.toast("Emergency Kit sent to print."),
+            gtk::PrintOperationResult::Apply => app.toast(
+                "Emergency Kit printed. If you saved a PDF, keep it offline: not in email or cloud storage.",
+            ),
             _ => {}
         }
     });
-    let export = std::env::var_os("KEYSHOAL_TEST_KIT_PDF");
-    let action = match &export {
-        Some(path) => {
-            operation.set_export_filename(path);
-            gtk::PrintOperationAction::Export
-        }
-        None => gtk::PrintOperationAction::PrintDialog,
-    };
-    if let Err(error) = operation.run(action, Some(&app.window)) {
+    app.print.replace(Some(operation.clone()));
+    if let Err(error) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(&app.window)) {
+        app.print.replace(None);
         app.toast(&error.to_string());
     }
 }
@@ -492,7 +499,7 @@ fn draw_kit(context: &gtk::PrintContext, kit: &EmergencyKit) {
     cr.line_to(margin + text_width, y);
     let _ = cr.stroke();
     y += 28.0;
-    let body = "Keep this kit offline and apart from your devices. If you forget your passphrase, open Keyshoal, choose <b>Forgot passphrase?</b>, type this recovery key (or scan the QR on a phone) and set a new passphrase. Your vault and your other devices stay as they are.\n\nAnyone with this kit and one of your devices can open your vault, so store it like a passport. If you lose it, or someone else may have seen it, unlock Keyshoal and choose <b>Rotate recovery key</b> to make a new kit.";
+    let body = "Keep this kit offline and apart from your devices. If you saved it as a PDF, keep that file offline too (not in email or cloud storage), or delete it once printed. If you forget your passphrase, open Keyshoal, choose <b>Forgot passphrase?</b>, type this recovery key (or scan the QR on a phone) and set a new passphrase. Your vault and your other devices stay as they are.\n\nAnyone with this kit and one of your devices can open your vault, so store it like a passport. If you lose it, or someone else may have seen it, unlock Keyshoal and choose <b>Rotate recovery key</b> to make a new kit.";
     show(
         &cr,
         &layout(context, body, "Sans 10.5", text_width),

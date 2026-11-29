@@ -1097,6 +1097,7 @@ dependencies = [
  "pangocairo",
  "qrcode",
  "rqrr",
+ "rustix",
  "tempfile",
  "zeroize",
 ]

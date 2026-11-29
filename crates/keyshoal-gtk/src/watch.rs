@@ -1,19 +1,24 @@
-//! When to lock by itself: on suspend, when the session locks or goes idle,
-//! and after a while without input in Keyshoal.
+//! When to lock by itself: before sleep, when the session locks or goes
+//! idle, and after a while without input in Keyshoal.
 //!
 //! - logind on the system bus: `PrepareForSleep(true)` from the manager, and
-//!   `Lock` or `IdleHint = true` on this session.
+//!   `Lock` or `IdleHint = true` on this session. While the vault is open,
+//!   Keyshoal holds a logind *delay* inhibitor for sleep, so the system
+//!   waits (up to logind's InhibitDelayMaxSec) until the vault is locked
+//!   before it suspends or hibernates.
 //! - The screen savers on the session bus: GNOME's and the freedesktop one
 //!   (KDE, Xfce, Cinnamon, MATE) send `ActiveChanged(true)` when the screen
 //!   locks or blanks.
-//! - Keyshoal's own inactivity timer, for desktops with none of these.
+//! - Keyshoal's own inactivity timer, on the boot-time clock.
 //!
-//! `KEYSHOAL_TEST_LOGIND_BUS=session` listens for the logind signals on the
-//! session bus from any sender, so a headless test can send them.
+//! `KEYSHOAL_TEST_LOGIND_BUS=session` also watches a logind on the session
+//! bus, where a test runs a fake one. It adds a source; it never replaces
+//! the system bus.
 
 use std::cell::Cell;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk::gio;
 use gtk::glib;
@@ -29,11 +34,14 @@ pub enum Trigger {
     SessionLocked,
     SessionIdle,
     ScreenSaver,
+    Inactive,
 }
 
 const LOGIN1: &str = "org.freedesktop.login1";
+const LOGIN1_PATH: &str = "/org/freedesktop/login1";
 const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
+const LOGIN1_USER: &str = "org.freedesktop.login1.User";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 /// Whether one D-Bus signal asks Keyshoal to lock.
@@ -62,9 +70,12 @@ pub fn trigger_for(interface: &str, member: &str, params: &Variant) -> Option<Tr
     }
 }
 
-/// Keeps the D-Bus subscriptions alive.
+/// The subscriptions, and the logind connections to take inhibitors from.
 pub struct Watch {
     subscriptions: Vec<(gio::DBusConnection, gio::SignalSubscriptionId)>,
+    logind: Vec<gio::DBusConnection>,
+    /// Sources that report suspend or a locked session were found.
+    pub has_session_sources: bool,
 }
 
 impl Drop for Watch {
@@ -80,68 +91,49 @@ impl Drop for Watch {
 /// services are skipped. `lock` runs on the main thread.
 pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
     let lock = Rc::new(lock);
-    let test_bus = std::env::var("KEYSHOAL_TEST_LOGIND_BUS").is_ok_and(|v| v == "session");
     let session = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
-    let system = if test_bus {
-        session.clone()
-    } else {
-        gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()
+    let system = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok();
+    let mut watch = Watch {
+        subscriptions: Vec::new(),
+        logind: Vec::new(),
+        has_session_sources: false,
     };
-    let mut subscriptions = Vec::new();
-    let mut subscribe = |connection: &gio::DBusConnection,
-                         sender: Option<&str>,
-                         interface: &str,
-                         member: Option<&str>,
-                         path: Option<&str>| {
-        let lock = lock.clone();
-        #[allow(deprecated)]
-        let id = connection.signal_subscribe(
-            sender,
-            Some(interface),
-            member,
-            path,
-            None,
-            gio::DBusSignalFlags::NONE,
-            move |_, _, _, interface, member, params| {
-                if let Some(trigger) = trigger_for(interface, member, params) {
-                    lock(trigger);
-                }
-            },
-        );
-        subscriptions.push((connection.clone(), id));
-    };
-
-    if let Some(system) = &system {
-        let sender = (!test_bus).then_some(LOGIN1);
-        subscribe(
-            system,
-            sender,
-            LOGIN1_MANAGER,
-            Some("PrepareForSleep"),
-            Some("/org/freedesktop/login1"),
-        );
-        // This session's object path; any session in test mode.
-        let path = if test_bus {
-            None
-        } else {
-            own_session_path(system)
-        };
-        if test_bus || path.is_some() {
-            subscribe(
-                system,
-                sender,
-                LOGIN1_SESSION,
-                Some("Lock"),
-                path.as_deref(),
-            );
-            subscribe(
-                system,
-                sender,
-                PROPERTIES,
-                Some("PropertiesChanged"),
-                path.as_deref(),
-            );
+    let mut logind_buses: Vec<gio::DBusConnection> = system.iter().cloned().collect();
+    if std::env::var("KEYSHOAL_TEST_LOGIND_BUS").is_ok_and(|v| v == "session")
+        && let Some(session) = &session
+    {
+        logind_buses.push(session.clone());
+    }
+    for bus in logind_buses {
+        if !has_owner(&bus, LOGIN1) {
+            continue;
         }
+        watch.subscribe(
+            &bus,
+            LOGIN1,
+            LOGIN1_MANAGER,
+            "PrepareForSleep",
+            Some(LOGIN1_PATH),
+            &lock,
+        );
+        match session_path(&bus) {
+            Some(path) => {
+                watch.subscribe(&bus, LOGIN1, LOGIN1_SESSION, "Lock", Some(&path), &lock);
+                watch.subscribe(
+                    &bus,
+                    LOGIN1,
+                    PROPERTIES,
+                    "PropertiesChanged",
+                    Some(&path),
+                    &lock,
+                );
+            }
+            None => eprintln!(
+                "keyshoal: no logind session found; session lock and idle are not watched"
+            ),
+        }
+        watch.logind.push(bus);
+        watch.has_session_sources = true;
     }
     if let Some(session) = &session {
         for (name, path) in [
@@ -152,42 +144,181 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
             ),
             ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
         ] {
-            subscribe(session, Some(name), name, Some("ActiveChanged"), Some(path));
+            watch.subscribe(session, name, name, "ActiveChanged", Some(path), &lock);
+            watch.has_session_sources |= has_owner(session, name);
         }
     }
-    Watch { subscriptions }
+    watch
 }
 
-/// logind's object path for this process's session, such as
+impl Watch {
+    fn subscribe(
+        &mut self,
+        connection: &gio::DBusConnection,
+        sender: &str,
+        interface: &str,
+        member: &str,
+        path: Option<&str>,
+        lock: &Rc<impl Fn(Trigger) + 'static>,
+    ) {
+        let lock = lock.clone();
+        #[allow(deprecated)]
+        let id = connection.signal_subscribe(
+            Some(sender),
+            Some(interface),
+            Some(member),
+            path,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, interface, member, params| {
+                if let Some(trigger) = trigger_for(interface, member, params) {
+                    lock(trigger);
+                }
+            },
+        );
+        self.subscriptions.push((connection.clone(), id));
+    }
+
+    /// Takes a sleep delay inhibitor from each logind; `done` gets the fds.
+    /// Closing them lets the system sleep.
+    pub fn inhibit_sleep(&self, done: impl FnOnce(Vec<OwnedFd>) + 'static) {
+        let buses = self.logind.clone();
+        glib::spawn_future_local(async move {
+            let mut fds = Vec::new();
+            for bus in buses {
+                let reply = bus
+                    .call_with_unix_fd_list_future(
+                        Some(LOGIN1),
+                        LOGIN1_PATH,
+                        LOGIN1_MANAGER,
+                        "Inhibit",
+                        Some(
+                            &("sleep", "Keyshoal", "Lock the vault before sleep", "delay")
+                                .to_variant(),
+                        ),
+                        Some(glib::VariantTy::new("(h)").expect("type")),
+                        gio::DBusCallFlags::NONE,
+                        2000,
+                        gio::UnixFDList::NONE,
+                    )
+                    .await;
+                match reply {
+                    Ok((reply, Some(list))) => {
+                        let index = reply
+                            .child_value(0)
+                            .get::<glib::variant::Handle>()
+                            .map(|h| h.0);
+                        if let Some(fd) = index.and_then(|i| list.get(i).ok()) {
+                            fds.push(fd);
+                        }
+                    }
+                    Ok((_, None)) => {}
+                    Err(error) => eprintln!("keyshoal: could not delay sleep: {error}"),
+                }
+            }
+            done(fds);
+        });
+    }
+}
+
+fn has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
+    bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&(name,).to_variant()),
+        Some(glib::VariantTy::new("(b)").expect("type")),
+        gio::DBusCallFlags::NONE,
+        1000,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+    .and_then(|reply| reply.child_value(0).get::<bool>())
+    .unwrap_or(false)
+}
+
+fn call(
+    bus: &gio::DBusConnection,
+    path: &str,
+    interface: &str,
+    method: &str,
+    args: Variant,
+    reply: &str,
+) -> Option<Variant> {
+    bus.call_sync(
+        Some(LOGIN1),
+        path,
+        interface,
+        method,
+        Some(&args),
+        Some(glib::VariantTy::new(reply).ok()?),
+        gio::DBusCallFlags::NONE,
+        1000,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+}
+
+/// logind's object path for this user's session, such as
 /// `/org/freedesktop/login1/session/_32`. Signals come from that path, not
 /// from the `auto` alias.
-fn own_session_path(system: &gio::DBusConnection) -> Option<String> {
-    let reply = system
-        .call_sync(
-            Some(LOGIN1),
-            "/org/freedesktop/login1",
-            LOGIN1_MANAGER,
-            "GetSessionByPID",
-            Some(&(std::process::id(),).to_variant()),
-            Some(glib::VariantTy::new("(o)").ok()?),
-            gio::DBusCallFlags::NONE,
-            1000,
-            gio::Cancellable::NONE,
-        )
-        .ok()?;
-    reply.child_value(0).str().map(str::to_owned)
+///
+/// `GetSession("auto")` finds the caller's session, and works for apps in
+/// GNOME's and KDE's `app-*.scope` units, where `GetSessionByPID` fails.
+/// Without one (a process outside any session), the user's display session.
+pub fn session_path(bus: &gio::DBusConnection) -> Option<String> {
+    let path = |reply: Variant| reply.child_value(0).str().map(str::to_owned);
+    if let Some(found) = call(
+        bus,
+        LOGIN1_PATH,
+        LOGIN1_MANAGER,
+        "GetSession",
+        ("auto",).to_variant(),
+        "(o)",
+    )
+    .and_then(path)
+    {
+        return Some(found);
+    }
+    let uid = rustix::process::getuid().as_raw();
+    let user = call(
+        bus,
+        LOGIN1_PATH,
+        LOGIN1_MANAGER,
+        "GetUser",
+        (uid,).to_variant(),
+        "(o)",
+    )
+    .and_then(path)?;
+    let display = call(
+        bus,
+        &user,
+        PROPERTIES,
+        "Get",
+        (LOGIN1_USER, "Display").to_variant(),
+        "(v)",
+    )?;
+    display_session(&display.child_value(0).as_variant()?)
 }
 
-/// Keyshoal's own inactivity timer.
+/// The session path from a User's `Display` property, `(so)`; `/` means none.
+fn display_session(display: &Variant) -> Option<String> {
+    let (_, path) = display.get::<(String, glib::variant::ObjectPath)>()?;
+    let path = path.as_str().to_owned();
+    (path != "/").then_some(path)
+}
+
+/// Keyshoal's own inactivity timer, on the boot-time clock.
 pub struct Idle {
-    last: Cell<Instant>,
+    last: Cell<Duration>,
     limit: Duration,
 }
 
 impl Idle {
     pub fn new(limit: Duration) -> Rc<Self> {
         Rc::new(Self {
-            last: Cell::new(Instant::now()),
+            last: Cell::new(crate::clock::boot_now()),
             limit,
         })
     }
@@ -206,11 +337,12 @@ impl Idle {
     }
 
     pub fn touch(&self) {
-        self.last.set(Instant::now());
+        self.last.set(crate::clock::boot_now());
     }
 
-    pub fn expired_at(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last.get()) >= self.limit
+    /// `now` is boot time, so a suspend longer than the limit expires it.
+    pub fn expired_at(&self, now: Duration) -> bool {
+        now.saturating_sub(self.last.get()) >= self.limit
     }
 }
 
@@ -290,12 +422,30 @@ mod tests {
     }
 
     #[test]
-    fn idle_timer() {
+    fn user_display_session() {
+        let display = |path: &str| {
+            (
+                "7",
+                glib::variant::ObjectPath::try_from(path.to_owned()).unwrap(),
+            )
+                .to_variant()
+        };
+        assert_eq!(
+            display_session(&display("/org/freedesktop/login1/session/_7")).as_deref(),
+            Some("/org/freedesktop/login1/session/_7")
+        );
+        assert_eq!(display_session(&display("/")), None);
+        assert_eq!(display_session(&"x".to_variant()), None);
+    }
+
+    #[test]
+    fn idle_timer_counts_suspended_time() {
         let idle = Idle::new(Duration::from_secs(60));
-        let now = Instant::now();
-        assert!(!idle.expired_at(now));
-        assert!(idle.expired_at(now + Duration::from_secs(61)));
+        let start = crate::clock::boot_now();
+        assert!(!idle.expired_at(start));
+        // A resume after the limit, by the boot-time clock.
+        assert!(idle.expired_at(start + Duration::from_secs(61)));
         idle.touch();
-        assert!(!idle.expired_at(Instant::now() + Duration::from_secs(59)));
+        assert!(!idle.expired_at(crate::clock::boot_now() + Duration::from_secs(59)));
     }
 }

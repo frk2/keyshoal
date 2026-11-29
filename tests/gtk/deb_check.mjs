@@ -50,7 +50,12 @@ assert.match(field('Depends'), /\blibrsvg2-common\b/, 'The SVG icon needs the gd
 assert.match(field('Conflicts'), /\bkeyshoal-electron\b/);
 const control = execFileSync('dpkg-deb', ['--ctrl-tarfile', deb]);
 const scripts = execFileSync('tar', ['-t'], { input: control, encoding: 'utf8' }).split('\n');
-assert.ok(!scripts.some(name => /(postinst|prerm|postrm|conffiles)$/.test(name)), 'No maintainer scripts are needed.');
+assert.ok(!scripts.some(name => /conffiles$/.test(name)), 'The GTK package has no conffiles.');
+// Maintainer scripts only retire the old Electron `keyshoal` package's profile.
+for (const name of ['preinst', 'postinst', 'postrm']) {
+  const body = execFileSync('tar', ['-xO', './' + name], { input: control, encoding: 'utf8' });
+  assert.match(body, /dpkg-maintscript-helper rm_conffile \/etc\/apparmor\.d\/keyshoal 0\.3\.0~ -- "\$@"/, name);
+}
 
 const desktop = execFileSync('tar', ['-xO', './usr/share/applications/app.keyshoal.Vault.desktop'], {
   input: execFileSync('dpkg-deb', ['--fsys-tarfile', deb], { maxBuffer: 1 << 28 }), encoding: 'utf8'
@@ -66,4 +71,4 @@ try {
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
-console.log(`${deb}: ${entries.size} root-owned entries, app + desktop file + icons + Chrome relay and extension, no AppArmor profile, no setuid or writable files.`);
+console.log(`${deb}: ${entries.size} root-owned entries, app + desktop file + icons + Chrome relay and extension, no AppArmor profile, no setuid or writable files, scripts that retire the old profile.`);

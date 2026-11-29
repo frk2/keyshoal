@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -22,7 +22,7 @@ pub struct App {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
-    pub clipboard: Rc<SecretClipboard<gdk::Clipboard>>,
+    pub clipboard: SecretClipboard<gdk::Clipboard>,
     idle: Option<Rc<Idle>>,
     /// The user paused sync. Kept for this run of the app.
     pub paused: Cell<bool>,
@@ -39,6 +39,16 @@ pub struct App {
     /// main thread: stopping waits for its threads.
     lan: mpsc::Sender<bool>,
     lan_error: Arc<Mutex<Option<String>>>,
+    /// Goes up at each lock. Work that started before a lock and ends
+    /// after it is dropped (see `background`).
+    generation: Cell<u64>,
+    /// True while the core is locking on a worker thread.
+    locking: Cell<bool>,
+    /// logind delay inhibitors held while the vault is open.
+    inhibitors: RefCell<Vec<std::os::fd::OwnedFd>>,
+    /// A print of the Emergency Kit in progress, cancelled on lock.
+    pub print: RefCell<Option<gtk::PrintOperation>>,
+    no_lock_sources_shown: Cell<bool>,
 }
 
 struct CreateForm {
@@ -298,6 +308,7 @@ impl App {
         let clipboard = SecretClipboard::new(
             gtk::prelude::WidgetExt::display(&window).clipboard(),
             CLEAR_AFTER,
+            crate::clock::boot_now,
         );
         let app = Rc::new(App {
             ks,
@@ -318,6 +329,11 @@ impl App {
             watch: RefCell::new(None),
             lan,
             lan_error,
+            generation: Cell::new(0),
+            locking: Cell::new(false),
+            inhibitors: RefCell::default(),
+            print: RefCell::new(None),
+            no_lock_sources_shown: Cell::new(false),
         });
         app.connect_forms();
         crate::kit::connect(&app);
@@ -374,6 +390,10 @@ impl App {
 
     /// Runs `work` on a worker thread (the KDF calls take about a second),
     /// with `busy` insensitive meanwhile, then `done` on the main thread.
+    ///
+    /// If Keyshoal locked while `work` ran, `done` is skipped: a result from
+    /// before the lock must not reappear after it. If `work` opened the
+    /// vault meanwhile (unlock, create, rotate…), it is locked again.
     pub fn background<T: Send + 'static>(
         self: &Rc<Self>,
         busy: &[gtk::Widget],
@@ -386,16 +406,34 @@ impl App {
             widget.set_sensitive(false);
         }
         let app = self.clone();
+        let generation = self.generation.get();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || work(&ks)).await;
             for widget in &busy {
                 widget.set_sensitive(true);
+            }
+            if app.generation.get() != generation {
+                drop(result);
+                app.relock_stale();
+                return;
             }
             match result {
                 Ok(value) => done(&app, value),
                 Err(_) => app.toast("Keyshoal hit an internal error."),
             }
         });
+    }
+
+    /// Work that began before a lock finished after it.
+    fn relock_stale(self: &Rc<Self>) {
+        if self.ks.state() == VaultState::Unlocked {
+            let ks = self.ks.clone();
+            gio::spawn_blocking(move || ks.lock());
+        }
+        self.forms.clear();
+        self.kit.replace(None);
+        self.kit_pages.clear();
+        self.toast("Keyshoal locked before that finished. If you rotated the recovery key, unlock and choose Show Emergency Kit to print the new one.");
     }
 
     /// The vault just opened: start sync and show the logins.
@@ -408,9 +446,35 @@ impl App {
             idle.touch();
         }
         self.start_sync();
+        self.hold_sleep();
         self.vault.reset();
         self.refresh();
         self.show("vault");
+        let quiet = self
+            .watch
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| !w.has_session_sources);
+        if quiet && !self.no_lock_sources_shown.replace(true) {
+            self.toast("This desktop doesn’t report suspend or screen lock to Keyshoal, so it locks only after a while without input, or when you choose Lock.");
+        }
+    }
+
+    /// Holds logind's sleep delay inhibitors while the vault is open.
+    fn hold_sleep(self: &Rc<Self>) {
+        let weak = self.weak();
+        let generation = self.generation.get();
+        if let Some(watch) = self.watch.borrow().as_ref() {
+            watch.inhibit_sleep(move |fds| {
+                if let Some(app) = weak.upgrade()
+                    && app.generation.get() == generation
+                    && app.ks.state() == VaultState::Unlocked
+                {
+                    app.inhibitors.replace(fds);
+                }
+                // Otherwise the fds drop here: locked meanwhile.
+            });
+        }
     }
 
     pub fn start_sync(&self) {
@@ -440,15 +504,45 @@ impl App {
 
     /// Locks now, from the menu, a shortcut, the inactivity timer or a
     /// session signal.
+    ///
+    /// The screen forgets every secret at once. The core then drops the
+    /// keys on a worker thread (it stops the LAN transport first, which can
+    /// take a second or two), and only after that are the sleep inhibitors
+    /// released, so the system can't suspend or hibernate with the keys in
+    /// memory.
     pub fn lock(self: &Rc<Self>, reason: Option<Trigger>) {
-        if self.ks.state() != VaultState::Unlocked {
+        if self.ks.state() != VaultState::Unlocked || self.locking.get() {
             return;
         }
-        // Forget the keys first; stopping the transport can take a second.
-        self.ks.lock();
-        self.stop_sync();
+        self.generation.set(self.generation.get() + 1);
+        self.locking.set(true);
         self.clipboard.clear_now();
-        // Close dialogs, innermost first; stop if one refuses.
+        self.close_secondary_windows();
+        self.devices.replace(None);
+        self.kit.replace(None);
+        self.kit_pages.clear();
+        self.vault.reset();
+        self.forms.clear();
+        self.show("unlock");
+        if let Some(reason) = reason {
+            eprintln!("keyshoal: locked ({reason:?})");
+            self.toast("Keyshoal locked itself.");
+        }
+        let inhibitors = self.inhibitors.take();
+        let ks = self.ks.clone();
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let _ = gio::spawn_blocking(move || ks.lock()).await;
+            drop(inhibitors);
+            if let Some(app) = weak.upgrade() {
+                app.locking.set(false);
+            }
+        });
+    }
+
+    /// Closes dialogs, the print dialog and any other window but the main one.
+    fn close_secondary_windows(&self) {
+        // Dialogs inside the window, innermost first; stop if one refuses.
         let mut previous = None;
         while let Some(dialog) = self.window.visible_dialog() {
             if previous.as_ref() == Some(&dialog) {
@@ -457,20 +551,26 @@ impl App {
             dialog.force_close();
             previous = Some(dialog);
         }
-        self.devices.replace(None);
-        self.kit.replace(None);
-        self.kit_pages.clear();
-        self.vault.reset();
-        self.forms.clear();
-        self.show("unlock");
-        if reason.is_some() {
-            self.toast("Keyshoal locked itself.");
+        if let Some(print) = self.print.take() {
+            print.cancel();
+        }
+        let main: gtk::Window = self.window.clone().upcast();
+        for window in gtk::Window::list_toplevels() {
+            if let Ok(window) = window.downcast::<gtk::Window>()
+                && window != main
+            {
+                window.destroy();
+            }
         }
     }
 
     /// Called every second: sync status, new logins from sync, and the
     /// inactivity timer.
     pub fn tick(self: &Rc<Self>) {
+        self.clipboard.poll();
+        if self.locking.get() {
+            return;
+        }
         if self.ks.state() != VaultState::Unlocked {
             if self.page() == "vault" || self.page() == "kit" || self.page() == "check" {
                 self.show_start();
@@ -478,9 +578,9 @@ impl App {
             return;
         }
         if let Some(idle) = &self.idle
-            && idle.expired_at(Instant::now())
+            && idle.expired_at(crate::clock::boot_now())
         {
-            self.lock(Some(Trigger::SessionIdle));
+            self.lock(Some(Trigger::Inactive));
             return;
         }
         let failed = self
@@ -582,6 +682,7 @@ impl App {
         self.clipboard.clear_now();
         self.ks.lan_stop();
         self.ks.lock();
+        self.inhibitors.take();
         self.watch.replace(None);
     }
 
@@ -834,7 +935,8 @@ impl App {
 
     /// After Delete vault: back to the start.
     pub fn deleted(self: &Rc<Self>) {
-        self.stop_sync();
+        self.generation.set(self.generation.get() + 1);
+        self.inhibitors.take();
         self.clipboard.clear_now();
         self.vault.reset();
         self.forms.clear();

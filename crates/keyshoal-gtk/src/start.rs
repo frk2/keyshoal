@@ -14,7 +14,7 @@ use crate::APP_ID;
 fn open_vault() -> Result<Arc<Keyshoal>, String> {
     let dir = crate::paths::data_dir().map_err(|e| e.to_string())?;
     crate::paths::prepare_private_dir(&dir).map_err(|e| e.to_string())?;
-    crate::paths::tighten(&dir).map_err(|e| e.to_string())?;
+    crate::paths::check_files(&dir).map_err(|e| e.to_string())?;
     let dir = dir
         .to_str()
         .ok_or("The data directory path is not valid UTF-8.")?

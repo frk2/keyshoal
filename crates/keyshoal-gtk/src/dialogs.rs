@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::glib::{self, clone};
 use keyshoal_ffi::{LoginInput, LoginSummary, SyncStatus};
 
 use crate::app::{APP_ID, App};
@@ -93,49 +94,73 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
         }
     }
 
-    let weak = app.weak();
-    let field = password.clone();
-    generate.connect_clicked(move |_| {
-        if weak.upgrade().is_none() {
-            return;
+    // Widgets are captured weakly: the dialog owns these buttons, so strong
+    // captures would keep a typed password alive after the dialog closed.
+    generate.connect_clicked(clone!(
+        #[weak]
+        password,
+        move |_| {
+            if let Ok(secret) = keyshoal_ffi::generate_password(GENERATED_LENGTH) {
+                password.set_text(&secret);
+            }
         }
-        if let Ok(secret) = keyshoal_ffi::generate_password(GENERATED_LENGTH) {
-            field.set_text(&secret);
+    ));
+    cancel.connect_clicked(clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
         }
-    });
-    let d = dialog.clone();
-    cancel.connect_clicked(move |_| {
-        d.close();
-    });
+    ));
+    // Closing, also by a lock, forgets what was typed.
+    dialog.connect_closed(clone!(
+        #[weak]
+        password,
+        move |_| password.set_text("")
+    ));
     let weak = app.weak();
     let id = item.map(|i| i.id);
-    let d = dialog.clone();
-    let submit = Rc::new(move || {
-        let Some(app) = weak.upgrade() else { return };
-        let mut origin = website.text().trim().to_owned();
-        if !origin.is_empty() && !origin.contains("://") {
-            origin = format!("https://{origin}");
-        }
-        let login = LoginInput {
-            title: title.text().trim().to_owned(),
-            origin,
-            username: username.text().to_string(),
-            password: password.text().to_string(),
-        };
-        if login.title.is_empty() {
-            set_error(&error, "Give the login a title.");
-            return;
-        }
-        match app.ks.save(login, id.clone()) {
-            Ok(saved) => {
-                password.set_text("");
-                d.close();
-                crate::vault::select(&app, saved);
-                app.toast("Login saved.");
+    let submit = Rc::new(clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        title,
+        #[weak]
+        website,
+        #[weak]
+        username,
+        #[weak]
+        password,
+        #[weak]
+        error,
+        move || {
+            let d = dialog;
+            let Some(app) = weak.upgrade() else { return };
+            let mut origin = website.text().trim().to_owned();
+            if !origin.is_empty() && !origin.contains("://") {
+                origin = format!("https://{origin}");
             }
-            Err(e) => set_error(&error, &e.to_string()),
+            let login = LoginInput {
+                title: title.text().trim().to_owned(),
+                origin,
+                username: username.text().to_string(),
+                password: password.text().to_string(),
+            };
+            if login.title.is_empty() {
+                set_error(&error, "Give the login a title.");
+                return;
+            }
+            match app.ks.save(login, id.clone()) {
+                Ok(saved) => {
+                    password.set_text("");
+                    d.close();
+                    crate::vault::select(&app, saved);
+                    app.toast("Login saved.");
+                }
+                Err(e) => set_error(&error, &e.to_string()),
+            }
         }
-    });
+    ));
     let s = submit.clone();
     save.connect_clicked(move |_| s());
     dialog.present(Some(&app.window));
@@ -294,9 +319,11 @@ pub fn devices(app: &Rc<App>) {
         }
     });
     let weak = app.weak();
-    let (m, area) = (matrix.clone(), qr.clone());
+    let (m, area) = (matrix.clone(), qr.downgrade());
     show_qr.connect_clicked(move |button| {
-        let Some(app) = weak.upgrade() else { return };
+        let (Some(app), Some(area)) = (weak.upgrade(), area.upgrade()) else {
+            return;
+        };
         if area.is_visible() {
             area.set_visible(false);
             m.replace(None);
@@ -376,37 +403,62 @@ pub fn change_passphrase(app: &Rc<App>) {
     column.append(&error);
     let button = widgets::pill("Change passphrase", true);
     column.append(&button);
-    let weak = app.weak();
-    let d = dialog.clone();
-    let submit = Rc::new(move || {
-        let Some(app) = weak.upgrade() else { return };
-        let (old, fresh) = (current.text().to_string(), new.text().to_string());
-        if fresh != confirm.text().as_str() {
-            set_error(&error, "The new passphrases don’t match.");
-            return;
+    dialog.connect_closed(clone!(
+        #[weak]
+        current,
+        #[weak]
+        new,
+        #[weak]
+        confirm,
+        move |_| {
+            for field in [&current, &new, &confirm] {
+                field.set_text("");
+            }
         }
-        set_error(&error, "");
-        let (d, error, fields) = (
-            d.clone(),
-            error.clone(),
-            [current.clone(), new.clone(), confirm.clone()],
-        );
-        let busy = [d.clone().upcast::<gtk::Widget>()];
-        app.background(
-            &busy,
-            move |ks| ks.change_passphrase(old, fresh),
-            move |app, result| match result {
-                Ok(()) => {
-                    for field in &fields {
-                        field.set_text("");
+    ));
+    let weak = app.weak();
+    let submit = Rc::new(clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        current,
+        #[weak]
+        new,
+        #[weak]
+        confirm,
+        #[weak]
+        error,
+        move || {
+            let d = dialog;
+            let Some(app) = weak.upgrade() else { return };
+            let (old, fresh) = (current.text().to_string(), new.text().to_string());
+            if fresh != confirm.text().as_str() {
+                set_error(&error, "The new passphrases don’t match.");
+                return;
+            }
+            set_error(&error, "");
+            let (d, error, fields) = (
+                d.clone(),
+                error.clone(),
+                [current.clone(), new.clone(), confirm.clone()],
+            );
+            let busy = [d.clone().upcast::<gtk::Widget>()];
+            app.background(
+                &busy,
+                move |ks| ks.change_passphrase(old, fresh),
+                move |app, result| match result {
+                    Ok(()) => {
+                        for field in &fields {
+                            field.set_text("");
+                        }
+                        d.close();
+                        app.toast("Passphrase changed. Your other devices get it when they sync.");
                     }
-                    d.close();
-                    app.toast("Passphrase changed. Your other devices get it when they sync.");
-                }
-                Err(e) => set_error(&error, &e.to_string()),
-            },
-        );
-    });
+                    Err(e) => set_error(&error, &e.to_string()),
+                },
+            );
+        }
+    ));
     let s = submit.clone();
     button.connect_clicked(move |_| s());
     dialog.present(Some(&app.window));
@@ -431,11 +483,19 @@ pub fn rotate_key(app: &Rc<App>) {
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
     alert.set_response_enabled("rotate", false);
-    let a = alert.clone();
-    pass.connect_changed(move |entry| a.set_response_enabled("rotate", !entry.text().is_empty()));
+    pass.connect_changed(clone!(
+        #[weak]
+        alert,
+        move |entry| alert.set_response_enabled("rotate", !entry.text().is_empty())
+    ));
     let weak = app.weak();
-    alert.connect_response(Some("rotate"), move |_, _| {
+    // The response handlers find the entry through the alert, so no closure
+    // holds it (the alert owns it).
+    alert.connect_response(Some("rotate"), move |alert, _| {
         let Some(app) = weak.upgrade() else { return };
+        let Some(pass) = alert.extra_child().and_downcast::<gtk::PasswordEntry>() else {
+            return;
+        };
         let secret = pass.text().to_string();
         pass.set_text("");
         app.toast("Making a new vault…");
@@ -456,6 +516,12 @@ pub fn rotate_key(app: &Rc<App>) {
                 Err(e) => app.toast(&e.to_string()),
             },
         );
+    });
+    // Any response, also the close a lock forces, forgets the passphrase.
+    alert.connect_response(None, |alert, _| {
+        if let Some(pass) = alert.extra_child().and_downcast::<gtk::PasswordEntry>() {
+            pass.set_text("");
+        }
     });
     alert.present(Some(&app.window));
 }
@@ -478,10 +544,13 @@ pub fn delete_vault(app: &Rc<App>) {
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
     alert.set_response_enabled("delete", false);
-    let a = alert.clone();
-    confirm.connect_changed(move |entry| {
-        a.set_response_enabled("delete", entry.text().trim() == "delete");
-    });
+    confirm.connect_changed(clone!(
+        #[weak]
+        alert,
+        move |entry| {
+            alert.set_response_enabled("delete", entry.text().trim() == "delete");
+        }
+    ));
     let weak = app.weak();
     alert.connect_response(Some("delete"), move |_, _| {
         let Some(app) = weak.upgrade() else { return };

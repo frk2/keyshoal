@@ -1,14 +1,15 @@
 //! Where Keyshoal keeps its files on Linux.
 //!
 //! - The vault directory is `${XDG_CONFIG_HOME:-~/.config}/keyshoal`, mode
-//!   0700. The core writes its two files there at 0600; [`tighten`] also
-//!   narrows files that arrived another way, such as a restored backup.
+//!   0700. The core writes its two files there at 0600. Keyshoal refuses to
+//!   start, saying what to fix, if the folder or a file is a symlink, belongs
+//!   to someone else, or is open to other users.
 //! - The Chrome bridge socket is `$XDG_RUNTIME_DIR/keyshoal/host.sock`, the
 //!   path `desktop/chrome-host.c` connects to.
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// The core's files, as `crates/keyshoal-ffi/src/files.rs` names them.
@@ -60,47 +61,63 @@ pub fn data_dir() -> io::Result<PathBuf> {
     )
 }
 
-/// Creates `dir` at 0700 if needed, refuses a symlink or a directory owned
-/// by someone else, and narrows the directory and the vault files to the
-/// user.
+/// Creates `dir` at 0700 if needed. An existing one must be a real
+/// directory (not a symlink) owned by this user and closed to others;
+/// otherwise this refuses with a message saying what to fix, as the
+/// Electron app did, rather than changing it quietly.
 pub fn prepare_private_dir(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
     let meta = fs::symlink_metadata(dir)?;
+    let shown = dir.display();
     if !meta.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is not a directory.", dir.display()),
-        ));
+        return Err(refuse(format!(
+            "{shown} is not a directory (or is a symlink). Keyshoal needs a private folder there."
+        )));
     }
     if meta.uid() != current_uid() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{} belongs to another user.", dir.display()),
-        ));
+        return Err(refuse(format!("{shown} belongs to another user.")));
     }
     if meta.mode() & 0o077 != 0 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        return Err(refuse(format!(
+            "{shown} is open to other users. Run: chmod 700 '{shown}'"
+        )));
     }
     Ok(())
 }
 
-/// Narrows the vault files in `dir` to 0600.
-pub fn tighten(dir: &Path) -> io::Result<()> {
+/// Checks the core's files in `dir`: each must be a regular file (not a
+/// symlink) owned by this user with mode 0600 or tighter.
+pub fn check_files(dir: &Path) -> io::Result<()> {
     for name in VAULT_FILES {
         let path = dir.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.mode() & 0o077 != 0 => {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
+        };
+        let shown = path.display();
+        if !meta.is_file() {
+            return Err(refuse(format!(
+                "{shown} is not a regular file (or is a symlink)."
+            )));
+        }
+        if meta.uid() != current_uid() {
+            return Err(refuse(format!("{shown} belongs to another user.")));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(refuse(format!(
+                "{shown} is readable by other users. Run: chmod 600 '{shown}'"
+            )));
         }
     }
     Ok(())
+}
+
+fn refuse(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
 /// The Chrome bridge socket for this runtime directory, or why there is none.
@@ -123,16 +140,13 @@ pub fn bridge_socket(runtime: Option<&str>) -> io::Result<PathBuf> {
 }
 
 pub fn current_uid() -> u32 {
-    // The owner of a directory we just created is our effective user. The
-    // process's own /proc entry gives the same answer without unsafe code.
-    fs::metadata("/proc/self")
-        .map(|meta| meta.uid())
-        .unwrap_or(u32::MAX)
+    rustix::process::geteuid().as_raw()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn data_dir_follows_xdg_config_home() {
@@ -168,25 +182,60 @@ mod tests {
     }
 
     #[test]
-    fn private_dir_is_0700_and_files_0600() {
+    fn private_dir_is_created_0700() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("config/keyshoal");
         prepare_private_dir(&dir).unwrap();
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        check_files(&dir).unwrap();
+    }
 
+    #[test]
+    fn a_loose_dir_is_refused_not_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("keyshoal");
+        fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let vault = dir.join("keyshoal-v3.vault");
-        let other = dir.join("notes.txt");
-        fs::write(&vault, b"x").unwrap();
-        fs::write(&other, b"x").unwrap();
-        fs::set_permissions(&vault, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = prepare_private_dir(&dir).unwrap_err();
+        assert!(error.to_string().contains("chmod 700"), "{error}");
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn unsafe_vault_files_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("keyshoal");
         prepare_private_dir(&dir).unwrap();
-        tighten(&dir).unwrap();
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&vault).unwrap().mode() & 0o777, 0o600);
-        // Only the core's own files are touched.
-        assert_eq!(fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
+        let vault = dir.join("keyshoal-v3.vault");
+        fs::write(&vault, b"x").unwrap();
+        fs::set_permissions(&vault, fs::Permissions::from_mode(0o600)).unwrap();
+        check_files(&dir).unwrap();
+        // Open to others.
+        fs::set_permissions(&vault, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = check_files(&dir).unwrap_err();
+        assert!(error.to_string().contains("chmod 600"), "{error}");
+        assert_eq!(fs::metadata(&vault).unwrap().mode() & 0o777, 0o644);
+        // A symlink, even to a private file.
+        fs::remove_file(&vault).unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        fs::write(&elsewhere, b"x").unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &vault).unwrap();
+        assert!(
+            check_files(&dir)
+                .unwrap_err()
+                .to_string()
+                .contains("symlink")
+        );
+        // Not a regular file.
+        fs::remove_file(&vault).unwrap();
+        fs::create_dir(dir.join("keyshoal-v3.keys")).unwrap();
+        assert!(
+            check_files(&dir)
+                .unwrap_err()
+                .to_string()
+                .contains("not a regular file")
+        );
     }
 
     #[test]
@@ -194,6 +243,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let real = root.path().join("real");
         fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
         let link = root.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(prepare_private_dir(&link).is_err());

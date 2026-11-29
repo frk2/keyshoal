@@ -101,7 +101,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
               libgtk-4-dev libadwaita-1-dev dpkg-dev desktop-file-utils \
               xvfb xauth dbus dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
-              ffmpeg poppler-utils fonts-cantarell adwaita-icon-theme openssl && break
+              ffmpeg poppler-utils fonts-cantarell adwaita-icon-theme openssl apparmor && break
             [ "$attempt" = 3 ] && exit 1
             sleep 30; sudo apt-get update
           done
@@ -117,12 +117,27 @@ jobs:
         run: scripts/package-gtk-deb.sh dist
       - name: Check the .deb contents
         run: node tests/gtk/deb_check.mjs dist/keyshoal_*_amd64.deb
-      - name: Install the .deb
+      # Upgrade over a stand-in for the Electron package that was called
+      # `keyshoal` before 0.3.0: its AppArmor profile must be unloaded and
+      # its conffile removed, and the user told where the extension went.
+      - name: Install the .deb as an upgrade from the old Electron keyshoal package
         run: |
-          sudo apt-get install -y "./$(ls dist/keyshoal_*_amd64.deb)"
+          old=$(tests/gtk/old_electron_deb.sh "$RUNNER_TEMP/old")
+          sudo apt-get install -y "$old"
+          sudo grep -qx 'keyshoal (unconfined)' /sys/kernel/security/apparmor/profiles
+          test -f /etc/apparmor.d/keyshoal
+          sudo apt-get install -y "./$(ls dist/keyshoal_*_amd64.deb)" 2>&1 | tee "$KEYSHOAL_EVIDENCE/upgrade.log"
+          dpkg -s keyshoal | grep -q '^Version: 0\.3\.'
+          if sudo grep -q '^keyshoal ' /sys/kernel/security/apparmor/profiles; then
+            echo 'The old AppArmor profile is still loaded.' >&2; exit 1
+          fi
+          test ! -e /etc/apparmor.d/keyshoal
+          test ! -e /opt/keyshoal
+          grep -q 'The Chrome extension moved' "$KEYSHOAL_EVIDENCE/upgrade.log"
           test "$(command -v keyshoal)" = /usr/bin/keyshoal
           test -x /usr/lib/keyshoal/chrome/keyshoal-chrome-host
           dpkg -s keyshoal | grep -q '^Status: install ok installed'
+          dpkg -s librsvg2-common | grep -q '^Status: install ok installed'
       - name: UI smoke test of the installed app through AT-SPI
         env:
           KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
@@ -151,11 +166,13 @@ jobs:
           npm ci --ignore-scripts
           npm exec -- playwright install --with-deps chromium
           dbus-run-session -- node tests/gtk/chrome_smoke.mjs 2>&1 | tee "$KEYSHOAL_EVIDENCE/chrome-smoke.log"
-      - name: Remove the package
+      - name: Remove and purge the package
         if: ${{ !cancelled() }}
         run: |
           sudo apt-get remove -y keyshoal
           test ! -e /usr/bin/keyshoal
+          sudo apt-get purge -y keyshoal
+          test ! -e /etc/apparmor.d/keyshoal
       - name: Generate checksum
         working-directory: dist
         run: sha256sum keyshoal_*_amd64.deb > SHA256SUMS

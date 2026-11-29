@@ -14,7 +14,8 @@
 #   /usr/share/icons/hicolor/{scalable,symbolic}/apps/app.keyshoal.Vault*.svg
 #   /usr/lib/keyshoal/chrome/{keyshoal-chrome-host,install-chrome-host.sh,extension/}
 #
-# No AppArmor profile: there is no Chromium sandbox to enable. The package
+# No AppArmor profile: there is no Chromium sandbox to enable (maintainer
+# scripts only retire the old Electron package's profile). The package
 # conflicts with keyshoal-electron, which ships /usr/bin/keyshoal too.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -95,6 +96,45 @@ Description: Local-first password manager with peer-to-peer sync
  native messaging host under /usr/lib/keyshoal/chrome.
 EOF
 chmod 0644 "$pkg/DEBIAN/control"
+
+# Before 0.3.0, `keyshoal` was the Electron app (PR #3), with the conffile
+# /etc/apparmor.d/keyshoal. On that upgrade, unload its profile and remove
+# the file (dpkg would keep an obsolete conffile), and say where the Chrome
+# extension went.
+cat > "$pkg/DEBIAN/preinst" <<'SCRIPT'
+#!/bin/sh
+set -e
+if [ "$1" = upgrade ] && dpkg --compare-versions "$2" lt 0.3.0~; then
+  # Unload the Electron build's profile while its file still exists.
+  if [ -e /etc/apparmor.d/keyshoal ] && command -v apparmor_parser >/dev/null 2>&1 &&
+     grep -qs '^keyshoal ' /sys/kernel/security/apparmor/profiles; then
+    apparmor_parser -R /etc/apparmor.d/keyshoal || true
+  fi
+fi
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/keyshoal 0.3.0~ -- "$@"
+SCRIPT
+cat > "$pkg/DEBIAN/postinst" <<'SCRIPT'
+#!/bin/sh
+set -e
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/keyshoal 0.3.0~ -- "$@"
+if [ "$1" = configure ] && [ -n "$2" ] && dpkg --compare-versions "$2" lt 0.3.0~; then
+  rm -f /etc/apparmor.d/cache/keyshoal /var/cache/apparmor/*/keyshoal
+  cat >&2 <<'MSG'
+keyshoal: this is now the native GTK app. The Chrome extension moved from
+/opt/keyshoal/chrome to /usr/lib/keyshoal/chrome. In chrome://extensions,
+remove the old Keyshoal extension, choose Load unpacked with
+/usr/lib/keyshoal/chrome/extension, then run
+  /usr/lib/keyshoal/chrome/install-chrome-host.sh NEW_EXTENSION_ID
+The new app uses a new vault format: create or join a vault in it.
+MSG
+fi
+SCRIPT
+cat > "$pkg/DEBIAN/postrm" <<'SCRIPT'
+#!/bin/sh
+set -e
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/keyshoal 0.3.0~ -- "$@"
+SCRIPT
+chmod 0755 "$pkg/DEBIAN/preinst" "$pkg/DEBIAN/postinst" "$pkg/DEBIAN/postrm"
 
 mkdir -p "$out"
 deb=$out/keyshoal_${version}_${arch}.deb

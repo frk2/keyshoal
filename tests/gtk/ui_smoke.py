@@ -51,12 +51,12 @@ def main():
 
 def run(apps):
     folder = Path(os.environ.get('KEYSHOAL_TEST_TMP') or '/tmp') / f'ks-gtk-smoke-{os.getpid()}'
-    pdf = folder / 'kit.pdf'
     folder.mkdir(parents=True, exist_ok=True)
-    a = App('main', folder=folder / 'main', env={
-        'KEYSHOAL_TEST_KIT_PDF': str(pdf),
-        'KEYSHOAL_IDLE_LOCK_SECONDS': '0',
-    })
+    # The apps find their logind session through this fake, with the same
+    # GetSession("auto") lookup they use against the real logind.
+    logind = d.FakeLogind()
+    apps.append(logind)
+    a = App('main', folder=folder / 'main', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '0'})
     apps.append(a)
 
     # --- Create, kit, save check -----------------------------------------
@@ -75,6 +75,8 @@ def run(apps):
     groups = d.create_vault(a, shots=True)
     recovery_key = '-'.join(groups[i] for i in range(1, 15))
     step('create a vault, see the Emergency Kit, pass the save check (wrong group keeps Finish off)')
+    logind.wait_held(1)
+    step('while the vault is open, Keyshoal holds a logind sleep delay inhibitor')
     data = a.data_dir
     assert mode(data) == 0o700, oct(mode(data))
     files = sorted(p.name for p in data.iterdir())
@@ -145,13 +147,21 @@ def run(apps):
     a.find('heading', 'Demo login edited')
     step('lock from the menu; a wrong passphrase is refused; unlock')
 
-    a.gdbus_signal('org.freedesktop.login1.Manager.PrepareForSleep', '/org/freedesktop/login1', 'true')
+    logind.wait_held(1)
+    logind.emit('sleep', True)
+    a.find('label', 'Unlock Keyshoal')
+    # The inhibitor goes only after the core locked, then the system may sleep.
+    logind.wait_held(0)
+    logind.emit('sleep', False)
+    time.sleep(1)
+    assert logind.held() == 0, 'a locked vault must not hold the sleep inhibitor after resume'
+    d.unlock(a)
+    logind.wait_held(1)
+    step('PrepareForSleep(true) locks, then releases the sleep inhibitor; unlocking takes a new one')
+    logind.emit('lock')
     a.find('label', 'Unlock Keyshoal')
     d.unlock(a)
-    a.gdbus_signal('org.freedesktop.login1.Session.Lock', '/org/freedesktop/login1/session/_1')
-    a.find('label', 'Unlock Keyshoal')
-    d.unlock(a)
-    step('logind PrepareForSleep(true) and Session.Lock lock the vault')
+    step('Session.Lock on the session found by GetSession("auto") locks the vault')
 
     # --- Change passphrase -------------------------------------------------------
     a.menu('Change passphrase…')
@@ -194,15 +204,16 @@ def run(apps):
     a.menu('Show Emergency Kit')
     a.find('label', 'Your Emergency Kit')
     assert d.read_kit(a) == groups, 'the kit shown again differs'
-    a.click('Print or save PDF…')
-    until(lambda: pdf.exists() and pdf.stat().st_size > 1000, 'the kit was not printed to PDF')
+    d.open_print_dialog(a)
+    pdf = d.print_to_file(a)
     text = subprocess.run(['pdftotext', str(pdf), '-'], capture_output=True, text=True, check=True).stdout
     assert 'Keyshoal Emergency Kit' in text and 'Personal vault' in text
     assert all(group in text for group in groups.values()), 'the PDF lacks the recovery key'
     pdf.unlink()
     a.click('Done')
     a.find('toggle button', 'Main menu')
-    step('Show Emergency Kit again, and print it to PDF with GtkPrintOperation')
+    assert 'keep that file offline' in ' '.join(text.split())
+    step('Show Emergency Kit again, and print it with the print dialog’s Print to File as a PDF')
 
     # --- Devices -------------------------------------------------------------------------
     a.menu('Devices')
@@ -249,7 +260,12 @@ def run(apps):
     step('rotate recovery key: a new kit and check, logins kept, the old key no longer works')
 
     # --- Narrow window: one column ------------------------------------------------------------
+    # This app finds its session through GetUser(uid) and the user's Display,
+    # as when GetSession("auto") fails outside a session.
+    d.lock(a)
+    logind.set_auto_session(False)
     narrow = App('narrow', folder=folder / 'narrow', size='420x760', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '0'})
+    logind.set_auto_session(True)
     apps.append(narrow)
     d.create_vault(narrow)
     d.add_login(narrow, 'Narrow login', 'https://narrow.example', 'phone-size')
@@ -258,22 +274,32 @@ def run(apps):
     narrow.click('Back')
     narrow.find('toggle button', 'Main menu')
     narrow.screenshot('19-narrow-list')
+    step('a narrow window folds the split view into one column with a Back button')
+    logind.emit('idle', True)
+    narrow.find('label', 'Unlock Keyshoal')
+    step('IdleHint on the session found through GetUser → Display locks the vault')
     narrow.close()
     apps.remove(narrow)
-    step('a narrow window folds the split view into one column with a Back button')
+    d.unlock(a)
 
     # --- Inactivity lock and the real print dialog ---------------------------------------
     idle = App('idle', folder=folder / 'idle', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '12'})
     apps.append(idle)
     d.create_vault(idle)
     idle.menu('Show Emergency Kit')
-    idle.click('Print or save PDF…')
-    idle.find('dialog', 'Print', timeout=30)
+    d.open_print_dialog(idle)
     idle.find('label', 'Print to File', timeout=30)
     idle.screenshot('20-print-dialog', redact=d.kit_secrets(idle), whole_screen=True)
-    idle.click('Cancel')
-    until(lambda: not idle.has('dialog', 'Print'), 'the print dialog stayed open')
-    idle.click('Done')
+    # A lock closes the print dialog, so it can't print the key afterwards.
+    logind.emit('lock')
+    idle.find('label', 'Unlock Keyshoal')
+    until(lambda: not idle.has('dialog', 'Print'), 'the print dialog survived the lock')
+    assert not list(Path(idle.folder).glob('*.pdf')), 'something was printed'
+    step('locking closes an open print dialog of the Emergency Kit')
+    # The main app shares the session, so it locked too.
+    a.find('label', 'Unlock Keyshoal')
+    d.unlock(a)
+    d.unlock(idle)
     started = time.monotonic()
     idle.find('label', 'Unlock Keyshoal', timeout=40)
     waited = time.monotonic() - started

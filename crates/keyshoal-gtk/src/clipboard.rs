@@ -1,13 +1,14 @@
 //! Copying secrets: the clipboard is cleared 30 seconds after a copy, but
 //! only if it still holds what Keyshoal put there. Copying something else in
 //! another app, or another copy in Keyshoal, leaves the clipboard alone.
+//!
+//! The deadline uses the boot-time clock (see `clock`), and the app checks it
+//! every second, so time spent suspended counts.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::gdk;
-use gtk::glib;
 use gtk::prelude::*;
 
 pub const CLEAR_AFTER: Duration = Duration::from_secs(30);
@@ -44,60 +45,46 @@ impl Board for gdk::Clipboard {
     }
 }
 
-struct Pending<T> {
-    token: T,
-    timer: Option<glib::SourceId>,
-}
-
 /// One per app.
 pub struct SecretClipboard<B: Board> {
     board: B,
     after: Duration,
-    pending: RefCell<Option<Pending<B::Token>>>,
+    clock: Box<dyn Fn() -> Duration>,
+    /// The last copy and when to clear it.
+    pending: RefCell<Option<(B::Token, Duration)>>,
 }
 
-impl<B: Board + 'static> SecretClipboard<B> {
-    pub fn new(board: B, after: Duration) -> Rc<Self> {
-        Rc::new(Self {
+impl<B: Board> SecretClipboard<B> {
+    pub fn new(board: B, after: Duration, clock: impl Fn() -> Duration + 'static) -> Self {
+        Self {
             board,
             after,
+            clock: Box::new(clock),
             pending: RefCell::new(None),
-        })
+        }
     }
 
-    /// Copies `text` and schedules the clear.
-    pub fn copy(self: &Rc<Self>, text: &str) {
+    /// Copies `text`; a later copy replaces this one's deadline.
+    pub fn copy(&self, text: &str) {
         let token = self.board.put(text);
-        let weak = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(self.after, move || {
-            if let Some(this) = weak.upgrade()
-                && let Some(mut pending) = this.pending.borrow_mut().take()
-            {
-                // This timer is the one firing; don't remove it again.
-                pending.timer = None;
-                if this.board.holds(&pending.token) {
-                    this.board.clear();
-                }
-            }
-        });
-        if let Some(old) = self.pending.replace(Some(Pending {
-            token,
-            timer: Some(timer),
-        })) && let Some(timer) = old.timer
-        {
-            timer.remove();
+        let due = (self.clock)() + self.after;
+        self.pending.replace(Some((token, due)));
+    }
+
+    /// Clears the copy if its deadline passed. Call it every second.
+    pub fn poll(&self) {
+        let due = self.pending.borrow().as_ref().map(|(_, due)| *due);
+        if due.is_some_and(|due| (self.clock)() >= due) {
+            self.clear_now();
         }
     }
 
     /// Clears now if the clipboard still holds our copy: on lock and on quit.
     pub fn clear_now(&self) {
-        if let Some(pending) = self.pending.borrow_mut().take() {
-            if let Some(timer) = pending.timer {
-                timer.remove();
-            }
-            if self.board.holds(&pending.token) {
-                self.board.clear();
-            }
+        if let Some((token, _)) = self.pending.borrow_mut().take()
+            && self.board.holds(&token)
+        {
+            self.board.clear();
         }
     }
 }
@@ -106,7 +93,7 @@ impl<B: Board + 'static> SecretClipboard<B> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::time::Instant;
+    use std::rc::Rc;
 
     /// A clipboard where each put gets a new serial, like a new provider.
     #[derive(Default)]
@@ -144,77 +131,71 @@ mod tests {
         }
     }
 
-    fn run_for(context: &glib::MainContext, duration: Duration) {
-        let until = Instant::now() + duration;
-        while Instant::now() < until {
-            context.iteration(false);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn with_context(test: impl FnOnce(&glib::MainContext)) {
-        // glib's timeout_add_local uses the global default context, which
-        // one thread at a time may own: run these tests one by one.
-        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-        let context = glib::MainContext::default();
-        let _owner = context.acquire().unwrap();
-        test(&context);
+    fn setup() -> (Rc<Fake>, Rc<Cell<u64>>, SecretClipboard<Rc<Fake>>) {
+        let fake = Rc::new(Fake::default());
+        let now = Rc::new(Cell::new(1000u64));
+        let clock = now.clone();
+        let clip = SecretClipboard::new(fake.clone(), CLEAR_AFTER, move || {
+            Duration::from_secs(clock.get())
+        });
+        (fake, now, clip)
     }
 
     #[test]
-    fn clears_an_unchanged_copy() {
-        with_context(|context| {
-            let fake = Rc::new(Fake::default());
-            let clip = SecretClipboard::new(fake.clone(), Duration::from_millis(60));
-            clip.copy("secret");
-            run_for(context, Duration::from_millis(20));
-            assert_eq!(fake.text().as_deref(), Some("secret"));
-            run_for(context, Duration::from_millis(120));
-            assert_eq!(fake.text(), None);
-        });
+    fn clears_an_unchanged_copy_after_30_s() {
+        let (fake, now, clip) = setup();
+        clip.copy("secret");
+        now.set(1029);
+        clip.poll();
+        assert_eq!(fake.text().as_deref(), Some("secret"));
+        now.set(1030);
+        clip.poll();
+        assert_eq!(fake.text(), None);
+    }
+
+    #[test]
+    fn suspended_time_counts() {
+        // The boot-time clock jumps by the suspend; the next poll clears.
+        let (fake, now, clip) = setup();
+        clip.copy("secret");
+        now.set(1000 + 3600);
+        clip.poll();
+        assert_eq!(fake.text(), None);
     }
 
     #[test]
     fn leaves_something_copied_elsewhere() {
-        with_context(|context| {
-            let fake = Rc::new(Fake::default());
-            let clip = SecretClipboard::new(fake.clone(), Duration::from_millis(40));
-            clip.copy("secret");
-            fake.foreign("an address");
-            run_for(context, Duration::from_millis(120));
-            assert_eq!(fake.text().as_deref(), Some("an address"));
-        });
+        let (fake, now, clip) = setup();
+        clip.copy("secret");
+        fake.foreign("an address");
+        now.set(1100);
+        clip.poll();
+        assert_eq!(fake.text().as_deref(), Some("an address"));
     }
 
     #[test]
-    fn a_new_copy_restarts_the_timer() {
-        with_context(|context| {
-            let fake = Rc::new(Fake::default());
-            let clip = SecretClipboard::new(fake.clone(), Duration::from_millis(100));
-            clip.copy("first");
-            run_for(context, Duration::from_millis(60));
-            clip.copy("second");
-            // The first copy's timer would fire here; it was cancelled.
-            run_for(context, Duration::from_millis(60));
-            assert_eq!(fake.text().as_deref(), Some("second"));
-            run_for(context, Duration::from_millis(120));
-            assert_eq!(fake.text(), None);
-        });
+    fn a_new_copy_restarts_the_deadline() {
+        let (fake, now, clip) = setup();
+        clip.copy("first");
+        now.set(1020);
+        clip.copy("second");
+        now.set(1031);
+        clip.poll();
+        assert_eq!(fake.text().as_deref(), Some("second"));
+        now.set(1050);
+        clip.poll();
+        assert_eq!(fake.text(), None);
     }
 
     #[test]
     fn clear_now_only_clears_our_copy() {
-        with_context(|_| {
-            let fake = Rc::new(Fake::default());
-            let clip = SecretClipboard::new(fake.clone(), CLEAR_AFTER);
-            clip.copy("secret");
-            clip.clear_now();
-            assert_eq!(fake.text(), None);
-            clip.copy("secret");
-            fake.foreign("mine");
-            clip.clear_now();
-            assert_eq!(fake.text().as_deref(), Some("mine"));
-        });
+        let (fake, _, clip) = setup();
+        clip.copy("secret");
+        clip.clear_now();
+        assert_eq!(fake.text(), None);
+        clip.copy("secret");
+        fake.foreign("mine");
+        clip.clear_now();
+        assert_eq!(fake.text().as_deref(), Some("mine"));
     }
 }

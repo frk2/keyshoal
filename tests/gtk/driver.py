@@ -20,7 +20,8 @@ from pathlib import Path
 import gi
 
 gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi  # noqa: E402
+gi.require_version('Gio', '2.0')
+from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 PASSPHRASE = 'Synthetic automation fixture only'
 NEW_PASSPHRASE = 'Second synthetic fixture phrase'
@@ -96,6 +97,46 @@ def showing(node):
     return states.contains(Atspi.StateType.SHOWING) and states.contains(Atspi.StateType.VISIBLE)
 
 
+class FakeLogind:
+    """tests/gtk/fake_logind.py on this session bus. Start it before the
+    apps: they look up their logind session when they start."""
+
+    def __init__(self):
+        self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / 'fake_logind.py')],
+                                         stdout=subprocess.PIPE, text=True)
+        if self.process.stdout.readline().strip() != 'ready':
+            raise Failure('the fake logind did not start')
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def call(self, method, signature=None, args=None):
+        params = GLib.Variant(signature, args) if signature else None
+        reply = self.bus.call_sync('org.freedesktop.login1', '/test', 'app.keyshoal.FakeLogind', method,
+                                   params, None, Gio.DBusCallFlags.NONE, 5000, None)
+        return reply.unpack() if reply else None
+
+    def emit(self, what, value=True):
+        self.call('Emit', '(sb)', (what, value))
+
+    def held(self):
+        """Sleep delay inhibitors the apps hold now."""
+        return self.call('Held')[0]
+
+    def wait_held(self, count, timeout=WAIT):
+        until(lambda: self.held() == count, f'expected {count} sleep inhibitors, not {self.held()}', timeout)
+
+    def set_auto_session(self, works):
+        self.call('SetAutoSession', '(b)', (works,))
+
+    label = 'fake logind'
+
+    def dump(self):
+        return f'{self.held()} sleep inhibitors held'
+
+    def close(self, keep=False):
+        self.process.terminate()
+        self.process.wait(5)
+
+
 class App:
     def __init__(self, label, folder=None, env=None, size='1280x860'):
         self.label = label
@@ -116,6 +157,9 @@ class App:
             # Every replica is its own app instance.
             'KEYSHOAL_DATA_DIR': str(self.config / 'keyshoal'),
             'KEYSHOAL_TEST_LOGIND_BUS': 'session',
+            # Keep the host's real logind (and its idle or lock signals) out:
+            # the tests drive the fake one on the session bus.
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=/nonexistent/keyshoal-test',
             # Keep the host's printers out of the print dialog.
             'CUPS_SERVER': str(self.folder / 'no-cups.sock'),
         })
@@ -129,7 +173,9 @@ class App:
         return self.config / 'keyshoal'
 
     def start(self):
-        self.process = subprocess.Popen([binary()], env=self.env, stdout=self.log, stderr=subprocess.STDOUT)
+        # In its own folder: Print to File writes output.pdf to the working directory.
+        self.process = subprocess.Popen([binary()], env=self.env, stdout=self.log, stderr=subprocess.STDOUT,
+                                        cwd=self.folder)
         self.root = until(self._find_app, f'{self.label}: the app did not appear on the accessibility bus')
         until(lambda: self.frame(), f'{self.label}: no window')
 
@@ -276,10 +322,6 @@ class App:
         except gi.repository.GLib.Error:
             pass  # The popover closes and its item goes away before replying.
 
-    def gdbus_signal(self, interface_signal, path, *args):
-        subprocess.run(['gdbus', 'emit', '--session', '--object-path', path, '--signal', interface_signal, *args],
-                       check=True, env=self.env)
-
     # --- evidence ----------------------------------------------------------
 
     def extents(self, node):
@@ -381,6 +423,31 @@ def read_kit(app):
     if len(groups) != 14:
         raise Failure(f'{app.label}: the kit shows {len(groups)} groups, not 14')
     return groups
+
+
+def open_print_dialog(app):
+    """From the kit page: Print or save PDF…, until GTK's print dialog shows."""
+    app.click('Print or save PDF…')
+    return app.find('dialog', 'Print', timeout=30)
+
+
+def print_to_file(app):
+    """In the open print dialog, picks Print to File and prints. Returns
+    the PDF, written to the app's working directory."""
+    dialog = app.find('dialog', 'Print', timeout=30)
+    printers = until(lambda: next((n for n in walk(dialog) if role_of(n) == 'list'
+                                   and 'Selection' in n.get_interfaces()), None), 'no printer list')
+    # until() needs a truthy value, and the index may be 0.
+    (index,) = until(lambda: next(((i,) for i in range(printers.get_child_count())
+                                   if printers.get_child_at_index(i).get_name() == 'Print to File'), None),
+                     'no Print to File printer')
+    Atspi.Selection.select_child(printers, index)
+    app.find('label', 'Output format:')
+    app.click('Print')
+    pdf = Path(app.folder) / 'output.pdf'
+    until(lambda: pdf.exists() and pdf.stat().st_size > 1000 and not app.has('dialog', 'Print'),
+          'Print to File wrote no PDF', 30)
+    return pdf
 
 
 def kit_secrets(app):

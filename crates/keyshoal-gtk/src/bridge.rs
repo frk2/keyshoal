@@ -16,13 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::paths;
 
 pub const MAX_REQUEST: usize = 4096;
 pub const MAX_RESPONSE: usize = 512 * 1024;
+/// The whole exchange must finish within this, however the peer paces it.
 const TIMEOUT: Duration = Duration::from_secs(3);
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_CONNECTIONS: usize = 8;
 const REJECTED: &str = r#"{"error":"Keyshoal rejected the request."}"#;
 
@@ -61,7 +63,22 @@ impl Bridge {
             .name("keyshoal-chrome-bridge".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    let Ok(stream) = stream else { continue };
+                    let stream = match stream {
+                        Ok(stream) => stream,
+                        Err(_) => {
+                            // Out of file descriptors or similar: back off
+                            // instead of spinning.
+                            thread::sleep(ACCEPT_BACKOFF);
+                            continue;
+                        }
+                    };
+                    // Only this user's processes may ask; the socket's 0600
+                    // mode already says so, this checks the peer itself.
+                    if rustix::net::sockopt::socket_peercred(&stream)
+                        .map_or(true, |peer| peer.uid.as_raw() != paths::current_uid())
+                    {
+                        continue;
+                    }
                     if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                         active.fetch_sub(1, Ordering::AcqRel);
                         continue; // Dropping the stream closes it.
@@ -118,14 +135,44 @@ fn clear_stale(socket: &Path) -> io::Result<()> {
     fs::remove_file(socket)
 }
 
+/// Reads or writes all of `buf` before `deadline`, however slowly the peer
+/// sends: each call gets only the time left.
+fn transfer(
+    stream: &mut UnixStream,
+    buf: &mut [u8],
+    deadline: Instant,
+    write: bool,
+) -> io::Result<()> {
+    let mut done = 0;
+    while done < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Too slow."));
+        }
+        let count = if write {
+            stream.set_write_timeout(Some(left))?;
+            stream.write(&buf[done..])
+        } else {
+            stream.set_read_timeout(Some(left))?;
+            stream.read(&mut buf[done..])
+        };
+        match count {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => done += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn serve(
     mut stream: UnixStream,
     answer: &(dyn Fn(&str) -> String + Send + Sync),
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    let deadline = Instant::now() + TIMEOUT;
     let mut header = [0u8; 4];
-    stream.read_exact(&mut header)?;
+    transfer(&mut stream, &mut header, deadline, false)?;
     let length = u32::from_le_bytes(header) as usize;
     if !(2..=MAX_REQUEST).contains(&length) {
         return Err(io::Error::new(
@@ -134,7 +181,7 @@ fn serve(
         ));
     }
     let mut request = vec![0u8; length];
-    stream.read_exact(&mut request)?;
+    transfer(&mut stream, &mut request, deadline, false)?;
     // bridge.js closes a connection that sends more than one frame.
     let reply = match std::str::from_utf8(&request) {
         Ok(text) => answer(text),
@@ -152,8 +199,7 @@ fn serve(
     frame.extend_from_slice(&(reply.len() as u32).to_le_bytes());
     frame.extend_from_slice(&reply);
     reply.fill(0);
-    stream.write_all(&frame)?;
-    stream.flush()
+    transfer(&mut stream, &mut frame, deadline, true)
 }
 
 #[cfg(test)]
@@ -222,6 +268,35 @@ mod tests {
         // The biggest allowed request still works.
         let big = vec![b' '; MAX_REQUEST];
         assert_eq!(ask(&socket, &big).unwrap(), br#"{"echo":4096}"#);
+    }
+
+    #[test]
+    fn a_slow_peer_gets_one_deadline_for_the_whole_request() {
+        let run = runtime();
+        let socket = paths::bridge_socket(run.path().to_str()).unwrap();
+        let _bridge = Bridge::start(&socket, echo()).unwrap();
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        let started = Instant::now();
+        // One byte every 700 ms never trips a per-read timeout of 3 s.
+        let frame = [&2u32.to_le_bytes()[..], b"{}"].concat();
+        let mut closed = false;
+        for byte in frame {
+            std::thread::sleep(Duration::from_millis(700));
+            if stream.write_all(&[byte]).is_err() {
+                closed = true;
+                break;
+            }
+        }
+        let mut rest = Vec::new();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let _ = stream.read_to_end(&mut rest);
+        assert!(
+            closed || rest.is_empty(),
+            "a request trickled over 4 s got an answer"
+        );
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[test]

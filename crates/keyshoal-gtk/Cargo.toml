@@ -21,6 +21,8 @@ keyshoal-ffi = { path = "../keyshoal-ffi", features = ["lan"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5", "gtk_v4_10"] }
 pangocairo = "0.22"
+# CLOCK_BOOTTIME (counts suspend), SO_PEERCRED and getuid without unsafe code.
+rustix = { version = "1.1", features = ["time", "net", "process"] }
 qrcode = { version = "0.14", default-features = false }
 zeroize.workspace = true
 
