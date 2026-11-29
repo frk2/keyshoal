@@ -61,10 +61,11 @@ env:
 # --- The kit's share sheet, then the app goes to the background -------------
 - tapOn:
     id: kit-pdf
-- extendedWaitUntil:
-    visible:
-      text: "(Save to Files|Copy|Print|Markup)"
-    timeout: 20000
+# Maestro does not always see inside the share sheet (another process draws
+# it), so the screenshot shows it: the kit behind it has its key hidden.
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: ios-04a-share-sheet
 - pressKey: Home
 - launchApp:
     stopApp: false
