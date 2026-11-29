@@ -515,7 +515,9 @@ function KitScreen({ kit, flow, note, run, busy, error, external, onBack, onCont
             : <View style={[st.qrHidden]}><Text style={{ color: '#7a8580', fontSize: 11, textAlign: 'center' }}>QR hidden</Text></View>}
         </View>
         <Text style={{ color: c.ink, fontSize: 14, marginTop: 6 }}>Recovery key</Text>
-        <View testID="kit-key" style={st.keyBox}>
+        {/* On iOS the shown key is one accessibility element (VoiceOver reads it in order; UI tests copy it). */}
+        <View testID="kit-key" style={st.keyBox} accessible={Platform.OS === 'ios' && shown}
+          accessibilityLabel={shown ? kit.groups.join('-') : 'Recovery key hidden'}>
           {kit.groups.map((group, i) => <Text key={i} testID={shown ? 'kit-group-' + i : undefined}
             selectable={false} style={[st.group, { color: c.ink }]}>{shown ? group : '••••'}</Text>)}
         </View>

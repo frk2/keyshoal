@@ -76,3 +76,19 @@ runs only while the app is open and unlocked.
 - Edit the same login on two devices with sync paused, resume, and resolve
   the conflict on one; the other converges. Change the passphrase on one
   device and unlock another with the new one after it syncs.
+
+## Simulator UI test
+
+The **ios-simulator** CI job also builds the app with
+`KEYSHOAL_ALLOW_SCREENSHOTS=YES` and runs `mobile/tests/ios/smoke.yaml` with
+the Maestro CLI: the version in `mobile/tests/ios/maestro.version`, checked
+against `maestro.sha256` and unpacked into the job's `build/` folder
+(`mobile/tests/ios/run-smoke.sh`). The flow creates a vault, reads the
+recovery key while it is shown and hides it again, opens the kit's share
+sheet and sends the app to the background (the sheet closes and the vault
+locks), unlocks to the unchecked kit, passes the save check, adds a login and
+reveals its fixed test password, refuses a wrong passphrase, changes the
+passphrase, recovers with the recovery key, locks on background and deletes
+the vault. Screenshots go to the `keyshoal-ios-evidence` artifact; the kit
+appears only with its key hidden, typed text is filtered from the log, and
+Maestro's debug output is not kept.
