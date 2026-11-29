@@ -261,18 +261,31 @@ env:
     id: settings-lock
 - tapOn:
     id: unlock-forgot
-- tapOn:
-    id: forgot-key
-- inputText: ${output.key}
+# The passphrases first, the long recovery key last, waiting for the focus to
+# move between fields so no text lands in the field before.
 - tapOn:
     id: forgot-pass
+- waitForAnimationToEnd
 - inputText: ${PASS_3}
 - tapOn:
     id: forgot-confirm
+- waitForAnimationToEnd
 - inputText: ${PASS_3}
 - tapOn:
+    id: forgot-key
+- waitForAnimationToEnd
+- inputText: ${output.key}
+- tapOn:
     text: "Type the recovery key .*"
+# Show the two fixed test passphrases (not the key) to prove what was typed.
+- tapOn:
+    id: forgot-pass-show
+- tapOn:
+    id: forgot-confirm-show
 - takeScreenshot: ios-16-forgot
+- assertVisible:
+    id: forgot-submit
+    enabled: true
 - tapOn:
     id: forgot-submit
 - extendedWaitUntil:
