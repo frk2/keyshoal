@@ -188,3 +188,147 @@ jobs:
           name: keyshoal-windows-smoke-screens
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: error
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_EVIDENCE: ${{ github.workspace }}/build/rust-evidence
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain and targets
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+          mkdir -p "$RUST_EVIDENCE"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: cargo test (core, net, ffi)
+        run: |
+          set -o pipefail
+          cargo test --workspace --all-features 2>&1 | tee "$RUST_EVIDENCE/cargo-test-linux.log"
+      - name: Two instances find each other over DNS-SD
+        run: |
+          set -o pipefail
+          cargo test -p keyshoal-net --test loopback -- --ignored 2>&1 | tee "$RUST_EVIDENCE/dns-sd-linux.log"
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          rust-version: '1.100.1'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+      - name: Check the spec's test vectors with an independent JS implementation
+        run: |
+          npm ci --ignore-scripts
+          node scripts/check-rust-vectors.mjs | tee "$RUST_EVIDENCE/js-vectors.log"
+      - name: Build for x86_64-unknown-linux-gnu
+        run: cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-unknown-linux-gnu
+      - name: Build for aarch64-linux-android
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo build --release --locked -p keyshoal-ffi --target aarch64-linux-android
+          file target/aarch64-linux-android/release/libkeyshoal_ffi.so | tee "$RUST_EVIDENCE/android-build.log"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Generate the Kotlin bindings, compile them, and call the library
+        run: |
+          set -o pipefail
+          cargo build --locked -p keyshoal-ffi
+          cargo run --locked -p keyshoal-bindgen -- generate target/debug/libkeyshoal_ffi.so \
+            --language kotlin --no-format --out-dir build/bindings/kotlin
+          curl -sSfL -o "$RUNNER_TEMP/jna.jar" https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.19.1/jna-5.19.1.jar
+          echo "4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae  $RUNNER_TEMP/jna.jar" | sha256sum -c
+          kotlinc -version
+          kotlinc build/bindings/kotlin/uniffi/keyshoal_ffi/keyshoal_ffi.kt crates/keyshoal-ffi/bindings-test/Smoke.kt \
+            -cp "$RUNNER_TEMP/jna.jar" -include-runtime -d "$RUNNER_TEMP/smoke.jar"
+          java -Djna.library.path=target/debug -cp "$RUNNER_TEMP/smoke.jar:$RUNNER_TEMP/jna.jar" SmokeKt \
+            2>&1 | tee "$RUST_EVIDENCE/kotlin-bindings.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: rust-evidence-linux
+          path: |
+            ${{ env.RUST_EVIDENCE }}
+            build/bindings
+          if-no-files-found: error
+
+  rust-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test on Windows
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build/rust-evidence
+          cargo test --workspace --all-features 2>&1 | tee build/rust-evidence/cargo-test-windows.log
+      - name: Build for x86_64-pc-windows-msvc
+        shell: bash
+        run: |
+          cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-pc-windows-msvc
+          ls -l target/x86_64-pc-windows-msvc/release/keyshoal_ffi.dll | tee build/rust-evidence/windows-build.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: rust-evidence-windows
+          path: build/rust-evidence
+          if-no-files-found: error
+
+  rust-apple:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          mkdir -p build/rust-evidence
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build for aarch64-apple-ios and the simulator
+        run: |
+          cargo build --release --locked -p keyshoal-ffi --target aarch64-apple-ios
+          cargo build --release --locked -p keyshoal-ffi --target aarch64-apple-ios-sim
+          lipo -info target/aarch64-apple-ios/release/libkeyshoal_ffi.a | tee build/rust-evidence/ios-build.log
+      - name: Generate the Swift bindings, compile them, and call the library
+        run: |
+          set -o pipefail
+          cargo build --locked -p keyshoal-ffi
+          cargo run --locked -p keyshoal-bindgen -- generate target/debug/libkeyshoal_ffi.dylib \
+            --language swift --no-format --out-dir build/bindings/swift
+          swiftc -version
+          swiftc -module-name KeyshoalSmoke -I build/bindings/swift \
+            -Xcc -fmodule-map-file=build/bindings/swift/keyshoal_ffiFFI.modulemap \
+            -L target/debug -lkeyshoal_ffi \
+            build/bindings/swift/keyshoal_ffi.swift crates/keyshoal-ffi/bindings-test/main.swift -o "$RUNNER_TEMP/smoke"
+          DYLD_LIBRARY_PATH=target/debug "$RUNNER_TEMP/smoke" 2>&1 | tee build/rust-evidence/swift-bindings.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: rust-evidence-apple
+          path: |
+            build/rust-evidence
+            build/bindings
+          if-no-files-found: error
