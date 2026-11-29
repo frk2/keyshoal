@@ -10,6 +10,7 @@ export const MAX_VAULT = 4 * 1024 * 1024;
 export const KDF = Object.freeze({ m: 65_536, t: 3, p: 4, dkLen: 32, version: 0x13, asyncTick: 8 });
 const MAX_ITEMS = 4096;
 const MAX_BOX = 16_384;
+const MIN_PASSPHRASE_LENGTH = 10;
 const MAGIC = utf8ToBytes('KSHOAL01');
 const HEADER = 44;
 const TAG = 32;
@@ -67,8 +68,8 @@ export function generatePassword(random, size = 28) {
 
 function passphraseBytes(passphrase, creating = false) {
   if (typeof passphrase !== 'string' || passphrase.length > 1024 ||
-      (creating && Array.from(passphrase).length < 16) || passphrase.length === 0) {
-    throw new Error(creating ? 'Use a passphrase with at least 16 characters.' : 'Enter your vault passphrase.');
+      (creating && Array.from(passphrase).length < MIN_PASSPHRASE_LENGTH) || passphrase.length === 0) {
+    throw new Error(creating ? `Use a passphrase with at least ${MIN_PASSPHRASE_LENGTH} characters.` : 'Enter your vault passphrase.');
   }
   // Do not silently replace invalid UTF-16 surrogate pairs with U+FFFD.
   const encoded = utf8ToBytes(passphrase);

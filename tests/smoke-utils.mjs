@@ -91,9 +91,9 @@ export async function instance() {
     close: async () => { try { await app.close(); } finally { clean(); } }
   };
 }
-export async function createVault(page) {
-  await page.locator('#passphrase').fill(PASS);
-  await page.locator('#confirm').fill(PASS);
+export async function createVault(page, pass = PASS) {
+  await page.locator('#passphrase').fill(pass);
+  await page.locator('#confirm').fill(pass);
   await page.getByRole('button', { name: 'Create vault' }).click();
   const key = await page.locator('#backup-value').textContent({ timeout: 15_000 });
   assert.match(key, /^[a-f0-9]{64}$/);

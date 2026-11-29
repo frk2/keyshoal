@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { PASS, instance, createVault, addLogin, evidence } from './smoke-utils.mjs';
+import { instance, createVault, addLogin, evidence } from './smoke-utils.mjs';
 
+const pass = 'Fixture42!';
 const run = await instance();
 const { page, env } = run;
 const shot = file => evidence(page, 'desktop-' + file + '.png', run.app);
 try {
+  const tooShort = pass.slice(1);
+  await page.locator('#passphrase').fill(tooShort);
+  await page.locator('#confirm').fill(tooShort);
+  await page.getByRole('button', { name: 'Create vault' }).click();
+  await page.getByText('Use a passphrase with at least 10 characters.', { exact: true }).waitFor();
   await shot('01-create-vault');
-  const key = await createVault(page);
+  const key = await createVault(page, pass);
   const secret = await addLogin(page, 'https://login.example.test', 'Demo account', () => shot('02-add-login'));
   assert.equal(await page.locator('#secret').textContent(), '••••••••••••');
   await shot('03-saved-login');
@@ -22,7 +28,7 @@ try {
   await shot('04-copy-masked');
   const file = path.join(env.KEYSHOAL_DATA_DIR || path.join(env.XDG_CONFIG_HOME, 'keyshoal'), 'logins.vault');
   const binary = readFileSync(file);
-  for (const text of [secret, key, PASS, 'Demo account', 'demo-login', 'https://login.example.test']) {
+  for (const text of [secret, key, pass, 'Demo account', 'demo-login', 'https://login.example.test']) {
     assert.equal(binary.includes(text), false);
   }
   if (process.platform === 'win32') {
@@ -37,7 +43,7 @@ try {
   assert.equal(await page.getByText('Demo account', { exact: true }).count(), 0);
   await shot('06-locked');
   async function unlock(inputKey) {
-    await page.locator('#passphrase').fill(PASS);
+    await page.locator('#passphrase').fill(pass);
     await page.locator('#key').fill(inputKey);
     await page.getByRole('button', { name: 'Unlock vault' }).click();
   }
@@ -60,7 +66,7 @@ try {
   await page.getByRole('button', { name: 'Delete login' }).click();
   await page.getByRole('heading', { name: 'No logins yet' }).waitFor();
   await shot('10-deleted');
-  console.log('Desktop smoke passed: create, generate, mask/reveal/hide, copy, private ciphertext, lock/wrong key/reopen, search, edit, delete, native bridge ready.');
+  console.log('Desktop smoke passed: reject 9-character passphrase, create and reopen with 10 characters, generate, mask/reveal/hide, copy, private ciphertext, reject wrong key, search, edit, delete, native bridge ready.');
 } finally {
   await run.close();
 }
