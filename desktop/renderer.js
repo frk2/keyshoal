@@ -4,6 +4,8 @@ const app = $('app');
 let model, page = 'vault', selected, editor = null, query = '', backupKey, revealTimer, qrTimer;
 let renderVersion = 0;
 let joining = false;
+let lockedMode = 'unlock';
+let recovered;
 let refreshVersion = 0;
 let lastActivity = 0;
 
@@ -60,7 +62,12 @@ function render() {
   if (backupKey) {
     template(app, 'backup');
     $('backup-value').textContent = backupKey;
-    $('finish').onclick = () => { backupKey = undefined; render(); };
+    if (recovered) {
+      $('backup-recovered').hidden = false;
+      $('backup-recovered').textContent = 'Recovered ' + recovered.moved + (recovered.moved === 1 ? ' login' : ' logins') +
+        ' into a new vault with a new security key. The old key no longer works. On your other devices, delete the old vault and join again with a setup code from this one.';
+    }
+    $('finish').onclick = () => { backupKey = undefined; recovered = undefined; render(); };
     return;
   }
   if (page === 'devices') return renderDevices();
@@ -93,6 +100,7 @@ async function refresh(keepEditor = true) {
     selected = undefined;
     editor = null;
     backupKey = undefined;
+    recovered = undefined;
     query = '';
   } else if (keepEditor && editor && $('editor-form')) {
     renderList();
@@ -102,39 +110,62 @@ async function refresh(keepEditor = true) {
   render();
 }
 function renderAccess() {
+  if (model.state === 'new') lockedMode = 'unlock';
+  if (model.state === 'locked' && lockedMode === 'delete') return renderDeleteVault();
   template(app, 'access');
   const first = model.state === 'new';
   const creating = first && !joining;
   const join = first && joining;
-  $('access-title').textContent = creating ? 'Create your vault' : join ? 'Join a vault' : 'Unlock Keyshoal';
+  const recover = !first && lockedMode === 'recover';
+  const unlock = !first && !recover;
+  const needKey = recover || (unlock && !model.keyring);
+  $('access-title').textContent = creating ? 'Create your vault' : join ? 'Join a vault' : recover ? 'Recover your vault' : 'Unlock Keyshoal';
   $('access-note').textContent = creating
-    ? 'Choose a long passphrase, ideally several randomly chosen words. Keyshoal will generate a separate security key.'
+    ? 'Choose a long passphrase, ideally several randomly chosen words. Keyshoal will generate a separate security key for recovery.'
     : join ? 'Paste a setup code from any existing replica and enter the same passphrase. The new device can receive existing records when it finds a peer.'
-      : 'Enter the passphrase and security key you saved when you created this vault.';
-  $('confirm-label').hidden = !creating;
-  $('confirm').required = creating;
-  $('key-label').hidden = first;
-  $('key').required = !first;
+      : recover ? 'Enter the security key you saved when you created this vault and choose a new passphrase. Keyshoal moves your logins into a new vault with a new security key.'
+        : model.keyring ? 'Enter your passphrase.'
+          : 'This computer doesn’t have a key file for this vault yet. Enter the passphrase and security key once; after that the passphrase is enough.';
+  $('passphrase-text').textContent = recover ? 'New passphrase' : 'Passphrase';
+  $('confirm-text').textContent = recover ? 'Confirm new passphrase' : 'Confirm passphrase';
+  $('confirm-label').hidden = !(creating || recover);
+  $('confirm').required = creating || recover;
+  $('key-label').hidden = !needKey;
+  $('key').required = needKey;
   $('setup-label').hidden = !join;
   $('setup-code').required = join;
-  $('access-switch').hidden = !first;
-  $('access-switch').textContent = join ? 'Create a new vault' : 'Use setup code';
-  $('access-switch').onclick = () => { joining = !joining; render(); };
-  const label = creating ? 'Create vault' : join ? 'Join vault' : 'Unlock vault';
+  $('access-switch').hidden = !(first || recover);
+  $('access-switch').textContent = recover ? 'Cancel' : join ? 'Create a new vault' : 'Use setup code';
+  $('access-switch').onclick = () => {
+    if (recover) lockedMode = 'unlock';
+    else joining = !joining;
+    error();
+    render();
+  };
+  $('access-more').hidden = !unlock;
+  $('access-forgot').hidden = !model.keyring;
+  $('access-forgot').onclick = () => { lockedMode = 'recover'; error(); render(); $('key').focus(); };
+  $('access-delete').onclick = () => { lockedMode = 'delete'; error(); render(); };
+  const label = creating ? 'Create vault' : join ? 'Join vault' : recover ? 'Recover vault' : 'Unlock vault';
   $('access-submit').textContent = label;
   $('access-form').onsubmit = act(async event => {
     event.preventDefault();
     const pass = $('passphrase').value;
-    if (creating && pass !== $('confirm').value) throw new Error('The passphrases don’t match.');
+    const repeat = $('confirm').value;
+    if ((creating || recover) && pass !== repeat) throw new Error('The passphrases don’t match.');
     const key = join ? $('setup-code').value : $('key').value.trim().toLowerCase();
     $('passphrase').value = $('confirm').value = $('key').value = $('setup-code').value = '';
     const button = $('access-submit');
     button.disabled = $('access-switch').disabled = true;
-    button.textContent = creating ? 'Creating…' : 'Unlocking…';
+    button.textContent = creating ? 'Creating…' : recover ? 'Recovering…' : 'Unlocking…';
     try {
-      const result = creating ? await call('create', pass) : await call(join ? 'join' : 'unlock', pass, key);
+      const result = creating ? await call('create', pass)
+        : recover ? await call('recover', key, pass, repeat)
+          : join ? await call('join', pass, key) : await call('unlock', pass, needKey ? key : undefined);
       backupKey = result.securityKey;
+      recovered = result.recovered ? { moved: result.moved } : undefined;
       joining = false;
+      lockedMode = 'unlock';
       await refresh(false);
     } finally {
       button.disabled = false;
@@ -142,6 +173,27 @@ function renderAccess() {
       button.textContent = label;
     }
   });
+  (needKey && !$('key').value ? $('key') : $('passphrase')).focus();
+}
+function renderDeleteVault() {
+  template(app, 'delete-vault');
+  $('delete-vault-no').onclick = () => { lockedMode = 'unlock'; error(); render(); };
+  $('delete-word').oninput = () => error();
+  $('delete-form').onsubmit = act(async event => {
+    event.preventDefault();
+    const word = $('delete-word').value.trim().toLowerCase();
+    if (word !== 'delete') throw new Error('Type delete to confirm.');
+    $('delete-vault-yes').disabled = true;
+    try {
+      await call('deleteVault', word);
+      lockedMode = 'unlock';
+      joining = false;
+      await refresh(false);
+    } finally {
+      if ($('delete-vault-yes')) $('delete-vault-yes').disabled = false;
+    }
+  });
+  $('delete-word').focus();
 }
 function renderList() {
   const list = $('items');

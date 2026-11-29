@@ -1,6 +1,6 @@
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Vault, bytesToHex, checkedRandom, equal, hexToBytes, isId, isKey } from './vault.js';
+import { Vault, bytesToHex, checkedRandom, equal, hexToBytes, isId, isKey, openKeyring } from './vault.js';
 import { BOOTSTRAP_BYTES, MAX_EVENTS, MAX_INVENTORY_PACKET, MAX_JOURNAL, MAX_PACKET, MAX_RECORD_BOX } from './protocol.js';
 
 const MAGIC = utf8ToBytes('KSREPL02');
@@ -10,6 +10,7 @@ const MAX_PARENTS = 256;
 const MIN_EVENT = 16 + 2 + 4 + TAG;
 const invDomain = 'peer/v2/inventory';
 const deltaDomain = 'peer/v2/delta';
+const MAX_TITLE = 128;
 const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
 const hash = bytes => bytesToHex(sha256(bytes));
 
@@ -108,6 +109,14 @@ function headsFor(events) {
   return index;
 }
 
+// The vault ID of a stored replica, or of a pre-replica v1 vault file.
+export function vaultIdOf(data) {
+  if (!(data instanceof Uint8Array)) throw new Error('Invalid Keyshoal replica.');
+  const at = equal(data.subarray(0, 8), MAGIC) ? 8 : 0;
+  if (data.length < at + 24) throw new Error('Invalid Keyshoal replica.');
+  return bytesToHex(data.subarray(at + 8, at + 24));
+}
+
 export class Replica {
   #crypto;
   #random;
@@ -132,9 +141,67 @@ export class Replica {
   }
 
   static async unlock(data, pass, key, random) {
+    const current = Replica.#check(data);
+    return Replica.#open(data, current, await Vault.unlock(Replica.#header(data, current), pass, key, random), random);
+  }
+
+  // Day-to-day unlock on a device with a key file: the passphrase alone.
+  static async unlockWithPassphrase(data, keyring, pass, random) {
+    const current = Replica.#check(data);
+    const { root, securityKey } = await openKeyring(keyring, vaultIdOf(data), { passphrase: pass });
+    try {
+      return { vault: Replica.#open(data, current, Vault.withRoot(Replica.#header(data, current), root, random), random), securityKey };
+    } finally { root.fill(0); }
+  }
+
+  // Recovery: the security key alone opens this device's copy.
+  static async unlockWithKey(data, keyring, key, random) {
+    const current = Replica.#check(data);
+    const { root } = await openKeyring(keyring, vaultIdOf(data), { securityKey: key });
+    try { return Replica.#open(data, current, Vault.withRoot(Replica.#header(data, current), root, random), random); }
+    finally { root.fill(0); }
+  }
+
+  // A lost passphrase cannot be replaced in place, because every replica's
+  // keys come from it. Recovery opens this copy with the security key and
+  // moves its current logins into a new vault with a new passphrase and a new
+  // security key. Each side of an unresolved conflict becomes its own login.
+  static async recover(data, keyring, key, pass, random) {
+    const old = await Replica.unlockWithKey(data, keyring, key, random);
+    let fresh;
+    try {
+      const created = await Replica.create(pass, random);
+      fresh = created.vault;
+      let moved = 0;
+      for (const item of old.catalogue()) {
+        const versions = old.variants(item.id).filter(version => !version.deleted);
+        versions.forEach((version, index) => {
+          const suffix = versions.length > 1 ? ' (version ' + (index + 1) + ')' : '';
+          const { bytes } = fresh.withLogin({
+            title: version.title.slice(0, MAX_TITLE - suffix.length) + suffix,
+            origin: version.origin,
+            username: version.username,
+            password: old.reveal(item.id, version.version)
+          });
+          fresh.replace(bytes);
+          moved++;
+        });
+      }
+      return { vault: fresh, securityKey: created.securityKey, moved };
+    } catch (error) {
+      fresh?.close();
+      throw error;
+    } finally { old.close(); }
+  }
+
+  static #check(data) {
     if (!(data instanceof Uint8Array) || data.length > MAX_JOURNAL) throw new Error('Invalid Keyshoal replica.');
-    const current = equal(data.subarray(0, 8), MAGIC);
-    const crypto = await Vault.unlock(current ? data.subarray(8, 8 + BOOTSTRAP_BYTES) : data, pass, key, random);
+    return equal(data.subarray(0, 8), MAGIC);
+  }
+
+  static #header(data, current) { return current ? data.subarray(8, 8 + BOOTSTRAP_BYTES) : data; }
+
+  static #open(data, current, crypto, random) {
     const replica = new Replica(crypto, random);
     try {
       if (current) replica.replace(data);
@@ -174,6 +241,8 @@ export class Replica {
   }
 
   bytes() { return this.#encode(this.#events); }
+  get vaultId() { return this.#crypto.vaultId; }
+  sealKeyring(pass, key, creating = false) { return this.#crypto.sealKeyring(pass, key, creating); }
   bootstrap() { return Uint8Array.from(this.#bootstrap); }
   replace(data) { this.#set(this.#read(data)); }
   validate(data) { headsFor(this.#read(data)); }

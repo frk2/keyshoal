@@ -1,4 +1,4 @@
-import { openSync, closeSync, fsyncSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { openSync, rmSync, closeSync, fsyncSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
@@ -46,4 +46,26 @@ export function writePrivate(file, bytes) {
       try { fsyncSync(directory); } finally { closeSync(directory); }
     } catch { /* best effort on filesystems without directory fsync */ }
   }
+}
+
+export function removePrivate(file) {
+  try { lstatSync(file); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  rmSync(file, { force: true });
+  syncDirectory(path.dirname(file));
+}
+
+export function renamePrivate(from, to) {
+  renameSync(from, to);
+  syncDirectory(path.dirname(to));
+}
+
+function syncDirectory(dir) {
+  if (process.platform === 'win32') return;
+  try {
+    const directory = openSync(dir, 'r');
+    try { fsyncSync(directory); } finally { closeSync(directory); }
+  } catch { /* best effort on filesystems without directory fsync */ }
 }

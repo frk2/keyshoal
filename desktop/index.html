@@ -20,12 +20,28 @@
     <p class="eyebrow">Your passwords. Your devices.</p>
     <h1 id="access-title"></h1><p class="note" id="access-note"></p>
     <form id="access-form">
-      <label>Passphrase <input id="passphrase" type="password" required maxlength="1024" autocomplete="off" spellcheck="false"></label>
-      <label id="confirm-label">Confirm passphrase <input id="confirm" type="password" maxlength="1024" autocomplete="off" spellcheck="false"></label>
       <label id="key-label">Security key <input id="key" type="password" maxlength="70" autocomplete="off" spellcheck="false"></label>
+      <label><span id="passphrase-text">Passphrase</span> <input id="passphrase" type="password" required maxlength="1024" autocomplete="off" spellcheck="false"></label>
+      <label id="confirm-label"><span id="confirm-text">Confirm passphrase</span> <input id="confirm" type="password" maxlength="1024" autocomplete="off" spellcheck="false"></label>
       <label id="setup-label" hidden>Setup code <input id="setup-code" type="password" maxlength="240" autocomplete="off" spellcheck="false"></label>
       <button id="access-submit" type="submit"></button>
       <button id="access-switch" class="secondary" type="button" hidden></button>
+    </form>
+    <div id="access-more" class="buttons access-more" hidden>
+      <button id="access-forgot" class="secondary" type="button">Forgot passphrase?</button>
+      <button id="access-delete" class="danger" type="button">Delete vault…</button>
+    </div>
+  </section>
+</template>
+<template id="delete-vault">
+  <section class="access panel">
+    <p class="eyebrow">This device only</p>
+    <h1>Delete this vault?</h1>
+    <p class="note">This permanently removes the encrypted vault and its key file from this computer. Logins that exist only here are lost. Other devices keep their own copies until you delete them there.</p>
+    <form id="delete-form">
+      <label><span>Type <strong>delete</strong> to confirm</span> <input id="delete-word" required maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <button id="delete-vault-yes" class="danger" type="submit">Delete vault</button>
+      <button id="delete-vault-no" class="secondary" type="button">Cancel</button>
     </form>
   </section>
 </template>
@@ -73,7 +89,7 @@
       </div>
     </div>
     <div class="inset"><h2>Chrome autofill</h2><p id="bridge-status"></p><p class="note">Install the companion extension and select a login in its popup on the matching HTTPS site. Keyshoal never submits forms.</p></div>
-    <div class="inset"><h2>Recovery key</h2><p class="note">Keep the 64-character key offline and separate from the passphrase. Losing either means losing access.</p><button id="recovery" class="outline">Show security key</button><code id="recovery-value" hidden></code></div>
+    <div class="inset"><h2>Security key</h2><p class="note">Keep the 64-character key offline and separate from the passphrase. It recovers your logins if you forget the passphrase. Anyone with this key and a copy of this device’s vault files can open them, and setup codes contain it.</p><button id="recovery" class="outline">Show security key</button><code id="recovery-value" hidden></code></div>
   </section>
 </template>
 <template id="conflicts">
@@ -83,7 +99,8 @@
 </template>
 <template id="backup">
   <section class="access panel"><p class="eyebrow">One-time setup</p><h1>Save your security key.</h1>
-  <p class="note">You’ll need this key and your passphrase every time you unlock Keyshoal on this desktop. Write it down and keep it offline, separate from your passphrase.</p>
+  <p class="note" id="backup-note">Day to day you unlock this computer with your passphrase. This key recovers your logins if you forget the passphrase, and opens a restored backup together with the passphrase. Write it down and keep it offline, separate from your passphrase.</p>
+  <p class="note" id="backup-recovered" hidden></p>
   <code id="backup-value"></code><button id="finish">I saved my security key</button></section>
 </template>
 </body></html>

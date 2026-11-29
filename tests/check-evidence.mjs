@@ -6,7 +6,8 @@ import { PNG } from 'pngjs';
 const suites = {
   desktop: [
     'create-vault', 'add-login', 'saved-login', 'copy-masked', 'devices-and-chrome',
-    'locked', 'search', 'edit-login', 'confirm-delete', 'deleted'
+    'locked', 'search', 'edit-login', 'confirm-delete', 'deleted', 'key-needed-once', 'recover-vault', 'recovered',
+    'confirm-delete-vault', 'vault-deleted'
   ],
   peer: [
     'two-peers-synced', 'saved-offline', 'choose-conflicting-version', 'choice-survives-reopen-offline',
