@@ -480,6 +480,8 @@ def unlock(app, passphrase=PASSPHRASE):
     app.type('Passphrase', passphrase)
     app.click('Unlock')
     app.find('toggle button', 'Main menu')
+    # The unlock page fades out; wait until it is really gone.
+    app.gone('label', 'Unlock Keyshoal')
 
 
 def lock(app):
