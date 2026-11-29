@@ -32,13 +32,16 @@ final class NearbySync: @unchecked Sendable {
     private let core: Keyshoal
     private let queue = DispatchQueue(label: "app.keyshoal.nearby")
     private var run: Run?
+    /// One name for the life of the app, so pausing or locking doesn't make
+    /// other devices count this one twice.
+    private let instance = "ks-" + (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
 
     init(core: Keyshoal) { self.core = core }
 
     func start() {
         queue.sync {
             guard run == nil else { return }
-            let started = Run(core: core, queue: queue)
+            let started = Run(core: core, queue: queue, instance: instance)
             run = started
             started.start()
         }
@@ -67,7 +70,7 @@ final class NearbySync: @unchecked Sendable {
 private final class Run: @unchecked Sendable {
     let core: Keyshoal
     let queue: DispatchQueue
-    let instance = "ks-" + (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    let instance: String
     var unavailable = false
     var neighbors: [String: NWEndpoint] = [:]
     private var stopped = false
@@ -98,9 +101,10 @@ private final class Run: @unchecked Sendable {
         evicted[name] = Date().addingTimeInterval(evictFor)
     }
 
-    init(core: Keyshoal, queue: DispatchQueue) {
+    init(core: Keyshoal, queue: DispatchQueue, instance: String) {
         self.core = core
         self.queue = queue
+        self.instance = instance
     }
 
     func start() {

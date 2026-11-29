@@ -192,6 +192,22 @@ export class Device {
   }
 }
 
+/** On a failure, saves what each device shows and names its visible texts, for the CI artifact. */
+export async function onFailure(devices, error) {
+  console.error(error.message);
+  for (const device of devices) {
+    try {
+      const nodes = await device.dump();
+      const texts = nodes.filter(n => n.text && !n.password).map(n => n.text).slice(0, 25);
+      console.error(`${device.serial} shows: ${JSON.stringify(texts)}`);
+      await device.screenshot('failure-' + device.serial);
+    } catch (failure) {
+      console.error(`${device.serial}: no failure capture (${failure.message})`);
+    }
+  }
+  process.exit(1);
+}
+
 export async function step(name, body) {
   const started = Date.now();
   process.stdout.write(`• ${name}\n`);

@@ -52,6 +52,9 @@ class NearbySync(context: Context, private val core: Keyshoal) {
   data class Snapshot(val running: Boolean, val unavailable: Boolean, val neighbors: Int)
 
   private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+  /** One name for the life of the app, so pausing or locking doesn't make other devices count it twice. */
+  private val instance = "ks-" + ByteArray(12).also { SecureRandom().nextBytes(it) }
+    .joinToString("") { "%02x".format(it) }
   private val lock = Any()
   private var run: Run? = null
 
@@ -80,8 +83,6 @@ class NearbySync(context: Context, private val core: Keyshoal) {
   private inner class Run {
     @Volatile var unavailable = false
     @Volatile private var stopped = false
-    private val instance = "ks-" + ByteArray(12).also { SecureRandom().nextBytes(it) }
-      .joinToString("") { "%02x".format(it) }
     private val neighbors = Collections.synchronizedMap(LinkedHashMap<String, List<InetSocketAddress>>())
     private val sockets = Collections.synchronizedSet(HashSet<Socket>())
     private val inbound = AtomicInteger(0)

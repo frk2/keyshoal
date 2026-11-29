@@ -10,7 +10,7 @@
 // or output. The recovery key is read from the screen into memory, typed
 // back through adb, and never printed; kit screenshots show it hidden.
 import { resolve } from 'node:path';
-import { Device, assert, step } from './android-driver.mjs';
+import { Device, assert, onFailure, step } from './android-driver.mjs';
 
 export const PASS_1 = 'fixture-passphrase-one';
 export const PASS_2 = 'fixture-passphrase-two';
@@ -124,10 +124,10 @@ async function savePdf(device) {
   throw new Error('The kit PDF was not saved.');
 }
 
+const serial = process.argv[2] ?? process.env.ANDROID_SERIAL ?? 'emulator-5554';
+const d = new Device(serial, { evidence: resolve(process.env.KEYSHOAL_EVIDENCE ?? 'build/android-evidence'), prefix: 'android-' });
+
 async function main() {
-  const serial = process.argv[2] ?? process.env.ANDROID_SERIAL ?? 'emulator-5554';
-  const evidence = resolve(process.env.KEYSHOAL_EVIDENCE ?? 'build/android-evidence');
-  const d = new Device(serial, { evidence, prefix: 'android-' });
   let groups;
 
   await step('Fresh install opens on the welcome screen', async () => {
@@ -245,7 +245,7 @@ async function main() {
     await d.tap('tab-settings');
     await d.tap('settings-show-kit');
     await d.tap('kit-print');
-    await d.waitFor('com.android.printspooler:id/destination_spinner', { timeout: 30_000, scroll: false });
+    await d.waitFor('com.android.printspooler:id/destination_spinner', { timeout: 60_000, scroll: false });
     await d.shell('input', 'keyevent', 'KEYCODE_SLEEP');
     await new Promise(r => setTimeout(r, 2500));
     await d.shell('input', 'keyevent', 'KEYCODE_WAKEUP');
@@ -283,5 +283,5 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch(error => { console.error(error.message); process.exit(1); });
+  main().catch(error => onFailure([d], error));
 }

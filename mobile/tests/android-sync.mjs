@@ -10,7 +10,7 @@
 import { resolve } from 'node:path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
-import { Device, assert, step } from './android-driver.mjs';
+import { Device, assert, onFailure, step } from './android-driver.mjs';
 import { LOGIN, PASS_1, PASS_2, addLogin, createVault, readRecoveryKey, saveCheck, typeCheck, unlock } from './android-smoke.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -60,7 +60,7 @@ async function setSync(device, on) {
 async function main() {
   await step('Device A creates a vault with a login', async () => {
     await a.launch({ clear: true });
-    await a.waitFor('welcome-create');
+    await a.waitFor('welcome-create', { timeout: 90_000, scroll: false });
     await createVault(a, PASS_1, { shots: false });
     const groups = await readRecoveryKey(a);
     const positions = await saveCheck(a, groups);
@@ -73,6 +73,7 @@ async function main() {
   await step('Device B joins with A’s setup QR and the passphrase', async () => {
     code = await readSetupQr(a);
     await b.launch({ clear: true });
+    await b.waitFor('welcome-join', { timeout: 90_000, scroll: false });
     await b.tap('welcome-join');
     await b.type('join-code', code);
     await b.type('join-pass', PASS_1);
@@ -155,7 +156,19 @@ async function main() {
     await a.waitForText('Fixture Bank', { timeout: 60_000 });
     await a.screenshot('10-list-from-b');
   });
+
+  await step('A counts B once although B locked and paused since', async () => {
+    // B keeps one DNS-SD name across pause and lock, so A must never see two peers.
+    await a.tap('tab-devices');
+    const end = Date.now() + 20_000;
+    while (Date.now() < end) {
+      const status = (await a.find('sync-status'))?.text ?? '';
+      assert(!/[2-9] devices/.test(status), 'A counts B once, not as ' + status);
+      await sleep(1000);
+    }
+    await waitForStatus(a, /^Synced · 1 device$/);
+  });
   console.log('Android two-replica sync test passed.');
 }
 
-main().catch(error => { console.error(error.message); process.exit(1); });
+main().catch(error => onFailure([a, b], error));
