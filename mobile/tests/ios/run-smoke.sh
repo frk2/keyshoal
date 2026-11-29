@@ -24,6 +24,8 @@ if [ ! -x "$tools/maestro/bin/maestro" ]; then
 fi
 maestro="$tools/maestro/bin/maestro"
 export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+# The XCTest driver can take minutes to start on a shared CI runner.
+export MAESTRO_DRIVER_STARTUP_TIMEOUT=240000
 
 udid=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
@@ -43,13 +45,23 @@ xcrun simctl install "$udid" "$app"
 # Maestro writes screenshots only into its own output folder, with other
 # files; only the screenshots are copied into the evidence.
 shots=$(mktemp -d)
+run_flow() {
+  "$maestro" --device "$udid" test \
+    --debug-output "${TMPDIR:-/tmp}/maestro-debug" \
+    --test-output-dir "$shots" "$here/smoke.yaml" 2>&1 \
+    | grep --line-buffered -vE 'Input text|inputText|Paste text|output\.(key|g0|g1)' \
+    | tee "$out/ios-smoke.log"
+  return "${PIPESTATUS[0]}"
+}
 set +e
-"$maestro" --device "$udid" test \
-  --debug-output "${TMPDIR:-/tmp}/maestro-debug" \
-  --test-output-dir "$shots" "$here/smoke.yaml" 2>&1 \
-  | grep --line-buffered -vE 'Input text|inputText|Paste text|output\.(key|g0|g1)' \
-  | tee "$out/ios-smoke.log"
-status=${PIPESTATUS[0]}
+run_flow
+status=$?
+# Retry once when only the test driver failed to start; the app wasn't reached.
+if [ "$status" -ne 0 ] && grep -q 'iOS driver not ready in time' "$out/ios-smoke.log"; then
+  echo "Maestro's iOS driver did not start; trying once more."
+  run_flow
+  status=$?
+fi
 set -e
 find "$shots" -name 'ios-*.png' -exec cp {} "$out/" \;
 rm -rf "$shots"
