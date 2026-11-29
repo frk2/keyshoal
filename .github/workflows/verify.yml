@@ -351,6 +351,14 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+      - name: Install the Chrome test dependencies
+        run: |
+          npm ci
+          npm exec -- playwright install chromium
       - name: Use a 1920x1080 desktop for the UI tests
         shell: pwsh
         continue-on-error: true
@@ -397,6 +405,23 @@ jobs:
           dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet apps/windows/tests/Keyshoal.UiTests/bin/Release/net10.0-windows/Keyshoal.UiTests.dll -app $app -evidence $env:KEYSHOAL_EVIDENCE
+          exit $LASTEXITCODE
+      - name: Chrome autofill smoke test against the WinUI app
+        if: ${{ !cancelled() && steps.winui-package.outcome == 'success' }}
+        shell: pwsh
+        env:
+          KEYSHOAL_TEST_POWERSHELL: pwsh.exe
+        run: |
+          if (!(Get-Command openssl -ErrorAction SilentlyContinue)) {
+            $env:KEYSHOAL_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'winui-zip'
+          if (!(Test-Path -LiteralPath $extract)) { Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $extract -Force }
+          dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:KEYSHOAL_TEST_PACKAGE = Join-Path $extract 'keyshoal-winui-x64\Keyshoal.exe'
+          $env:KEYSHOAL_TEST_DRIVER = (Resolve-Path 'apps/windows/tests/Keyshoal.UiTests/bin/Release/net10.0-windows/Keyshoal.UiTests.dll').Path
+          node tests/chrome-smoke-winui.mjs
           exit $LASTEXITCODE
       - name: Show app crashes from the Windows event log
         if: ${{ failure() }}

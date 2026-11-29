@@ -33,13 +33,16 @@ internal sealed class KitViews(MainWindow window, AppController app)
             app.Touch();
             try
             {
-                if (!await new KitPrinter(window.Handle, kit).ShowAsync())
+                var shown = await new KitPrinter(window.Handle, kit).ShowAsync();
+                App.Log("print: dialog result " + shown);
+                if (!shown)
                 {
                     message.Show("Windows printing is not available on this PC. Write the recovery key down instead.", InfoBarSeverity.Warning);
                 }
             }
-            catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            catch (Exception error)
             {
+                App.Log("print: " + error);
                 message.Show("Windows could not open the print dialog: " + error.Message, InfoBarSeverity.Warning);
             }
         }, accent: mode == KitMode.Reprint, id: "PrintKit");

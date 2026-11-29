@@ -76,20 +76,27 @@ internal sealed class LoginsPage
             BorderBrush = Ui.Brush("CardStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(1, 0, 0, 0),
         };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        root.Children.Add(left);
+        var split = new Grid();
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        split.Children.Add(left);
         Grid.SetColumn(right, 1);
-        root.Children.Add(right);
-
-        Refresh();
+        split.Children.Add(right);
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         if (notice is not null)
         {
+            // Above the list, so refreshes of the detail pane keep it.
             var bar = Ui.Message("ShellNotice");
             bar.Show(notice, InfoBarSeverity.Success);
             bar.IsClosable = true;
-            detail.Content = Ui.Stack(12, bar, Placeholder()).Margin(24, 20, 24, 24);
+            bar.Margin = new Thickness(16, 12, 16, 0);
+            root.Children.Add(bar);
         }
+        Grid.SetRow(split, 1);
+        root.Children.Add(split);
+
+        Refresh();
     }
 
     public UIElement Root => root;

@@ -29,6 +29,7 @@ internal sealed class KitPrinter
     {
         if (!PrintManager.IsSupported())
         {
+            App.Log("print: PrintManager is not supported here");
             return false;
         }
         document = new PrintDocument();
@@ -51,6 +52,7 @@ internal sealed class KitPrinter
 
     private void OnTaskRequested(PrintManager sender, PrintTaskRequestedEventArgs args)
     {
+        App.Log("print: task requested");
         var task = args.Request.CreatePrintTask("Keyshoal Emergency Kit", request => request.SetSource(source));
         task.Options.MediaSize = PrintMediaSize.Default;
         task.Options.Orientation = PrintOrientation.Portrait;

@@ -134,6 +134,13 @@ internal sealed class AppSession : IDisposable
             }
             Thread.Sleep(150);
         }
+        try
+        {
+            Capture.Screen().ToFile(Path.Combine(context.Evidence, $"failed-{Name}-{DateTime.Now:HHmmss}.png"));
+        }
+        catch (Exception)
+        {
+        }
         CheckCrash();
         throw new CheckFailed($"{Name}: timed out waiting for {what}{(last is null ? "" : " (" + last.Message + ")")}");
     }
@@ -290,7 +297,7 @@ internal sealed class AppSession : IDisposable
     {
         Front();
         Thread.Sleep(350);
-        var window = Window.BoundingRectangle;
+        var window = VisibleFrame(Handle) ?? Window.BoundingRectangle;
         using var image = Capture.Rectangle(window);
         var bitmap = image.Bitmap;
         using (var g = Graphics.FromImage(bitmap))
@@ -311,6 +318,24 @@ internal sealed class AppSession : IDisposable
         var path = Path.Combine(context.Evidence, file);
         bitmap.Save(path, ImageFormat.Png);
         Log("screenshot " + file);
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out Rect value, int size);
+
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    /// <summary>The window without its invisible resize borders.</summary>
+    private static Rectangle? VisibleFrame(nint hwnd)
+    {
+        if (DwmGetWindowAttribute(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out var r, System.Runtime.InteropServices.Marshal.SizeOf<Rect>()) != 0)
+        {
+            return null;
+        }
+        return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
     }
 
     public void Close()
