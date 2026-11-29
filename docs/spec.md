@@ -357,6 +357,9 @@ fill plain   = 0x03 ‖ event list of exactly the wanted events, in order   tran
   IPv4-mapped IPv6 addresses are judged as IPv4.
 - **Discovery**: DNS-SD service `_keyshoal-v3._tcp.local.`. The instance name
   is `ks-` and 24 random hex digits, and the host is `<instance>.local.`.
+  An app keeps one instance name for the life of its `Keyshoal` object, so a
+  pause and resume (or a lock and unlock) is the same peer to the others. A
+  restart waits for the old transport's DNS-SD goodbye first.
   Instances with other names are ignored. A browser keeps at most 24
   neighbours, with at most 3 addresses each, IPv4 first.
 - **Rhythm**: it listens on a dual-stack port chosen by the OS and takes at
@@ -373,7 +376,9 @@ fill plain   = 0x03 ‖ event list of exactly the wanted events, in order   tran
   fake advertisements cannot keep the 24 neighbour slots. An inbound
   connection holds one of the 12 slots for at most 30 s.
 - **Lock**: the FFI layer stops listening and advertising while the vault is
-  locked, and starts again on unlock if the app asked for LAN sync.
+  locked, and starts again on unlock if the app asked for LAN sync. Lock and
+  delete drop the keys first and stop the transport on a background thread,
+  so they return at once. A transport that is still stopping answers nothing.
 - **Status**: a peer counts for 30 s after its last exchange. `synced`
   means every recent peer matched, and `pending` that one did not, or that
   there was a local change since.
@@ -394,6 +399,9 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
   mode 0600 on Unix), flushed to disk and renamed into place. Leftover
   temporary files are removed when the directory is opened or the vault is
   deleted.
+- The vault and key files are opened without following a link (`O_NOFOLLOW`
+  on Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows), and anything but a
+  regular file is refused.
 - **Same vault** (a change to the logins, a passphrase change, a recovery or a
   sync): the store is written before the key file. If only the store lands,
   the next unlock with the old passphrase takes the new wrap from the journal.
@@ -402,8 +410,8 @@ The FFI layer owns one directory, and `keyshoal-core` itself does no I/O.
   file is renamed into place. On open, a pending file is moved into place
   only when it matches the store's vault ID and the current key file does
   not. Otherwise it is deleted.
-- **Delete vault** stops LAN sync, then locks and removes both files and any
-  temporary files under one lock, so no unlock or sync can write in between.
+- **Delete vault** locks and removes both files and any temporary files under
+  one lock, so no unlock or sync can write in between, then stops LAN sync.
   It does not securely erase disk blocks.
 - **A sync step is all or nothing.** The merge, key-file update and write
   happen on a copy, which replaces the open vault only after the files are
