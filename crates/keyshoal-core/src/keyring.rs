@@ -770,40 +770,91 @@ impl Session {
             })
     }
 
-    fn set_passphrase(
-        &mut self,
-        rng: &mut dyn Random,
-        pass: &Passphrase,
-        now_ms: u64,
-    ) -> Result<()> {
-        // A later change must sort after every current value, valid or not,
-        // even if this clock is behind, so it always replaces them.
-        let floor = self
-            .replica
+    /// The smallest change time a new passphrase may have: after every
+    /// current value, valid or not, and after the key file's wrap, so a new
+    /// passphrase always replaces them even on a slow clock.
+    pub fn passphrase_floor(&self) -> u64 {
+        self.replica
             .setting_heads(&SETTING_PASSPHRASE)
             .iter()
             .map(|(_, changed, _)| *changed)
             .chain([self.key_file.wrap.changed_at_ms])
             .max()
             .unwrap_or(0)
-            .saturating_add(1);
+            .saturating_add(1)
+    }
+
+    /// Checks the current passphrase against the key file. One Argon2id run.
+    pub fn check_passphrase(&self, passphrase: &str) -> Result<()> {
+        self.key_file
+            .wrap
+            .open(&self.key_file.vault_id, &Passphrase::existing(passphrase)?)?;
+        Ok(())
+    }
+
+    /// Seals a new passphrase wrap: one Argon2id run, with no change to the
+    /// session, so a caller can run it without holding the vault's lock and
+    /// then [`apply_passphrase`](Self::apply_passphrase) it to the session
+    /// as it is by then.
+    pub fn seal_passphrase(
+        &self,
+        rng: &mut dyn Random,
+        new: &str,
+        now_ms: u64,
+    ) -> Result<PassphraseChange> {
+        let pass = Passphrase::new(new)?;
+        self.seal_with(rng, &pass, now_ms)
+    }
+
+    fn seal_with(
+        &self,
+        rng: &mut dyn Random,
+        pass: &Passphrase,
+        now_ms: u64,
+    ) -> Result<PassphraseChange> {
         let (wrap, kek) = Wrap::seal_with_kek(
             rng,
             &self.key_file.vault_id,
             &self.root,
             &self.recovery,
             pass,
-            now_ms.max(floor),
+            now_ms.max(self.passphrase_floor()),
         )?;
+        Ok(PassphraseChange { wrap, kek })
+    }
+
+    /// Records a sealed passphrase change. Returns `Ok(false)`, changing
+    /// nothing, when a newer passphrase value arrived since it was sealed:
+    /// seal again from this session then.
+    pub fn apply_passphrase(
+        &mut self,
+        rng: &mut dyn Random,
+        change: &PassphraseChange,
+    ) -> Result<bool> {
+        if change.wrap.changed_at_ms < self.passphrase_floor() {
+            return Ok(false);
+        }
         let mut replica = self.replica.clone();
         replica.put_setting(
             rng,
             &SETTING_PASSPHRASE,
-            wrap.changed_at_ms,
-            &wrap.setting_payload(&kek),
+            change.wrap.changed_at_ms,
+            &change.wrap.setting_payload(&change.kek),
         )?;
         self.replica = replica;
-        self.key_file.wrap = wrap;
+        self.key_file.wrap = change.wrap.clone();
+        Ok(true)
+    }
+
+    fn set_passphrase(
+        &mut self,
+        rng: &mut dyn Random,
+        pass: &Passphrase,
+        now_ms: u64,
+    ) -> Result<()> {
+        let change = self.seal_with(rng, pass, now_ms)?;
+        let applied = self.apply_passphrase(rng, &change)?;
+        debug_assert!(applied, "sealed from this same session");
         Ok(())
     }
 
@@ -816,33 +867,63 @@ impl Session {
         now_ms: u64,
     ) -> Result<()> {
         let new = Passphrase::new(new)?;
-        self.key_file
-            .wrap
-            .open(&self.key_file.vault_id, &Passphrase::existing(current)?)?;
+        self.check_passphrase(current)?;
         self.set_passphrase(rng, &new, now_ms)
     }
 
+    /// The slow part of a rotation: checks the passphrase and creates the new
+    /// vault (three Argon2id runs), with no logins yet. Fill it with
+    /// [`move_logins_into`](Self::move_logins_into).
+    pub fn rotate_prepare(
+        &self,
+        rng: &mut dyn Random,
+        passphrase: &str,
+        now_ms: u64,
+    ) -> Result<Session> {
+        self.check_passphrase(passphrase)?;
+        let name = self
+            .info()
+            .map_or_else(|| "Keyshoal".to_owned(), |info| info.name);
+        create(rng, passphrase, &name, now_ms)
+    }
+
+    /// Saves this vault's current logins into a rotated vault. Each side of a
+    /// conflict becomes its own login, even past the login limit, so rotation
+    /// always succeeds. Returns how many were moved.
+    pub fn move_logins_into(&self, fresh: &mut Session, rng: &mut dyn Random) -> Result<usize> {
+        let logins: Vec<LoginFields> = self.replica.current_logins()?;
+        for login in &logins {
+            fresh.replica.save_uncapped(rng, login)?;
+        }
+        Ok(logins.len())
+    }
+
     /// Makes a new vault with a new root key and recovery key and moves the
-    /// current logins into it. Each side of a conflict becomes its own login,
-    /// even past the login limit, so rotation always succeeds. History and
-    /// deletions are not carried. Other devices must join again.
+    /// current logins into it. History and deletions are not carried. Other
+    /// devices must join again.
     pub fn rotate(
         &self,
         rng: &mut dyn Random,
         passphrase: &str,
         now_ms: u64,
     ) -> Result<(Session, usize)> {
-        self.key_file
-            .wrap
-            .open(&self.key_file.vault_id, &Passphrase::existing(passphrase)?)?;
-        let name = self
-            .info()
-            .map_or_else(|| "Keyshoal".to_owned(), |info| info.name);
-        let mut fresh = create(rng, passphrase, &name, now_ms)?;
-        let logins: Vec<LoginFields> = self.replica.current_logins()?;
-        for login in &logins {
-            fresh.replica.save_uncapped(rng, login)?;
-        }
-        Ok((fresh, logins.len()))
+        let mut fresh = self.rotate_prepare(rng, passphrase, now_ms)?;
+        let moved = self.move_logins_into(&mut fresh, rng)?;
+        Ok((fresh, moved))
+    }
+}
+
+/// A sealed passphrase change, waiting for
+/// [`Session::apply_passphrase`]. Its KEK is zeroized on drop.
+pub struct PassphraseChange {
+    wrap: Wrap,
+    kek: crypto::Key,
+}
+
+impl fmt::Debug for PassphraseChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PassphraseChange")
+            .field("changed_at_ms", &self.wrap.changed_at_ms)
+            .finish_non_exhaustive()
     }
 }
