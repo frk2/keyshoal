@@ -57,8 +57,10 @@ pub struct SettingValue {
     pub event: EventId,
     pub changed_at_ms: u64,
     pub payload: Zeroizing<Vec<u8>>,
-    /// Change times of competing values that lost to this one.
+    /// Change times of competing valid values that lost to this one.
     pub superseded: Vec<u64>,
+    /// Current values that did not decrypt or that the caller rejected.
+    pub invalid: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -153,7 +155,14 @@ impl Replica {
                 continue;
             }
             let meta = match visible {
-                Some(event) => record::open_catalogue(&self.keys, record, event.catalogue_box())?,
+                // One damaged record must not hide every other login: it is
+                // listed as damaged, so the user can delete it.
+                Some(event) => record::open_catalogue(&self.keys, record, event.catalogue_box())
+                    .unwrap_or_else(|_| Catalogue {
+                        title: "Damaged login".into(),
+                        origin: String::new(),
+                        username: String::new(),
+                    }),
                 None => Catalogue {
                     title: "Deleted login".into(),
                     origin: String::new(),
@@ -267,6 +276,23 @@ impl Replica {
         fields: &LoginFields,
         id: Option<&str>,
     ) -> Result<String> {
+        self.save_with(rng, fields, id, true)
+    }
+
+    /// Saves a new login even past the login limit. Only rotation uses it,
+    /// so that splitting conflicts into separate logins cannot block it.
+    /// The event and storage limits still apply.
+    pub fn save_uncapped(&mut self, rng: &mut dyn Random, fields: &LoginFields) -> Result<String> {
+        self.save_with(rng, fields, None, false)
+    }
+
+    fn save_with(
+        &mut self,
+        rng: &mut dyn Random,
+        fields: &LoginFields,
+        id: Option<&str>,
+        capped: bool,
+    ) -> Result<String> {
         let (record, parents) = match id {
             Some(id) => {
                 let record = parse_record_id(id)?;
@@ -279,7 +305,7 @@ impl Replica {
                 )
             }
             None => {
-                if self.catalogue_len() >= MAX_LOGINS {
+                if capped && self.catalogue_len() >= MAX_LOGINS {
                     return Err(Error::Limit("The vault has too many logins."));
                 }
                 let mut record: RecordId = array(rng)?;
@@ -352,42 +378,64 @@ impl Replica {
         )?)
     }
 
-    fn open_setting(&self, id: &RecordId, event: &Event) -> Result<(u64, Zeroizing<Vec<u8>>)> {
-        let err = Error::Damaged("Damaged vault setting.");
+    fn open_setting(&self, id: &RecordId, event: &Event) -> Option<(u64, Zeroizing<Vec<u8>>)> {
         let plain = crypto::open(
             &self.keys.setting,
             &setting_aad(self.keys.vault_id(), id),
             event.catalogue_box(),
-        )
-        .ok_or(err.clone())?;
+        )?;
         if plain.len() < 8 {
-            return Err(err);
+            return None;
         }
         let changed = u64::from_be_bytes(plain[..8].try_into().expect("8 bytes"));
-        Ok((changed, Zeroizing::new(plain[8..].to_vec())))
+        Some((changed, Zeroizing::new(plain[8..].to_vec())))
     }
 
-    /// The current value of a setting. When changes were concurrent, the one
-    /// with the latest change time wins, and then the greatest event ID.
-    pub fn setting(&self, id: &RecordId) -> Result<Option<SettingValue>> {
+    /// Every current value of a setting that decrypts: event, change time, payload.
+    /// Values that do not decrypt are left out; they never fail the call.
+    pub fn setting_heads(&self, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
         let Some(heads) = self.journal.settings().get(id) else {
-            return Ok(None);
+            return Vec::new();
         };
-        let mut values = heads
+        heads
             .iter()
-            .map(|head| {
+            .filter_map(|head| {
                 self.open_setting(id, self.event(head))
-                    .map(|(changed, payload)| (changed, *head, payload))
+                    .map(|(changed, payload)| (*head, changed, payload))
             })
-            .collect::<Result<Vec<_>>>()?;
-        values.sort_by_key(|value| (value.0, value.1));
-        let (changed_at_ms, event, payload) = values.pop().expect("a setting has a head");
-        Ok(Some(SettingValue {
+            .collect()
+    }
+
+    /// The current value of a setting among those `valid` accepts. When
+    /// changes were concurrent, the one with the latest change time wins, and
+    /// then the greatest event ID. Values that do not decrypt or that `valid`
+    /// rejects are skipped and counted in `invalid`.
+    pub fn setting_where(
+        &self,
+        id: &RecordId,
+        valid: impl Fn(u64, &[u8]) -> bool,
+    ) -> Option<SettingValue> {
+        let total = self.journal.settings().get(id).map_or(0, BTreeSet::len);
+        let mut values: Vec<_> = self
+            .setting_heads(id)
+            .into_iter()
+            .filter(|(_, changed, payload)| valid(*changed, payload))
+            .collect();
+        let invalid = total - values.len();
+        values.sort_by_key(|(event, changed, _)| (*changed, *event));
+        let (event, changed_at_ms, payload) = values.pop()?;
+        Some(SettingValue {
             event,
             changed_at_ms,
             payload,
-            superseded: values.iter().map(|value| value.0).collect(),
-        }))
+            superseded: values.iter().map(|value| value.1).collect(),
+            invalid,
+        })
+    }
+
+    /// The current value of a setting, skipping values that do not decrypt.
+    pub fn setting(&self, id: &RecordId) -> Option<SettingValue> {
+        self.setting_where(id, |_, _| true)
     }
 
     /// Records a new value of a setting that replaces every current one.
@@ -427,7 +475,8 @@ impl Replica {
 
     /// Every current, non-deleted version of every login, for recovery.
     /// Each side of a conflict becomes its own login, with "(version N)" added
-    /// to its title.
+    /// to its title. A version that does not open is skipped, so one damaged
+    /// record cannot block a rotation.
     pub fn current_logins(&self) -> Result<Vec<LoginFields>> {
         let mut out = Vec::new();
         for (record, heads) in self.journal.heads() {
@@ -437,7 +486,12 @@ impl Replica {
                 .filter(|event| !event.is_deletion())
                 .collect();
             for (index, event) in live.iter().enumerate() {
-                let meta = record::open_catalogue(&self.keys, record, event.catalogue_box())?;
+                let (Ok(meta), Ok(password)) = (
+                    record::open_catalogue(&self.keys, record, event.catalogue_box()),
+                    record::open_password(&self.keys, record, event.password_box()),
+                ) else {
+                    continue;
+                };
                 let suffix = if live.len() > 1 {
                     format!(" (version {})", index + 1)
                 } else {
@@ -456,7 +510,7 @@ impl Replica {
                     title,
                     origin: meta.origin,
                     username: meta.username,
-                    password: record::open_password(&self.keys, record, event.password_box())?,
+                    password,
                 });
             }
         }

@@ -325,3 +325,147 @@ fn lan_starts_and_stops() {
     app.lan_sync_now();
     assert!(!app.sync_status().lan_running);
 }
+
+#[test]
+fn debug_output_never_shows_a_password_or_the_recovery_key() {
+    let d = dir();
+    let app = open(&d);
+    let kit = app.create(PASS.into(), "Home".into()).unwrap();
+    let input = login("Fixture", "debug-secret-password");
+    let printed = format!("{input:?} {kit:?}");
+    assert!(!printed.contains("debug-secret-password"));
+    for group in &kit.groups {
+        assert!(!printed.contains(group.as_str()), "{printed}");
+    }
+    assert!(printed.contains("Fixture") && printed.contains("Home"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_step_that_cannot_be_written_leaves_memory_and_disk_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let (da, db) = (dir(), dir());
+    let (a, b) = (open(&da), open(&db));
+    a.create(PASS.into(), "Home".into()).unwrap();
+    b.join(a.setup_code().unwrap(), PASS.into()).unwrap();
+    exchange(&b, &a, "a");
+    a.save(login("Arrives by sync", "x"), None).unwrap();
+    let vault = db.path().join("vault");
+    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(vault.join("probe"), b"x").is_ok() {
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: running as a user who can write a read-only directory");
+        return;
+    }
+    let client = b.sync_initiate("a".into()).unwrap();
+    let server = a.sync_respond().unwrap();
+    server.receive(client.next_packet().unwrap()).unwrap();
+    let failed = client.receive(server.next_packet().unwrap());
+    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(failed, Err(KeyshoalError::Storage(_))),
+        "{failed:?}"
+    );
+    assert!(
+        b.list().unwrap().is_empty(),
+        "the merge was rolled back in memory"
+    );
+    // The next local save must not write the rolled-back events either.
+    b.save(login("Local", "y"), None).unwrap();
+    b.lock();
+    let reopened = open(&db);
+    reopened.unlock(PASS.into()).unwrap();
+    let titles: Vec<String> = reopened
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles, ["Local"]);
+}
+
+#[test]
+fn temporary_files_never_follow_a_planted_link_and_are_cleaned_up() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    let vault = d.path().join("vault");
+    let outside = d.path().join("outside.txt");
+    std::fs::write(&outside, b"untouched").unwrap();
+    #[cfg(unix)]
+    for name in ["keyshoal-v3.vault.tmp", "keyshoal-v3.keys.tmp"] {
+        std::os::unix::fs::symlink(&outside, vault.join(name)).unwrap();
+    }
+    app.save(login("Fixture", "x"), None).unwrap();
+    app.change_passphrase(PASS.into(), "Second fixture passphrase".into())
+        .unwrap();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+    // A leftover temporary file from an interrupted write is removed on open.
+    std::fs::write(
+        vault.join(".keyshoal-v3.vault.0011223344556677.tmp"),
+        b"partial",
+    )
+    .unwrap();
+    open(&d).unlock("Second fixture passphrase".into()).unwrap();
+    let left: Vec<String> = std::fs::read_dir(&vault)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(feature = "lan")]
+#[test]
+fn lan_runs_only_while_unlocked_and_stops_on_delete() {
+    let d = dir();
+    let app = open(&d);
+    app.lan_start().unwrap();
+    assert!(
+        !app.sync_status().lan_running,
+        "nothing to advertise without a vault"
+    );
+    app.create(PASS.into(), "Home".into()).unwrap();
+    assert!(app.sync_status().lan_running, "starts once unlocked");
+    app.lock();
+    assert!(
+        !app.sync_status().lan_running,
+        "stops advertising while locked"
+    );
+    app.unlock(PASS.into()).unwrap();
+    assert!(app.sync_status().lan_running, "restarts on unlock");
+    app.delete_vault().unwrap();
+    assert!(!app.sync_status().lan_running);
+    assert_eq!(app.state(), VaultState::NoVault);
+}
+
+#[cfg(feature = "lan")]
+#[test]
+fn polling_status_while_starting_and_stopping_lan_does_not_deadlock() {
+    let d = dir();
+    let app = open(&d);
+    app.create(PASS.into(), "Home".into()).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let poller = app.clone();
+    let done_poll = done.clone();
+    std::thread::spawn(move || {
+        for _ in 0..20_000 {
+            let _ = poller.sync_status();
+        }
+        done_poll.send("poll").unwrap();
+    });
+    let toggler = app.clone();
+    std::thread::spawn(move || {
+        for _ in 0..8 {
+            toggler.lan_start().unwrap();
+            let _ = toggler.sync_status();
+            toggler.lan_stop();
+        }
+        done.send("toggle").unwrap();
+    });
+    for _ in 0..2 {
+        finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("deadlock: a thread did not finish");
+    }
+}

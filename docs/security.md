@@ -72,6 +72,7 @@ The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` wi
 - A copy of the store file alone therefore holds nothing to guess against.
 - Concurrent changes resolve the same way everywhere: the latest change time wins, then the greatest event ID. A change made after seeing another always wins.
 - A passphrase change does **not** revoke someone who knew the old passphrase and kept a key file or setup code. The root key is the same.
+- A device adopts a synced wrap only when it is newer than its own key file's, and only after checking that the wrap opens to this vault's root key and recovery key. The check uses the wrap's KEK, carried inside the encrypted setting; the KEK does not reveal the passphrase. A damaged or foreign passphrase value is skipped and never blocks unlock or recovery. The next change or recovery replaces it.
 
 **Rotation**
 - Rotating the recovery key is the revocation step. It makes a new vault ID, root key and recovery key, and moves the current logins.
@@ -88,13 +89,14 @@ The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` wi
 - One exchange is three XChaCha20-Poly1305 packets (hello, offer, fill) under the sync key. Each is bound to the vault ID and to a hash of the packets before it, so a packet cannot be replayed into another exchange.
 - After one exchange both sides hold the union. Each packet's size is checked before it is decrypted.
 - Desktop discovery is DNS-SD `_keyshoal-v3._tcp`, with the address, frame and time limits of the JS transport. Mobile apps use their own discovery and move the same packets.
+- A whole exchange must finish within 30 s. A neighbour that fails 3 exchanges in a row is dropped for 10 minutes. Listening and advertising stop while the vault is locked.
 - As before, this is vault-group authentication without forward secrecy. Any device with the root key is a full member.
 
 **Implementation**
 - The code uses RustCrypto (`argon2`, `chacha20poly1305` with XChaCha20-Poly1305, `hkdf`, `hmac`, `sha2`) and OS randomness through `getrandom`.
 - MACs, digests and checksums are compared in constant time with `subtle`.
-- Keys, passphrases and recovery keys are held in `zeroize`/`secrecy` types that clear on drop, and they print as `..` in debug output.
+- Keys, passphrases and recovery keys are held in `zeroize`/`secrecy` types that clear on drop, and are built in place without stack copies. They print as `..` in debug output, as do `LoginInput`'s password and the Emergency Kit's recovery key in the FFI records.
 - `keyshoal-core` and `keyshoal-net` have `#![forbid(unsafe_code)]`. The UniFFI layer generates the only `unsafe` code.
 - A password crosses the FFI boundary only through `reveal` and `fill_answer`, and leaves Rust's control there. The foreign runtime (Swift, Kotlin, C#) does not guarantee erasure.
-- Files are written to a temporary name, flushed and renamed. A change of vault ID goes through a pending key file. See spec.md, “Files on a device”.
+- Files are written to a new, exclusively created temporary file with a random name, flushed and renamed. A change of vault ID goes through a pending key file. A sync step is all or nothing. See spec.md, “Files on a device”.
 - Not covered: rollback by replacing both files with older authentic copies, compaction of the journal, and secure erasure of old ciphertext on disk.

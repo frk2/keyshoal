@@ -9,7 +9,6 @@ use zeroize::Zeroizing;
 use crate::{
     Error, Random, Result,
     limits::{MAX_PASSPHRASE_CHARS, MIN_PASSPHRASE_CHARS},
-    random::array,
 };
 
 /// The vault's random 32-byte root key. Every other vault key comes from it.
@@ -18,10 +17,22 @@ pub struct RootKey(Zeroizing<[u8; 32]>);
 
 impl RootKey {
     pub fn generate(rng: &mut dyn Random) -> Result<Self> {
-        Ok(Self(Zeroizing::new(array(rng)?)))
+        let mut key = Zeroizing::new([0u8; 32]);
+        rng.fill(key.as_mut())?;
+        Ok(Self(key))
     }
+    /// For tests and vectors: the array is a copy the caller must not keep.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
+    }
+    /// Copies 32 bytes straight into zeroizing memory.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let mut key = Zeroizing::new([0u8; 32]);
+        if bytes.len() != 32 {
+            return None;
+        }
+        key.copy_from_slice(bytes);
+        Some(Self(key))
     }
     pub fn expose(&self) -> &[u8; 32] {
         &self.0
