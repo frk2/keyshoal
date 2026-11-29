@@ -2411,8 +2411,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_change_passphrase();
-            if (checksum != 15999) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_change_passphrase` checksum `15999`, library returned `{checksum}`");
+            if (checksum != 1341) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_change_passphrase` checksum `1341`, library returned `{checksum}`");
             }
         }
         {
@@ -2489,8 +2489,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_lock();
-            if (checksum != 34131) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lock` checksum `34131`, library returned `{checksum}`");
+            if (checksum != 43698) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_lock` checksum `43698`, library returned `{checksum}`");
             }
         }
         {
@@ -2519,8 +2519,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_rotate_recovery_key();
-            if (checksum != 31693) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_rotate_recovery_key` checksum `31693`, library returned `{checksum}`");
+            if (checksum != 64697) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_rotate_recovery_key` checksum `64697`, library returned `{checksum}`");
             }
         }
         {
@@ -2567,8 +2567,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_unlock();
-            if (checksum != 29046) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_unlock` checksum `29046`, library returned `{checksum}`");
+            if (checksum != 11678) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_unlock` checksum `11678`, library returned `{checksum}`");
             }
         }
         {
@@ -2777,6 +2777,8 @@ class FfiConverterByteArray: FfiConverterRustBuffer<byte[]> {
 public interface IKeyshoal {
     /// <summary>
     /// Changes the passphrase. It syncs, so every device keeps one passphrase.
+    /// The KDF runs without blocking the other calls; sync may continue
+    /// meanwhile, and the change applies to the vault as it is by then.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     void ChangePassphrase(string @current, string @new);
@@ -2840,7 +2842,8 @@ public interface IKeyshoal {
     LoginSummary[] List();
     /// <summary>
     /// Forgets the keys in memory. LAN sync stops advertising until the next
-    /// unlock, and restarts then if `lan_start` was called.
+    /// unlock, and restarts then if `lan_start` was called. It never waits
+    /// for a KDF: an unlock still running is cancelled.
     /// </summary>
     void Lock();
     /// <exception cref="KeyshoalException"></exception>
@@ -2864,7 +2867,9 @@ public interface IKeyshoal {
     /// <summary>
     /// Lost or leaked Emergency Kit, or a lost device: a new vault with a new
     /// root key and recovery key holds the current logins. Other devices must
-    /// delete their vault and join again. Shows the new kit.
+    /// delete their vault and join again. Shows the new kit. The KDF runs
+    /// without blocking the other calls; the logins are copied afterwards,
+    /// so one saved or synced meanwhile is moved too.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     RotationResult RotateRecoveryKey(string @passphrase);
@@ -2899,7 +2904,9 @@ public interface IKeyshoal {
     SyncSession SyncRespond();
     SyncStatus SyncStatus();
     /// <summary>
-    /// Unlocks with the passphrase alone.
+    /// Unlocks with the passphrase alone. The KDF runs without blocking the
+    /// other calls; a `lock()` or `delete_vault()` meanwhile wins, and this
+    /// call then fails with `Locked`.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     void Unlock(string @passphrase);
@@ -3013,6 +3020,8 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     /// <summary>
     /// Changes the passphrase. It syncs, so every device keeps one passphrase.
+    /// The KDF runs without blocking the other calls; sync may continue
+    /// meanwhile, and the change applies to the vault as it is by then.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     public void ChangePassphrase(string @current, string @new) {
@@ -3174,7 +3183,8 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     /// <summary>
     /// Forgets the keys in memory. LAN sync stops advertising until the next
-    /// unlock, and restarts then if `lan_start` was called.
+    /// unlock, and restarts then if `lan_start` was called. It never waits
+    /// for a KDF: an unlock still running is cancelled.
     /// </summary>
     public void Lock() {
         CallWithPointer(thisPtr =>
@@ -3236,7 +3246,9 @@ public class Keyshoal : IKeyshoal, IDisposable {
     /// <summary>
     /// Lost or leaked Emergency Kit, or a lost device: a new vault with a new
     /// root key and recovery key holds the current logins. Other devices must
-    /// delete their vault and join again. Shows the new kit.
+    /// delete their vault and join again. Shows the new kit. The KDF runs
+    /// without blocking the other calls; the logins are copied afterwards,
+    /// so one saved or synced meanwhile is moved too.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     public RotationResult RotateRecoveryKey(string @passphrase) {
@@ -3327,7 +3339,9 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     
     /// <summary>
-    /// Unlocks with the passphrase alone.
+    /// Unlocks with the passphrase alone. The KDF runs without blocking the
+    /// other calls; a `lock()` or `delete_vault()` meanwhile wins, and this
+    /// call then fails with `Locked`.
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     public void Unlock(string @passphrase) {
