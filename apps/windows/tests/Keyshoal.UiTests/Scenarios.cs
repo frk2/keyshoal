@@ -375,32 +375,26 @@ internal static class Scenarios
         using var s = new AppSession(context, "print");
         CreateVault(s);
         var pid = s.ProcessId;
-        var before = Process.GetProcesses().Select(p => p.Id).ToHashSet();
         s.Click("PrintKit");
         using var automation = new UIA3Automation();
         var desktop = automation.GetDesktop();
-        AutomationElement? dialog = null;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(40);
-        while (dialog is null && DateTime.UtcNow < deadline)
-        {
-            dialog = desktop.FindAllChildren().FirstOrDefault(w =>
-                (w.Name ?? "").Contains("Print", StringComparison.OrdinalIgnoreCase) && w.Properties.ProcessId.ValueOrDefault != pid)
-                ?? s.Window.FindFirstDescendant(cf => cf.ByName("Print").And(cf.ByControlType(ControlType.Window)));
-            if (dialog is null)
-            {
-                Thread.Sleep(500);
-            }
-        }
         var tree = Path.Combine(context.Evidence, "logs", "print-dialog-tree.txt");
-        File.WriteAllText(tree, string.Join(Environment.NewLine, desktop.FindAllChildren().Select(w => $"{w.ControlType} '{w.Name}' pid {w.Properties.ProcessId.ValueOrDefault} class {w.ClassName}")));
-        Check(dialog is not null, "The Windows print dialog did not open.");
-        Thread.Sleep(3000);
+        Thread.Sleep(6000);
         Capture.Screen().ToFile(Path.Combine(context.Evidence, "print-01-dialog.png"));
-        File.AppendAllText(tree, Environment.NewLine + Dump(dialog!, 0));
+        File.WriteAllText(tree, "Desktop:" + Environment.NewLine + Dump(desktop, 0, 2) + Environment.NewLine + "Keyshoal window:" + Environment.NewLine + Dump(s.Window, 0, 5));
+
+        // The dialog is Windows' own: a top-level window, or one the app window hosts.
+        AutomationElement? Dialog() =>
+            desktop.FindAllChildren().FirstOrDefault(w => w.Properties.ProcessId.ValueOrDefault != pid &&
+                w.FindFirstDescendant(cf => cf.ByName("Microsoft Print to PDF").Or(cf.ByName("Print").And(cf.ByControlType(ControlType.Button)))) is not null)
+            ?? (s.Window.FindFirstDescendant(cf => cf.ByName("Print").And(cf.ByControlType(ControlType.Button))) is { } button
+                ? button.Parent : null);
+        var dialog = s.Until(Dialog, TimeSpan.FromSeconds(30), "the Windows print dialog");
+        File.AppendAllText(tree, Environment.NewLine + "Dialog:" + Environment.NewLine + Dump(dialog, 0, 8));
 
         // Choose Microsoft Print to PDF and print to a file.
         var pdf = Path.Combine(context.Work, "emergency-kit.pdf");
-        var printer = dialog!.FindFirstDescendant(cf => cf.ByControlType(ControlType.ComboBox));
+        var printer = dialog.FindFirstDescendant(cf => cf.ByControlType(ControlType.ComboBox));
         if (printer is not null)
         {
             printer.Patterns.ExpandCollapse.PatternOrDefault?.Expand();
@@ -430,13 +424,20 @@ internal static class Scenarios
         Console.WriteLine($"  printed {new FileInfo(pdf).Length} bytes to a PDF");
     }
 
-    private static string Dump(AutomationElement element, int depth)
+    private static string Dump(AutomationElement element, int depth, int max)
     {
-        if (depth > 6)
+        if (depth > max)
         {
             return "";
         }
-        var line = new string(' ', depth * 2) + $"{element.ControlType} '{element.Name}' id={element.Properties.AutomationId.ValueOrDefault}";
-        return line + Environment.NewLine + string.Concat(element.FindAllChildren().Select(c => Dump(c, depth + 1)));
+        var line = new string(' ', depth * 2) + $"{element.ControlType} '{element.Name}' id={element.Properties.AutomationId.ValueOrDefault} class={element.Properties.ClassName.ValueOrDefault} pid={element.Properties.ProcessId.ValueOrDefault}";
+        try
+        {
+            return line + Environment.NewLine + string.Concat(element.FindAllChildren().Select(c => Dump(c, depth + 1, max)));
+        }
+        catch (Exception error)
+        {
+            return line + " (" + error.Message + ")" + Environment.NewLine;
+        }
     }
 }
