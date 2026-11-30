@@ -4,7 +4,8 @@ The iPhone app is the Expo app in `mobile/` (Expo SDK 58) on the Rust core.
 The Expo module `mobile/modules/keyshoal-native` calls `keyshoal-ffi` from
 Swift through its UniFFI bindings, with the library linked from a static
 XCFramework, and runs nearby sync with Network.framework. Expo Go cannot load
-this module. The project includes no signing data or EAS account identifiers.
+this module. The project includes no signing data; `app.json` names the EAS
+project (`extra.eas.projectId`, `owner`), which is not a secret.
 
 ## Build
 
@@ -34,6 +35,31 @@ bundle identifier and a device provisioning profile, and build from `mobile/`
 with `npx expo run:ios`, or link an EAS project with `eas init` and run
 `eas build --platform ios --profile preview`. Do not commit signing
 credentials.
+
+## TestFlight (EAS)
+
+EAS Build compiles the app on Expo's macOS workers. Its `eas-build-pre-install`
+hook (`mobile/scripts/eas-build-rust-ios.sh`) installs the toolchain from
+`rust-toolchain.toml` and runs `rust:ios` before the pods are installed. The
+`production` profile makes a store-signed build; EAS keeps the build number
+(`appVersionSource: remote`) and raises it on each build. With an App Store
+Connect API key with the Admin role, kept outside the repository (for example
+`~/.appstoreconnect/private_keys/`, mode 600), from `mobile/`:
+
+```sh
+export EXPO_ASC_API_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8
+export EXPO_ASC_KEY_ID=<KEY_ID> EXPO_ASC_ISSUER_ID=<ISSUER_ID> EXPO_APPLE_TEAM_ID=<TEAM_ID>
+npx eas-cli build --platform ios --profile production
+```
+
+The first build creates the distribution certificate and App Store
+provisioning profile and keeps them in EAS; that step needs an interactive
+terminal. `submit.production.ios.ascAppId` in `eas.json` names the App Store
+Connect record ("Keyshoal"). `eas submit` does not read the variables above,
+so add `ascApiKeyPath`, `ascApiKeyId` and `ascApiKeyIssuerId` to that profile
+in your copy only, without committing them, then run
+`npx eas-cli submit --platform ios --latest`. The build reaches TestFlight's
+internal group "Team (Expo)" after Apple processes it, with no beta review.
 
 ## Data and privacy
 
