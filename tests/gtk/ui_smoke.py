@@ -177,7 +177,9 @@ def run(apps):
     a.menu('Vault locking…')
     a.find('label', 'Vault locking')
     a.screenshot('12b-vault-locking-defaults')
-    a.click('Lock when the computer sleeps', role='toggle button')
+    # GTK 4.14 exposes switches as check boxes. Newer GTK exposes switches.
+    switch_roles = ('toggle button', 'check box')
+    a.click('Lock when the computer sleeps', role=switch_roles)
     logind.wait_held(1)
     logind.emit('sleep', True)
     a.find('label', 'Unlock Keyshoal')
@@ -195,13 +197,13 @@ def run(apps):
     step('Session.Lock on the session found by GetSession("auto") locks the vault')
 
     a.menu('Vault locking…')
-    a.click('Lock when the screen locks', role='toggle button')
+    a.click('Lock when the screen locks', role=switch_roles)
     saved = (data / 'vault-lock.ini').read_text()
     assert 'ScreenLock=false' in saved and 'Sleep=true' in saved, 'lock choices were not saved'
     logind.emit('locked', True)
     time.sleep(0.5)
     assert not a.has('label', 'Unlock Keyshoal'), 'disabled screen lock still locked the vault'
-    a.click('Lock when the screen locks', role='toggle button')
+    a.click('Lock when the screen locks', role=switch_roles)
     logind.emit('locked', True)
     a.find('label', 'Unlock Keyshoal')
     d.unlock(a)
