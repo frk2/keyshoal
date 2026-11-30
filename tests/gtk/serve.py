@@ -19,7 +19,8 @@ import driver as d  # noqa: E402
 
 # Flows the Node test may call, as driver.<name>(app, *args).
 FLOWS = {'create_vault', 'add_login', 'edit_login', 'lock', 'unlock', 'setup_code', 'join', 'set_paused',
-         'sync_status', 'wait_status', 'row_titles', 'wait_login', 'keep_version', 'password_history'}
+         'sync_status', 'wait_status', 'row_titles', 'wait_login', 'keep_version', 'password_history',
+         'set_identity', 'identity'}
 # App methods it may call.
 METHODS = {'click', 'type', 'menu', 'select_row', 'wait_error', 'screenshot', 'gone'}
 

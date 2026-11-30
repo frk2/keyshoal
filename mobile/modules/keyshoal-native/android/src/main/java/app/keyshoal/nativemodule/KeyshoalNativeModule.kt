@@ -22,6 +22,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import uniffi.keyshoal_ffi.EmergencyKit
+import uniffi.keyshoal_ffi.Identity
 import uniffi.keyshoal_ffi.Keyshoal
 import uniffi.keyshoal_ffi.KeyshoalException
 import uniffi.keyshoal_ffi.LoginInput
@@ -254,6 +255,21 @@ class KeyshoalNativeModule : Module() {
         "updatedFromSync" to status.updatedFromSync,
         "invalidChanges" to status.invalidChanges.toInt(),
       )
+    }
+
+    // --- The owner's identity: a vault setting that syncs ---------------------
+    AsyncFunction("identity") {
+      val me = wrap { core().identity() }
+      mapOf("givenName" to me.givenName, "familyName" to me.familyName, "email" to me.email)
+    }
+    AsyncFunction("setIdentity") { me: Map<String, String> ->
+      val identity = Identity(
+        givenName = me["givenName"] ?: "",
+        familyName = me["familyName"] ?: "",
+        email = me["email"] ?: "",
+      )
+      wrap { core().setIdentity(identity) }
+      nearby?.wake()
     }
 
     // --- Logins -------------------------------------------------------------

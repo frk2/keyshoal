@@ -7,6 +7,10 @@
 // Form memory (a "step") describes fields by their id, name, autocomplete
 // and type attributes and buttons also by their label, never by value. The
 // desktop app stores it in the vault; this file never keeps anything.
+//
+// The owner's identity (first name, last name, email) fills only empty,
+// visible fields of one form, and only when the popup asks: a page never
+// gets it on its own.
 'use strict';
 
 globalThis.keyshoalPage ??= (() => {
@@ -166,6 +170,78 @@ globalThis.keyshoalPage ??= (() => {
     return { form, passwords: fresh, username };
   }
 
+  // Identity fields: what kind of value a text field takes, or null. The
+  // autocomplete token decides when there is one; otherwise an exact id or
+  // name, or the field's label, and for email the field's type.
+  const NAMES = {
+    given: /^(first[ _-]?name|fname|given[ _-]?name|forename)$/,
+    family: /^(last[ _-]?name|lname|family[ _-]?name|surname)$/,
+    full: /^(name|full[ _-]?name|your[ _-]?name)$/,
+    email: /^(e-?mail|e-?mail[ _-]?address|your[ _-]?email)$/
+  };
+  const TOKENS = { 'given-name': 'given', 'family-name': 'family', name: 'full', email: 'email' };
+  // Autocomplete tokens that name some other value: such a field is never an identity field.
+  const OTHER = /^(username|one-time-code|new-password|current-password|tel|street-address|address-|country|postal-code|cc-|organization|honorific-|additional-name|nickname|bday|sex|url|photo|impp|transaction-|language|webauthn)/;
+  // A visible field can still be a trap: too small to see, or moved off the page.
+  const onPage = field => {
+    const box = field.getBoundingClientRect();
+    return box.width >= 4 && box.height >= 4 && box.right + scrollX > 0 && box.bottom + scrollY > 0;
+  };
+  function kind(field) {
+    if (!textual(field) || !onPage(field)) return null;
+    const words = tokens(field);
+    for (const word of words) if (TOKENS[word]) return TOKENS[word];
+    if (words.some(word => OTHER.test(word))) return null;
+    const labels = [...(field.labels ?? [])].map(label => label.textContent.trim().replace(/\s*\*$/, ''));
+    const keys = [field.id, field.getAttribute('name') ?? '', ...labels].map(text => text.toLowerCase().trim()).filter(Boolean);
+    for (const [name, pattern] of Object.entries(NAMES)) if (keys.some(key => pattern.test(key))) return name;
+    return field.type === 'email' ? 'email' : null;
+  }
+  // The identity fields of the one form to fill: { form, fields: {kind: field} }.
+  // Fields outside any form count as one group. With several groups, the
+  // one holding the focused field; otherwise none. A kind with two fields
+  // in the group is left out. A sign-in or sign-up form (one with a
+  // password field) counts only as `only`: that form's fields.
+  function identity(only) {
+    const groups = new Map();
+    const secret = new Set(passwords().map(field => field.form ?? document));
+    for (const field of document.querySelectorAll('input')) {
+      const found = kind(field);
+      const key = field.form ?? document;
+      if (!found || (field.form && !sameOrigin(field.form)) || (key !== only && secret.has(key))) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push([found, field]);
+    }
+    let key = only !== undefined ? (groups.has(only) ? only : null) : groups.size === 1 ? [...groups.keys()][0] : null;
+    if (!key && only !== undefined) return null;
+    if (!key) {
+      const focused = document.activeElement;
+      key = [...groups.keys()].find(group => group === document ? focused && !focused.form && focused.matches?.('input') : group.contains(focused)) ?? null;
+    }
+    if (!key) return groups.size ? { form: null, fields: {}, several: true } : null;
+    const fields = {};
+    for (const name of Object.keys(NAMES)) {
+      const list = groups.get(key).filter(([found]) => found === name).map(([, field]) => field);
+      if (list.length === 1) fields[name] = list[0];
+    }
+    return { form: key === document ? null : key, fields, several: false };
+  }
+  // The pairs that put `me` into the empty fields, leaving out `skip`.
+  function identityPairs(found, me, skip = []) {
+    const full = [me.given, me.family].filter(Boolean).join(' ');
+    const { given, family, full: whole, email } = found.fields;
+    const pairs = [];
+    if (given && me.given) pairs.push([given, me.given]);
+    if (family && me.family) pairs.push([family, me.family]);
+    if (whole && full && !given && !family) pairs.push([whole, full]);
+    if (email && me.email) pairs.push([email, me.email]);
+    return pairs.filter(([field]) => !skip.includes(field) && !field.value);
+  }
+  const LABELS = { given: 'First name', family: 'Last name', full: 'Name', email: 'Email' };
+  const describeIdentity = (found, skip = []) => Object.entries(found.fields)
+    .filter(([name, field]) => !skip.includes(field) && !field.value && !(name === 'full' && (found.fields.given || found.fields.family)))
+    .map(([name]) => LABELS[name]);
+
   // The change-password form: one form with exactly one other password field
   // (the current password) and one or two new-password fields.
   function change() {
@@ -191,8 +267,16 @@ globalThis.keyshoalPage ??= (() => {
       if (!here(origin)) return null;
       const login = signin(null);
       const fresh = signup();
+      const me = identity();
+      const inSignup = fresh ? identity(fresh.form) : null;
       return {
-        signup: fresh ? { username: fresh.username?.value ?? '' } : null,
+        signup: fresh ? {
+          username: fresh.username?.value ?? '',
+          identity: inSignup ? describeIdentity(inSignup, [fresh.username]) : []
+        } : null,
+        // Names of the empty-or-not identity fields the popup can fill, or
+        // `several` when it can't tell which form.
+        identity: me && (me.several || describeIdentity(me).length) ? { fields: describeIdentity(me), several: me.several } : null,
         change: !!change(),
         typed: login && login.password.value ? { username: login.username?.value ?? '' } : null
       };
@@ -251,13 +335,28 @@ globalThis.keyshoalPage ??= (() => {
       return { filled: null };
     },
 
-    /** Fills a sign-up form with a new login. Never submits. */
-    fillSignup(origin, login) {
+    /**
+     * Fills a sign-up form with a new login, and with `me` (the owner's
+     * identity, or null) its empty name and email fields. Never submits.
+     */
+    fillSignup(origin, login, me = null) {
       if (!here(origin)) return false;
       const form = signup();
       if (!form) return false;
-      put([...(form.username ? [[form.username, login.username]] : []), ...form.passwords.map(field => [field, login.password])]);
+      const found = me ? identity(form.form) : null;
+      const extra = found ? identityPairs(found, me, [form.username]) : [];
+      put([...(form.username ? [[form.username, login.username]] : []), ...extra, ...form.passwords.map(field => [field, login.password])]);
       return true;
+    },
+
+    /** Fills the owner's name and email into the empty fields of one form. Never submits. Returns how many. */
+    fillIdentity(origin, me) {
+      if (!here(origin)) return 0;
+      const found = identity();
+      if (!found || found.several) return 0;
+      const pairs = identityPairs(found, me);
+      put(pairs);
+      return pairs.length;
     },
 
     /** The login typed into the sign-in form, to save it, and its step. */

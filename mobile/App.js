@@ -266,6 +266,9 @@ function Vault() {
   } else if (route === 'changePassphrase') {
     screen = <ChangePassphrase run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
       onDone={() => { setRoute(null); notify('Passphrase changed. Your other devices get it when they sync.'); }} />;
+  } else if (route === 'identity') {
+    screen = <IdentityScreen run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
+      onDone={() => { setRoute(null); notify('Identity saved. It syncs to your other devices.'); }} />;
   } else if (route === 'rotate') {
     screen = <Rotate run={run} busy={busy} error={error} onBack={() => { setError(''); setRoute(null); }}
       onDone={async result => {
@@ -714,6 +717,9 @@ function Detail({ login, run, busy, error, notify, onBack, onEdit, onDeleted }) 
 function Editor({ login, run, busy, error, setError, onBack, onSaved }) {
   const [form, setForm] = useState(() => (login ? { title: login.title, origin: login.origin, username: login.username, password: login.password } : blankLogin()));
   const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
+  // While the username is empty, one tap puts the owner's email in.
+  const [email, setEmail] = useState('');
+  useEffect(() => { Keyshoal.identity().then(me => setEmail(me.email), () => {}); }, []);
   return <>
     <AppBar title={login ? 'Edit login' : 'New login'} onBack={onBack} />
     <Page testID="editor-screen" footer={<Button testID="editor-save" label="Save" busy={busy === 'save'}
@@ -728,6 +734,7 @@ function Editor({ login, run, busy, error, setError, onBack, onSaved }) {
       <Field testID="editor-origin" label="Website (optional)" value={form.origin} onChangeText={v => set('origin', v)} maxLength={2048}
         placeholder="https://example.com" keyboardType="url" />
       <Field testID="editor-username" label="Username" value={form.username} onChangeText={v => set('username', v)} maxLength={512} />
+      {!!email && !form.username && <Button testID="editor-use-email" kind="text" label={'Use ' + email} onPress={() => set('username', email)} />}
       <Field testID="editor-password" label="Password" secure value={form.password} onChangeText={v => set('password', v)} maxLength={1024} />
       <Button testID="editor-generate" kind="tonal" label="Generate a password" onPress={() => run('generate', async () => {
         set('password', await Keyshoal.generatePassword(24));
@@ -836,7 +843,10 @@ function Devices({ sync, paused, run, busy, error, notify, onPause, onResume, on
 
 function Settings({ run, busy, error, onLock, setRoute, onShowKit, lockSettings, updateLockSetting }) {
   const [status, setStatus] = useState(null);
+  const [me, setMe] = useState(null);
   useEffect(() => { Keyshoal.passphraseStatus().then(setStatus, () => {}); }, []);
+  useEffect(() => { Keyshoal.identity().then(setMe, () => {}); }, []);
+  const meText = me ? [[me.givenName, me.familyName].filter(Boolean).join(' '), me.email].filter(Boolean).join(' · ') : '';
   const changed = status?.changedAtMs ? new Date(status.changedAtMs).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const lockRow = (name, title) => <Row title={title} trailing={<Switch
     testID={'lock-on-' + name} accessibilityLabel={title} value={lockSettings[name]}
@@ -859,6 +869,9 @@ function Settings({ run, busy, error, onLock, setRoute, onShowKit, lockSettings,
         })} />
         <Row testID="settings-rotate" title="Rotate recovery key" subtitle="If your kit was lost or seen by someone else" last
           onPress={() => setRoute('rotate')} />
+      </Section>
+      <Section title="Your identity" footer="Suggested as the username for new logins, and filled into forms by Keyshoal in Chrome on your computer. It syncs to your other devices.">
+        <Row testID="settings-identity" title="Name and email" subtitle={meText || 'Not set'} onPress={() => setRoute('identity')} last />
       </Section>
       <Section title="Vault locking" footer={android ? undefined : "Screen lock uses iOS data protection. Turn on “Lock when you leave Keyshoal” to lock every time the app goes into the background."}>
         {lockRow('screen', android ? 'Lock when the screen turns off' : 'Lock when the screen locks')}
@@ -895,6 +908,28 @@ function ChangePassphrase({ run, busy, error, onBack, onDone }) {
         help={`At least ${MIN_PASSPHRASE} characters.`} />
       <Field testID="change-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={setConfirm} maxLength={1024}
         error={mismatch ? 'The passphrases don’t match.' : ''} />
+    </Page>
+  </>;
+}
+
+function IdentityScreen({ run, busy, error, onBack, onDone }) {
+  const [me, setMe] = useState({ givenName: '', familyName: '', email: '' });
+  useEffect(() => { Keyshoal.identity().then(setMe, () => {}); }, []);
+  const set = (key, value) => setMe(previous => ({ ...previous, [key]: value }));
+  return <>
+    <AppBar title="Your identity" onBack={onBack} />
+    <Page testID="identity-screen" footer={<Button testID="identity-save" label="Save" busy={busy === 'identity'}
+      onPress={() => run('identity', async live => {
+        await Keyshoal.setIdentity(me);
+        live();
+        onDone();
+      })} />}>
+      <Body muted>Keyshoal suggests your email as the username for new logins, and Chrome on your computer fills these into a form when you ask it to. They're encrypted in your vault and sync to your other devices.</Body>
+      <Banner text={error} />
+      <Field testID="identity-given" label="First name" value={me.givenName} onChangeText={v => set('givenName', v)} maxLength={128} autoCapitalize="words" />
+      <Field testID="identity-family" label="Last name" value={me.familyName} onChangeText={v => set('familyName', v)} maxLength={128} autoCapitalize="words" />
+      <Field testID="identity-email" label="Email" value={me.email} onChangeText={v => set('email', v)} maxLength={254}
+        keyboardType="email-address" />
     </Page>
   </>;
 }

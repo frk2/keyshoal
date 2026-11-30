@@ -1,12 +1,12 @@
-//! Dialogs: the login editor, confirmations, Devices, Chrome, Change
-//! passphrase, Rotate recovery key and About.
+//! Dialogs: the login editor, confirmations, Devices, Chrome, Your identity,
+//! Change passphrase, Rotate recovery key and About.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib::{self, clone};
-use keyshoal_ffi::{KeyshoalError, LoginInput, LoginSummary, SyncStatus};
+use keyshoal_ffi::{Identity, KeyshoalError, LoginInput, LoginSummary, SyncStatus};
 
 use crate::app::{APP_ID, App};
 use crate::kit::KitMode;
@@ -63,6 +63,15 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
     let website = widgets::entry("Website");
     website.set_input_purpose(gtk::InputPurpose::Url);
     let username = widgets::entry("Username");
+    // While the username is empty, one click puts the owner's email in.
+    let email = app.ks.identity().map(|me| me.email).unwrap_or_default();
+    let use_email = gtk::Button::builder()
+        .label(format!("Use {email}"))
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    use_email.add_css_class("flat");
+    username.add_suffix(&use_email);
     let password = widgets::secret("Password");
     let generate = widgets::row_button("view-refresh-symbolic", "Generate password");
     password.add_suffix(&generate);
@@ -92,6 +101,21 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
                 save.set_sensitive(false);
             }
         }
+    }
+
+    if !email.is_empty() {
+        let empty = username.text().is_empty();
+        use_email.set_visible(empty);
+        username.connect_changed(clone!(
+            #[weak]
+            use_email,
+            move |row| use_email.set_visible(row.text().is_empty())
+        ));
+        use_email.connect_clicked(clone!(
+            #[weak]
+            username,
+            move |_| username.set_text(&email)
+        ));
     }
 
     // Widgets are captured weakly: the dialog owns these buttons, so strong
@@ -540,6 +564,79 @@ pub fn chrome(app: &Rc<App>) {
     };
     view.update(app);
     app.chrome_view.replace(Some(view));
+    dialog.present(Some(&app.window));
+}
+
+/// The owner's name and email: a vault setting that syncs.
+pub fn identity(app: &Rc<App>) {
+    let (dialog, header, column) = dialog("Your identity", 460);
+    header.set_show_end_title_buttons(false);
+    header.set_show_start_title_buttons(false);
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::with_label("Save");
+    save.add_css_class("suggested-action");
+    header.pack_start(&cancel);
+    header.pack_end(&save);
+    column.append(&widgets::note(
+        "Keyshoal fills these into a form when you ask it to in Chrome, and suggests your email as the username for new logins. They’re encrypted in your vault and sync to your other devices.",
+    ));
+    let list = widgets::boxed_list();
+    let given = widgets::entry("First name");
+    let family = widgets::entry("Last name");
+    let email = widgets::entry("Email");
+    email.set_input_purpose(gtk::InputPurpose::Email);
+    for row in [&given, &family, &email] {
+        list.append(row);
+    }
+    column.append(&list);
+    let error = widgets::error_label();
+    column.append(&error);
+    match app.ks.identity() {
+        Ok(me) => {
+            given.set_text(&me.given_name);
+            family.set_text(&me.family_name);
+            email.set_text(&me.email);
+        }
+        Err(e) => {
+            set_error(&error, &e.to_string());
+            save.set_sensitive(false);
+        }
+    }
+    cancel.connect_clicked(clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
+    let weak = app.weak();
+    save.connect_clicked(clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        given,
+        #[weak]
+        family,
+        #[weak]
+        email,
+        #[weak]
+        error,
+        move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            let me = Identity {
+                given_name: given.text().to_string(),
+                family_name: family.text().to_string(),
+                email: email.text().to_string(),
+            };
+            match app.ks.set_identity(me) {
+                Ok(()) => {
+                    dialog.close();
+                    app.toast("Identity saved.");
+                }
+                Err(e) => set_error(&error, &e.to_string()),
+            }
+        }
+    ));
     dialog.present(Some(&app.window));
 }
 

@@ -133,6 +133,42 @@ fn lifecycle_kit_logins_and_files() {
     );
     reopened.set_chrome_writes_allowed(true).unwrap();
     drop(reopened);
+
+    // The owner's identity: checked, saved, given to Chrome only by `identity`.
+    assert_eq!(app.identity().unwrap(), Identity::default());
+    let bad = Identity {
+        email: "not an email".into(),
+        ..Identity::default()
+    };
+    assert!(app.set_identity(bad).is_err());
+    let revision = app.sync_status().revision;
+    app.set_identity(Identity {
+        given_name: " Sam ".into(),
+        family_name: "Rivera".into(),
+        email: "sam@example.test".into(),
+    })
+    .unwrap();
+    assert!(app.sync_status().revision > revision);
+    let me = app.identity().unwrap();
+    assert_eq!(
+        (me.given_name.as_str(), me.email.as_str()),
+        ("Sam", "sam@example.test")
+    );
+    let revision = app.sync_status().revision;
+    app.set_identity(me.clone()).unwrap();
+    assert_eq!(
+        app.sync_status().revision,
+        revision,
+        "unchanged writes nothing"
+    );
+    assert_eq!(
+        app.fill_answer(r#"{"action":"identity","origin":"https://new.example.test"}"#.into()),
+        r#"{"email":"sam@example.test","family":"Rivera","given":"Sam"}"#
+    );
+    let reopened = open(&d);
+    reopened.unlock(PASS.into()).unwrap();
+    assert_eq!(reopened.identity().unwrap(), me);
+    drop(reopened);
     app.delete_login(created_id).unwrap();
     app.lock();
     app.unlock(PASS.into()).unwrap();
@@ -145,6 +181,7 @@ fn lifecycle_kit_logins_and_files() {
             "fixture password",
             "Fixture",
             PASS,
+            "sam@example.test",
             &kit.recovery_key.replace('-', ""),
         ] {
             assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));

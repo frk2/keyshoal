@@ -192,6 +192,7 @@ setting box   = Seal(K_setting, L("setting") ‖ vault ID ‖ setting ID, settin
 | `00…0001` | passphrase | the wrap without its first 8 bytes, then its KEK: `salt ‖ pass box ‖ KEK_p` (152 bytes; `changed_at_ms` is in the plain) |
 | `00…0002` | info | `created_at_ms (u64) ‖ UTF-8 vault name` (1–64 characters) |
 | `00…0003` | Chrome writes | one byte: `0` means Chrome may not add logins or form memory; anything else, or no valid value, means it may |
+| `00…0004` | identity | the owner's name and email as compact JSON with sorted keys (see Identity) |
 
 A reader ignores setting IDs it does not know. A current value that does not
 decrypt, or whose payload is malformed, is **invalid**. It is skipped and
@@ -275,6 +276,29 @@ older versions and deletions are not carried over. The device writes
 the new key file and store (see Files) and shows the new kit. Other devices
 keep the old vault. Their packets no longer authenticate with the new vault,
 so they must delete their vault and join with a new setup code.
+
+### Identity
+
+The vault owner's first name, last name and email, which the apps suggest
+as a new login's username and the Chrome extension fills into forms when the
+user asks (see Chrome fill rules):
+
+```
+identity = {"email": s, "family": s, "given": s}
+```
+
+- Each value is trimmed. `given` and `family` have at most 128 characters
+  and no control characters. `email` is empty, or at most 254 bytes with
+  one `@`, text on both sides, and no spaces or control characters.
+- Any field may be empty. All empty is the same as no identity, and is
+  how an app clears it.
+- A value whose JSON does not parse, whose known keys are missing, not
+  strings or not in this form, is invalid and skipped like any setting
+  value; the winner is chosen among the valid ones. Keys a reader does not
+  know are kept when it saves, so a later version can add fields.
+- Saving the values already current writes nothing.
+- Older apps ignore the setting ID, so adding it changes no format version.
+- Rotation carries the current identity into the new vault.
 
 ## Form memory
 
@@ -488,7 +512,8 @@ requests. Every request has an `action` and an `origin`, which must start with
 | action | asks | answer |
 |---|---|---|
 | `known` | how many logins this origin has | `{count}`, conflicted logins included; never titles |
-| `list` | the logins to choose from | `{entries: [{id, title, username}], canAdd}`: up to 100, conflicted logins left out; `canAdd` is the Chrome writes setting |
+| `list` | the logins to choose from | `{entries: [{id, title, username}], canAdd, hasIdentity}`: up to 100, conflicted logins left out; `canAdd` is the Chrome writes setting; `hasIdentity` says an identity is set |
+| `identity` | the owner's name and email | `{given, family, email}`, or `{"error":"Add your name and email in Keyshoal first."}` when none is set |
 | `fill` | one login, with `id` | `{username, password, form}`; `form` is its form memory or `null` |
 | `create` | a new login: `title`, `username`, optional `password` and `form` (a sign-in step) | `{id, title, username, password}` |
 | `update` | a new password for login `id`: optional `password` | `{id, title, username, password, previous}`, or `{id, unchanged: true}` |
@@ -521,6 +546,9 @@ requests. Every request has an `action` and an `origin`, which must start with
   `identifier` otherwise, keeping the other step. The login must be one of
   the origin's logins that can fill. A value equal to the current form memory
   writes nothing.
+- `identity` is a read: it works while the Chrome writes setting is off, and
+  `known` never mentions it. The extension asks for it only from the popup,
+  only when the page has a form for it.
 - Writes are refused while the Chrome writes setting is off. Each checked
   `create`, each `update` that changes a password, and each `learn` that
   would change the form memory counts toward a limit of 10, 10 and 30 in 10
@@ -597,6 +625,26 @@ on that origin.
   offers *Change password of “title”* for each login of the origin, sends
   `update` without a password, then fills the current password with
   `previous` and both new fields. It never submits.
+- **Identity fields.** A visible, enabled text, email or tel field at least
+  4×4 pixels and not moved off the page, in a form on this origin, or
+  outside any form. Its `autocomplete` token decides its kind:
+  `given-name`, `family-name`, `name` (full name) or `email`; a field with
+  another known token (`username`, `tel`, `cc-…`, `street-address`, …) is
+  never one. Without such a token, an exact `id`, `name` or label such as
+  `first_name`, `lname`, `surname`, `full name` or `email` decides, and then
+  `type="email"`. The fields group by form, with the fields outside any
+  form as one group. A form with a password field is left out, except as
+  the sign-up form below. With more than one group, only the one holding
+  the focused field counts; with none focused, nothing is filled. A kind
+  with two fields in the group is left out. A full name fills only when
+  there are no first- and last-name fields.
+- **Filling the identity.** On a page with identity fields and no sign-up
+  form, the popup offers *Fill name and email* with the values it will put
+  in. A click fills only the empty fields and never submits.
+- **Sign-up with identity.** On a sign-up form the popup suggests the
+  owner's email as the username when the page's username field is empty,
+  and *Create, save and fill* also fills the sign-up form's own empty
+  identity fields, never its username field twice.
 - **Badge.** On each finished load and tab switch, the background worker asks
   `known` for the active tab's HTTPS origin and shows the count on the
   toolbar icon. It keeps nothing.

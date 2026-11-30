@@ -1,13 +1,16 @@
 // The action popup. It is Chrome's own UI, so a page cannot click it: every
 // fill, submit and save starts with the user's click here (or Alt+Shift+K to
 // open it). The desktop app holds the logins, generates passwords and keeps
-// each login's form memory; the popup only relays and draws.
+// each login's form memory; the popup only relays and draws. It asks for the
+// owner's name and email only when the page has a form for them, and fills
+// them only on a click here.
 import { native } from './native.js';
 
 const status = document.getElementById('status');
 const detail = document.getElementById('detail');
 const entries = document.getElementById('entries');
 const changes = document.getElementById('changes');
+const identityBox = document.getElementById('identity');
 const add = document.getElementById('add');
 function message(text, more = '', done = false) {
   status.textContent = text;
@@ -16,6 +19,10 @@ function message(text, more = '', done = false) {
 }
 
 let tab, origin, documentId;
+// The owner's identity from the app ({given, family, email}), or null.
+let me = null;
+const fullName = () => [me?.given, me?.family].filter(Boolean).join(' ');
+const listed = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
 
 // Runs a page.js helper in the original top-frame document of the tab.
 async function page(name, ...args) {
@@ -83,11 +90,18 @@ function showEntries(list) {
 }
 
 // The form to add a login: `typed` saves what the page holds, otherwise
-// Keyshoal generates the password for a sign-up form.
-function showAdd(kind, username) {
+// Keyshoal generates the password for a sign-up form, suggests the owner's
+// email as the username and also fills `fields` (the form's empty name and
+// email fields) from the identity.
+function showAdd(kind, username, fields = []) {
   add.hidden = false;
   document.getElementById('title').value = new URL(origin).hostname.replace(/^www\./, '');
-  document.getElementById('username').value = username;
+  document.getElementById('username').value = kind === 'signup' && !username && me?.email ? me.email : username;
+  const also = document.getElementById('also');
+  if (kind === 'signup' && me && fields.length) {
+    also.hidden = false;
+    also.textContent = `Also fills this form’s ${listed(fields)}.`;
+  }
   document.getElementById('password').textContent = kind === 'typed' ? '•••••••••• (from the page)' : 'Keyshoal generates 28 characters';
   document.getElementById('save').textContent = kind === 'typed' ? 'Save to Keyshoal' : 'Create, save and fill';
   add.addEventListener('submit', async event => {
@@ -110,7 +124,7 @@ function showAdd(kind, username) {
         const saved = await native({ action: 'create', origin, title, username });
         try {
           add.hidden = true;
-          if (await page('fillSignup', origin, saved)) {
+          if (await page('fillSignup', origin, saved, me)) {
             message(`Saved “${saved.title}” and filled the form.`, 'Finish signing up on the page. If you don’t create the account, delete the login in Keyshoal.', true);
           } else {
             message(`Saved “${saved.title}” in Keyshoal, but the sign-up form changed.`, 'Copy the password from Keyshoal.');
@@ -157,6 +171,29 @@ async function change(entry, typed) {
   }
 }
 
+// Fills the owner's name and email into the page's one form for them.
+function showIdentity(fields) {
+  const button = document.createElement('button');
+  button.className = 'fillidentity';
+  button.textContent = fields.length === 1 && fields[0] === 'Email' ? 'Fill email' : 'Fill name and email';
+  const small = document.createElement('small');
+  small.textContent = [fullName(), me.email].filter(Boolean).join(' · ');
+  button.append(small);
+  button.title = `Fills ${listed(fields)}. Never submits.`;
+  identityBox.append(button);
+  button.addEventListener('click', async () => {
+    busy(true);
+    try {
+      const count = await page('fillIdentity', origin, me);
+      if (!count) throw new Error('The form changed. Nothing was filled.');
+      identityBox.replaceChildren();
+      message(count === 1 ? 'Filled 1 field.' : `Filled ${count} fields.`, 'Review the form before sending it.', true);
+    } catch (error) {
+      message(error.message);
+    } finally { busy(false); }
+  });
+}
+
 function showChanges(list, typed) {
   for (const entry of list) {
     const button = document.createElement('button');
@@ -180,10 +217,15 @@ async function start() {
   if (!found?.documentId || found.result?.origin !== url.origin || !found.result.page) return message('The tab changed. Reopen Keyshoal.');
   ({ documentId } = found);
   origin = url.origin;
-  const { signup, change: changeForm, typed } = found.result.page;
+  const { signup, change: changeForm, typed, identity: form } = found.result.page;
   document.getElementById('site').textContent = origin;
-  const { entries: logins, canAdd } = await native({ action: 'list', origin });
+  const { entries: logins, canAdd, hasIdentity } = await native({ action: 'list', origin });
+  if (hasIdentity && ((form && !form.several) || (signup && canAdd && signup.identity.length) || (signup && canAdd && !signup.username))) {
+    me = await native({ action: 'identity', origin }).catch(() => null);
+  }
   showEntries(logins);
+  const offerIdentity = me && form && !(signup && canAdd);
+  if (offerIdentity && !form.several) showIdentity(form.fields);
   const known = new Set(logins.map(entry => entry.username));
   const typedLogin = typed && logins.find(entry => entry.username === typed.username);
   if (changeForm && canAdd && logins.length) {
@@ -195,12 +237,16 @@ async function start() {
     showChanges([typedLogin], true);
   } else if (signup && canAdd) {
     message(logins.length ? 'This page has a sign-up form. Choose a login, or create a new one.' : 'No saved login. This page has a sign-up form.');
-    showAdd('signup', signup.username);
+    showAdd('signup', signup.username, signup.identity);
   } else if (typed && canAdd && !known.has(typed.username)) {
     message(logins.length ? 'Choose a login, or save the one you typed.' : 'No saved login. You’ve typed a password on this page.');
     showAdd('typed', typed.username);
   } else if (logins.length) {
     message('Choose a login. Keyshoal fills it and signs in.');
+  } else if (hasIdentity && form?.several) {
+    message('This page has more than one form for your name and email.', 'Click a field in the one to fill, then reopen Keyshoal.');
+  } else if (offerIdentity) {
+    message('This page has a form for your name and email.');
   } else {
     message('No saved login for this exact website.', (signup || typed) && !canAdd ? 'Saving logins from Chrome is turned off in Keyshoal’s settings.' : '');
   }

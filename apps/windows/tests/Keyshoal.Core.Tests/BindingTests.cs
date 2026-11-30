@@ -67,6 +67,21 @@ public sealed class BindingTests : IDisposable
     }
 
     [Fact]
+    public void IdentityRoundTripsAndReachesChromeOnlyByItsAction()
+    {
+        using var vault = new Vault(TempDir());
+        vault.Create(Pass, "Personal vault");
+        Assert.Equal(new Identity("", "", ""), vault.Identity());
+        var bad = Assert.Throws<KeyshoalException.Input>(() => vault.SetIdentity(new Identity("", "", "not an email")));
+        Assert.Equal("Enter an email address like name@example.com, or leave it empty.", bad.Message);
+        vault.SetIdentity(new Identity(" Sam ", "Rivera", "sam@example.test"));
+        Assert.Equal(new Identity("Sam", "Rivera", "sam@example.test"), vault.Identity());
+        Assert.Equal("{\"email\":\"sam@example.test\",\"family\":\"Rivera\",\"given\":\"Sam\"}",
+            vault.FillAnswer("{\"action\":\"identity\",\"origin\":\"https://example.test\"}"));
+        Assert.Contains("\"hasIdentity\":true", vault.FillAnswer("{\"action\":\"list\",\"origin\":\"https://example.test\"}"));
+    }
+
+    [Fact]
     public void ReopenRecoverChangeAndDelete()
     {
         var dir = TempDir();

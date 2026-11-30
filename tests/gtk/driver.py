@@ -506,6 +506,27 @@ def add_login(app, title, website, username, password=LOGIN_PASSWORD, generate=F
     app.find('heading', title)
 
 
+def set_identity(app, given, family, email):
+    """Saves the owner's identity through Your identity… in the main menu."""
+    app.menu('Your identity…')
+    app.find('button', 'Save')
+    app.type('First name', given)
+    app.type('Last name', family)
+    app.type('Email', email)
+    app.click('Save')
+    app.find('label', 'Identity saved.')
+
+
+def identity(app):
+    """The identity the dialog shows, then closes it."""
+    app.menu('Your identity…')
+    app.find('button', 'Save')
+    shown = [app.field_text(name) for name in ('First name', 'Last name', 'Email')]
+    app.click('Cancel')
+    app.gone('label', contains='They’re encrypted in your vault')
+    return shown
+
+
 def edit_login(app, title, new_title, generate=True, website=None):
     app.select_row(title)
     app.find('heading', title)

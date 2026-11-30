@@ -806,6 +806,7 @@ impl App {
         add("lock-settings", crate::lock_settings::show);
         add("devices", crate::dialogs::devices);
         add("chrome", crate::dialogs::chrome);
+        add("identity", crate::dialogs::identity);
         add("show-kit", |app| match app.ks.emergency_kit() {
             Ok(kit) => crate::kit::start(app, KitMode::Show, kit),
             Err(error) => app.toast(&error.to_string()),

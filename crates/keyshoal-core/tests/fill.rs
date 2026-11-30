@@ -110,7 +110,7 @@ fn bridge_fills_only_the_exact_https_origin() {
             Some(&vault),
             &json!({"action": "list", "origin": "https://login.example.test"})
         ),
-        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true})
+        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true, "hasIdentity": false})
     );
     assert_eq!(
         answer_native(
@@ -612,4 +612,53 @@ fn a_login_without_a_website_is_never_offered_to_chrome() {
     assert!(created["password"].is_string());
     assert_eq!(vault.reveal(&id, None).unwrap().as_str(), "local password");
     assert!(vault.history(&id, None).unwrap().is_empty());
+}
+
+#[test]
+fn identity_goes_only_to_an_https_request_while_unlocked() {
+    use keyshoal_core::Identity;
+    let mut rng = TestRandom::new(80);
+    let mut vault = Replica::new(keys(80));
+    let ask = |vault: &Replica, origin: &str| {
+        answer_native(
+            Some(vault),
+            &json!({"action": "identity", "origin": origin}),
+        )
+    };
+    assert_eq!(
+        ask(&vault, SITE),
+        json!({"error": "Add your name and email in Keyshoal first."})
+    );
+    let list = answer_native(Some(&vault), &json!({"action": "list", "origin": SITE}));
+    assert_eq!(list["hasIdentity"], false);
+    vault
+        .set_identity(
+            &mut rng,
+            Identity::new("Sam", "", "sam@example.test").unwrap(),
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        ask(&vault, SITE),
+        json!({"given": "Sam", "family": "", "email": "sam@example.test"})
+    );
+    let list = answer_native(Some(&vault), &json!({"action": "list", "origin": SITE}));
+    assert_eq!(list["hasIdentity"], true);
+    for origin in [
+        "http://new.example.test",
+        "https://new.example.test/path",
+        "chrome://settings",
+    ] {
+        assert_eq!(
+            ask(&vault, origin),
+            json!({"error": "Keyshoal can only fill an exact HTTPS origin."}),
+            "{origin}"
+        );
+    }
+    assert_eq!(
+        answer_native(None, &json!({"action": "identity", "origin": SITE})),
+        json!({"error": "Open and unlock the Keyshoal desktop app first."})
+    );
+    let known = answer_native(Some(&vault), &json!({"action": "known", "origin": SITE}));
+    assert_eq!(known, json!({"count": 0}), "the badge never hears of it");
 }

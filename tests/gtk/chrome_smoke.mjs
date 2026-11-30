@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { extensionId, hostManifest } from '../chrome-extension.mjs';
-import { chromeWriteFlows, fixtureServer, openChrome } from '../chrome-fixture.mjs';
+import { chromeWriteFlows, fixtureServer, identityFlows, openChrome } from '../chrome-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
@@ -193,7 +193,13 @@ try {
       }
     }
   });
-  console.log('GTK Chrome smoke passed: real action popup, native messaging through the Rust relay (keyshoal-chrome-host), exact-origin fill, Fill only without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault; then saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting.');
+  await identityFlows({
+    chrome, server, prefix: 'gtk-', desktop: {
+      setIdentity: (given, family, email) => flow('run', 'set_identity', given, family, email),
+      notice: text => find('run', 'label', text)
+    }
+  });
+  console.log('GTK Chrome smoke passed: real action popup, native messaging through the Rust relay (keyshoal-chrome-host), exact-origin fill, Fill only without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault; then saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting; then the owner\'s identity: Fill name and email on one form without traps or submit, two forms, and a sign-up form with the email as username.');
 } finally {
   await chrome?.browser.close();
   await server?.close();
