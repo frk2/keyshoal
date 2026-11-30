@@ -4,7 +4,7 @@
 //   node tests/gtk/deb_check.mjs dist/keyshoal_VERSION_ARCH.deb
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -62,12 +62,32 @@ const desktop = execFileSync('tar', ['-xO', './usr/share/applications/app.keysho
 });
 assert.match(desktop, /^Icon=app\.keyshoal\.Vault$/m);
 assert.match(desktop, /^Exec=keyshoal$/m);
+assert.match(desktop, /^StartupWMClass=keyshoal$/m);
 const scratch = mkdtempSync(path.join(tmpdir(), 'ks-deb-'));
 try {
   writeFileSync(path.join(scratch, 'app.keyshoal.Vault.desktop'), desktop);
   execFileSync('desktop-file-validate', [path.join(scratch, 'app.keyshoal.Vault.desktop')], { stdio: 'inherit' });
+
+  // A user-level launcher must match the same window on Wayland and X11.
+  const exe = path.join(scratch, 'keyshoal dev');
+  writeFileSync(exe, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const share = path.join(scratch, 'share');
+  execFileSync('scripts/install-gtk-launcher.sh', [exe], {
+    env: { ...process.env, XDG_DATA_HOME: share }, stdio: 'inherit'
+  });
+  const launcher = path.join(share, 'applications', 'app.keyshoal.Vault.desktop');
+  execFileSync('desktop-file-validate', [launcher], { stdio: 'inherit' });
+  const dev = readFileSync(launcher, 'utf8');
+  assert.ok(dev.split('\n').includes(`Exec="${exe}"`));
+  assert.ok(dev.split('\n').includes(`TryExec=${exe}`));
+  assert.match(dev, /^Icon=app\.keyshoal\.Vault$/m);
+  assert.match(dev, /^StartupWMClass=keyshoal$/m);
+  for (const icon of ['scalable/apps/app.keyshoal.Vault.svg', 'symbolic/apps/app.keyshoal.Vault-symbolic.svg']) {
+    assert.deepEqual(readFileSync(path.join(share, 'icons/hicolor', icon)),
+      readFileSync(path.join('crates/keyshoal-gtk/data/icons/hicolor', icon)));
+  }
 } catch (error) {
-  if (error.code !== 'ENOENT') throw error;
+  if (error.code !== 'ENOENT' || error.path !== 'desktop-file-validate') throw error;
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
