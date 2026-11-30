@@ -54,6 +54,7 @@ const start = async (name, env = {}) => {
 };
 const flow = (name, fn, ...args) => gtk('call', name, fn, ...args);
 const app = (name, fn, ...args) => gtk('app', name, fn, ...args);
+const find = (name, ...args) => gtk('find', name, undefined, ...args);
 
 // The extension's ID is fixed by the "key" in its manifest.
 const id = extensionId(extension);
