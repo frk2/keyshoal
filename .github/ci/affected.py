@@ -10,7 +10,7 @@ WINDOWS = {"windows_winui"}
 DESKTOP = LINUX | WINDOWS
 PHONES = {"android", "ios_simulator"}
 CARGO = RUST | {"rust_apple"} | DESKTOP | PHONES
-JS = {"vectors", "ios_bundle"}
+JS = {"vectors", "ios_bundle", "android_bundle"}
 ALL = CARGO | JS
 
 
@@ -33,6 +33,8 @@ def jobs_for_path(path):
         return {"rust"}
     if path == "scripts/check-rust-vectors.mjs":
         return {"vectors"}
+    if path in {"scripts/keyshoal-dev-update", ".github/ci/test_dev_update.py"}:
+        return set()  # The always-run changes job exercises the updater.
 
     if path.startswith(("crates/keyshoal-core/tests/", "crates/keyshoal-ffi/tests/", "crates/keyshoal-net/tests/")) or (
         path == "crates/keyshoal-ffi/src/kdf_tests.rs"
@@ -72,7 +74,7 @@ def jobs_for_path(path):
     if path.startswith("mobile/tests/") and path.endswith(".test.js"):
         return {"ios_bundle"}  # Jest runs in the js job.
     if path.startswith("mobile/"):
-        return PHONES | {"ios_bundle"}
+        return PHONES | {"ios_bundle", "android_bundle"}
 
     return ALL  # CI changes and unclassified files must not silently skip coverage.
 

@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       android: ${{ steps.select.outputs.android }}
+      android_bundle: ${{ steps.select.outputs.android_bundle }}
+      full_build: ${{ github.event_name != 'pull_request' }}
       ios_bundle: ${{ steps.select.outputs.ios_bundle }}
       ios_simulator: ${{ steps.select.outputs.ios_simulator }}
       linux_gtk: ${{ steps.select.outputs.linux_gtk }}
@@ -55,10 +57,12 @@ jobs:
           esac >> "$GITHUB_OUTPUT"
 
   # The JavaScript that is left: the independent check of the spec's test
-  # vectors (its own pinned @noble packages), and the Expo app's JS bundle.
+  # vectors (its own pinned @noble packages), and the Expo app's JS bundles.
   js:
     needs: changes
-    if: needs.changes.outputs.vectors == 'true' || needs.changes.outputs.ios_bundle == 'true'
+    if: >-
+      needs.changes.outputs.vectors == 'true' || needs.changes.outputs.ios_bundle == 'true' ||
+      (needs.changes.outputs.full_build == 'false' && needs.changes.outputs.android_bundle == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -80,6 +84,8 @@ jobs:
           npm run --silent check:vectors | tee build/js-evidence/js-vectors.log
       - run: npm run export:ios
         if: needs.changes.outputs.ios_bundle == 'true'
+      - run: npm -w @keyshoal/mobile run export:android
+        if: needs.changes.outputs.full_build == 'false' && needs.changes.outputs.android_bundle == 'true'
       - name: Scanned QR codes fill the Join and Forgot passphrase forms (Jest)
         if: needs.changes.outputs.ios_bundle == 'true'
         run: npm -w @keyshoal/mobile test
@@ -97,6 +103,7 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: never
+      FULL_BUILD: ${{ needs.changes.outputs.full_build }}
       KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/gtk-evidence
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -117,19 +124,34 @@ jobs:
           pkg-config --modversion gtk4 libadwaita-1 | tee "$RUNNER_TEMP/gtk-versions.txt"
           rustup show active-toolchain || rustup toolchain install
           mkdir -p "$KEYSHOAL_EVIDENCE"
+          if [ "$FULL_BUILD" = true ]; then
+            echo 'KEYSHOAL_TEST_BINARY=/usr/bin/keyshoal' >> "$GITHUB_ENV"
+            echo 'KEYSHOAL_TEST_CHROME_DIR=/usr/lib/keyshoal/chrome' >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 librsvg2-common
+          fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Rust unit tests for the platform glue
         run: |
           set -o pipefail
           cargo test --locked -p keyshoal-gtk 2>&1 | tee "$KEYSHOAL_EVIDENCE/cargo-test-gtk.log"
+      - name: Build the GTK app and relay without packaging
+        if: needs.changes.outputs.full_build == 'false'
+        run: |
+          cargo build --locked -p keyshoal-gtk -p keyshoal-chrome-host
+          desktop-file-validate crates/keyshoal-gtk/data/app.keyshoal.Vault.desktop
+          sh -n scripts/package-gtk-deb.sh
       - name: Build the .deb
+        if: needs.changes.outputs.full_build == 'true'
         run: scripts/package-gtk-deb.sh dist
       - name: Check the .deb contents
+        if: needs.changes.outputs.full_build == 'true'
         run: node tests/gtk/deb_check.mjs dist/keyshoal_*_amd64.deb
       # Upgrade over a stand-in for the Electron package that was called
       # `keyshoal` before 0.3.0: its AppArmor profile must be unloaded and
       # its conffile removed, and the user told where the extension went.
       - name: Install the .deb as an upgrade from the old Electron keyshoal package
+        if: needs.changes.outputs.full_build == 'true'
         run: |
           old=$(tests/gtk/old_electron_deb.sh "$RUNNER_TEMP/old")
           sudo apt-get install -y "$old"
@@ -147,16 +169,12 @@ jobs:
           test -x /usr/lib/keyshoal/chrome/keyshoal-chrome-host
           dpkg -s keyshoal | grep -q '^Status: install ok installed'
           dpkg -s librsvg2-common | grep -q '^Status: install ok installed'
-      - name: UI smoke test of the installed app through AT-SPI
-        env:
-          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
+      - name: UI smoke test through AT-SPI
         run: |
           set -o pipefail
           dbus-run-session -- python3 tests/gtk/ui_smoke.py 2>&1 | tee "$KEYSHOAL_EVIDENCE/ui-smoke.log"
-      - name: Three installed replicas sync over the LAN
+      - name: Three replicas sync over the LAN
         if: ${{ !cancelled() }}
-        env:
-          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
         run: |
           set -o pipefail
           dbus-run-session -- python3 tests/gtk/sync_smoke.py 2>&1 | tee "$KEYSHOAL_EVIDENCE/sync-smoke.log"
@@ -165,18 +183,15 @@ jobs:
         with:
           node-version: '22.22.1'
           cache: npm
-      - name: Chrome autofill against the installed app
+      - name: Chrome autofill against the GTK app
         if: ${{ !cancelled() }}
-        env:
-          KEYSHOAL_TEST_BINARY: /usr/bin/keyshoal
-          KEYSHOAL_TEST_CHROME_DIR: /usr/lib/keyshoal/chrome
         run: |
           set -o pipefail
           npm ci --ignore-scripts
           npm exec -- playwright install --with-deps chromium
           dbus-run-session -- node tests/gtk/chrome_smoke.mjs 2>&1 | tee "$KEYSHOAL_EVIDENCE/chrome-smoke.log"
       - name: Remove and purge the package
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.full_build == 'true' }}
         run: |
           sudo apt-get remove -y keyshoal
           test ! -e /usr/bin/keyshoal
@@ -187,7 +202,7 @@ jobs:
       # the profile file stays with the removed package, and the GTK
       # package says how to purge it.
       - name: Install the .deb in place of keyshoal-electron
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.full_build == 'true' }}
         run: |
           set -o pipefail
           old=$(tests/gtk/old_electron_deb.sh "$RUNNER_TEMP/old" keyshoal-electron)
@@ -210,9 +225,11 @@ jobs:
           sudo apt-get purge -y keyshoal
           test ! -e /usr/bin/keyshoal
       - name: Generate checksum
+        if: needs.changes.outputs.full_build == 'true'
         working-directory: dist
         run: sha256sum keyshoal_*_amd64.deb > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.changes.outputs.full_build == 'true'
         with:
           name: keyshoal-linux-x64
           path: |
@@ -236,6 +253,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Parse the native Swift sources without building the simulator app
+        if: needs.changes.outputs.full_build == 'false'
+        run: swiftc -parse mobile/modules/keyshoal-native/ios/*.swift
       - name: Apple's QR reader gets the exact setup code from the Linux app's QR
         run: |
           # The fixture is the spec's public test vault, so its code can be logged.
@@ -357,24 +377,34 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Build the Rust core for arm64-v8a and x86_64, and its Kotlin bindings
+        env:
+          KEYSHOAL_RUST_PROFILE: ${{ needs.changes.outputs.full_build == 'true' && 'release' || 'dev' }}
         run: npm -w @keyshoal/mobile run rust:android
       - name: Generate the Android project
         run: npm exec --workspace @keyshoal/mobile -- expo prebuild --platform android --no-install
+      - name: Compile Android Kotlin and check the merged manifest without an APK
+        if: needs.changes.outputs.full_build == 'false'
+        working-directory: mobile/android
+        run: ./gradlew :app:compileDebugKotlin :app:processDebugMainManifest --console=plain --no-daemon
       - name: Build the APK (release build type, signed with the debug key)
+        if: needs.changes.outputs.full_build == 'true'
         working-directory: mobile/android
         run: ./gradlew assembleRelease --console=plain --no-daemon
       - name: Collect the APK
+        if: needs.changes.outputs.full_build == 'true'
         run: |
           mkdir -p dist
           cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/keyshoal-android.apk
           unzip -l dist/keyshoal-android.apk | grep -E 'lib/(arm64-v8a|x86_64)/libkeyshoal_ffi.so'
           (cd dist && sha256sum keyshoal-android.apk > SHA256SUMS)
       - name: Build the same APK with screen capture allowed, for the UI tests only
+        if: needs.changes.outputs.full_build == 'true'
         working-directory: mobile/android
         run: |
           ./gradlew assembleRelease -PkeyshoalAllowScreenshots=true --console=plain --no-daemon
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/keyshoal-android-screenshots.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.changes.outputs.full_build == 'true'
         with:
           name: keyshoal-android
           path: |
@@ -383,6 +413,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.changes.outputs.full_build == 'true'
         with:
           name: android-test-only-screenshots-apk
           path: ${{ runner.temp }}/keyshoal-android-screenshots.apk
@@ -502,9 +533,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain and targets
+        env:
+          FULL_BUILD: ${{ needs.changes.outputs.full_build }}
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-linux-android
+          if [ "$FULL_BUILD" = true ]; then rustup target add aarch64-linux-android; fi
           mkdir -p "$RUST_EVIDENCE"
       # The workspace includes the GTK app (crates/keyshoal-gtk).
       - run: |
@@ -535,8 +568,11 @@ jobs:
           command: check
           rust-version: '1.100.1'
       - name: Build for x86_64-unknown-linux-gnu
-        run: cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-unknown-linux-gnu
+        run: |
+          cargo build --locked -p keyshoal-ffi --features lan ${{ needs.changes.outputs.full_build == 'true' && '--release --target x86_64-unknown-linux-gnu' || '' }}
+      # On PRs, the android job already links the Rust core when Android is affected.
       - name: Build for aarch64-linux-android
+        if: needs.changes.outputs.full_build == 'true'
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android24-clang"
@@ -600,9 +636,17 @@ jobs:
           cargo test --locked -p keyshoal-chrome-host 2>&1 | tee build/rust-evidence/chrome-host-windows.log
       - name: Build for x86_64-pc-windows-msvc
         shell: bash
+        env:
+          FULL_BUILD: ${{ needs.changes.outputs.full_build }}
         run: |
-          cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-pc-windows-msvc
-          ls -l target/x86_64-pc-windows-msvc/release/keyshoal_ffi.dll | tee build/rust-evidence/windows-build.log
+          if [ "$FULL_BUILD" = true ]; then
+            cargo build --release --locked -p keyshoal-ffi --features lan --target x86_64-pc-windows-msvc
+            dll=target/x86_64-pc-windows-msvc/release/keyshoal_ffi.dll
+          else
+            cargo build --locked -p keyshoal-ffi --features lan
+            dll=target/debug/keyshoal_ffi.dll
+          fi
+          ls -l "$dll" | tee build/rust-evidence/windows-build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -617,6 +661,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
+      RUST_PROFILE: ${{ needs.changes.outputs.full_build == 'true' && 'release' || 'dev' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -628,9 +673,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build for aarch64-apple-ios and the simulator
         run: |
-          cargo build --release --locked -p keyshoal-ffi --target aarch64-apple-ios
-          cargo build --release --locked -p keyshoal-ffi --target aarch64-apple-ios-sim
-          lipo -info target/aarch64-apple-ios/release/libkeyshoal_ffi.a | tee build/rust-evidence/ios-build.log
+          cargo build --profile "$RUST_PROFILE" --locked -p keyshoal-ffi --target aarch64-apple-ios
+          cargo build --profile "$RUST_PROFILE" --locked -p keyshoal-ffi --target aarch64-apple-ios-sim
+          if [ "$RUST_PROFILE" = dev ]; then profile_dir=debug; else profile_dir=release; fi
+          lipo -info "target/aarch64-apple-ios/$profile_dir/libkeyshoal_ffi.a" | tee build/rust-evidence/ios-build.log
       - name: Generate the Swift bindings, compile them, and call the library
         run: |
           set -o pipefail
@@ -659,6 +705,7 @@ jobs:
     timeout-minutes: 50
     env:
       KEYSHOAL_EVIDENCE: ${{ github.workspace }}\build\winui-evidence
+      FULL_BUILD: ${{ needs.changes.outputs.full_build }}
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
       CARGO_TERM_COLOR: never
@@ -701,32 +748,45 @@ jobs:
       - name: Install uniffi-bindgen-cs v0.12.0+v0.32.0
         if: steps.bindgen-cache.outputs.cache-hit != 'true'
         run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.0+v0.32.0 --locked
-      - name: Build the Rust core, check the C# bindings, and package the WinUI app
-        id: winui-package
+      - name: Build the WinUI app and verify its C# bindings
+        id: winui-build
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual C++ developer tools were not found.' }
           & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          ./apps/windows/scripts/build.ps1
+          ./apps/windows/scripts/build.ps1 -Quick:($env:FULL_BUILD -eq 'false')
       - name: Core and binding tests (C# against keyshoal_ffi.dll)
-        run: dotnet test apps/windows/tests/Keyshoal.Core.Tests -c Release --logger "console;verbosity=normal"
-      - name: UI tests through UI Automation on the packaged ZIP
-        id: winui-ui
-        if: ${{ !cancelled() && steps.winui-package.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path 'dist/keyshoal-winui-x64/keyshoal_ffi.dll').Path
+          dotnet test apps/windows/tests/Keyshoal.Core.Tests -c Release "-p:KeyshoalFfiDll=$dll" --logger "console;verbosity=normal"
+      - name: Stage the WinUI app and build the UI driver
+        id: winui-stage
+        if: ${{ !cancelled() && steps.winui-build.outcome == 'success' }}
         shell: pwsh
         run: |
           # Under the user's profile, as docs/windows.md says: the app warns when other accounts can change its folder.
-          $extract = Join-Path $env:LOCALAPPDATA 'keyshoal-winui-zip'
-          Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $extract -Force
-          $app = Join-Path $extract 'keyshoal-winui-x64\Keyshoal.exe'
+          $stage = Join-Path $env:LOCALAPPDATA 'keyshoal-winui-test'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          if ($env:FULL_BUILD -eq 'true') {
+            Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $stage -Force
+          } else {
+            Copy-Item -Recurse -LiteralPath dist/keyshoal-winui-x64 -Destination $stage
+          }
           dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet apps/windows/tests/Keyshoal.UiTests/bin/Release/net10.0-windows/Keyshoal.UiTests.dll -app $app -evidence $env:KEYSHOAL_EVIDENCE
+          "KEYSHOAL_TEST_PACKAGE=$(Join-Path $stage 'keyshoal-winui-x64\Keyshoal.exe')" >> $env:GITHUB_ENV
+          "KEYSHOAL_TEST_DRIVER=$((Resolve-Path 'apps/windows/tests/Keyshoal.UiTests/bin/Release/net10.0-windows/Keyshoal.UiTests.dll').Path)" >> $env:GITHUB_ENV
+      - name: UI tests through UI Automation
+        if: ${{ !cancelled() && steps.winui-stage.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          dotnet $env:KEYSHOAL_TEST_DRIVER -app $env:KEYSHOAL_TEST_PACKAGE -evidence $env:KEYSHOAL_EVIDENCE
           exit $LASTEXITCODE
       - name: Chrome autofill smoke test against the WinUI app
-        if: ${{ !cancelled() && steps.winui-package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.winui-stage.outcome == 'success' }}
         shell: pwsh
         env:
           KEYSHOAL_TEST_POWERSHELL: pwsh.exe
@@ -734,13 +794,6 @@ jobs:
           if (!(Get-Command openssl -ErrorAction SilentlyContinue)) {
             $env:KEYSHOAL_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
           }
-          # Under the user's profile, as docs/windows.md says: the app warns when other accounts can change its folder.
-          $extract = Join-Path $env:LOCALAPPDATA 'keyshoal-winui-zip'
-          if (!(Test-Path -LiteralPath $extract)) { Expand-Archive -LiteralPath dist/keyshoal-winui-x64.zip -DestinationPath $extract -Force }
-          dotnet build apps/windows/tests/Keyshoal.UiTests -c Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:KEYSHOAL_TEST_PACKAGE = Join-Path $extract 'keyshoal-winui-x64\Keyshoal.exe'
-          $env:KEYSHOAL_TEST_DRIVER = (Resolve-Path 'apps/windows/tests/Keyshoal.UiTests/bin/Release/net10.0-windows/Keyshoal.UiTests.dll').Path
           node tests/chrome-smoke-winui.mjs
           exit $LASTEXITCODE
       - name: Show app crashes from the Windows event log
@@ -751,6 +804,7 @@ jobs:
             Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error', 'Windows Error Reporting' -and $_.Message -match 'Keyshoal' } |
             Select-Object -First 12 | ForEach-Object { '----- ' + $_.TimeCreated + ' ' + $_.ProviderName; $_.Message }
       - name: Generate WinUI checksum
+        if: needs.changes.outputs.full_build == 'true'
         shell: pwsh
         working-directory: dist
         run: |
@@ -758,6 +812,7 @@ jobs:
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
           Set-Content -LiteralPath SHA256SUMS -Encoding ascii -Value "$digest  $file"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.changes.outputs.full_build == 'true'
         with:
           name: keyshoal-winui-x64
           path: |
