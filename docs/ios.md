@@ -43,19 +43,23 @@ hook (`mobile/scripts/eas-build-rust-ios.sh`) installs the toolchain from
 `rust-toolchain.toml` and runs `rust:ios` before the pods are installed. The
 `production` profile makes a store-signed build; EAS keeps the build number
 (`appVersionSource: remote`) and raises it on each build. With an App Store
-Connect API key kept outside the repository, from `mobile/`:
+Connect API key with the Admin role, kept outside the repository (for example
+`~/.appstoreconnect/private_keys/`, mode 600), from `mobile/`:
 
 ```sh
 export EXPO_ASC_API_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8
 export EXPO_ASC_KEY_ID=<KEY_ID> EXPO_ASC_ISSUER_ID=<ISSUER_ID> EXPO_APPLE_TEAM_ID=<TEAM_ID>
 npx eas-cli build --platform ios --profile production
-npx eas-cli submit --platform ios --latest
 ```
 
-The first build creates the distribution certificate and provisioning profile
-and keeps them in EAS. `eas submit` needs the app's App Store Connect record;
-the build then appears in TestFlight for internal testers, without beta
-review.
+The first build creates the distribution certificate and App Store
+provisioning profile and keeps them in EAS; that step needs an interactive
+terminal. `submit.production.ios.ascAppId` in `eas.json` names the App Store
+Connect record ("Keyshoal"). `eas submit` does not read the variables above,
+so add `ascApiKeyPath`, `ascApiKeyId` and `ascApiKeyIssuerId` to that profile
+in your copy only, without committing them, then run
+`npx eas-cli submit --platform ios --latest`. The build reaches TestFlight's
+internal group "Team (Expo)" after Apple processes it, with no beta review.
 
 ## Data and privacy
 
