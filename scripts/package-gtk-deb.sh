@@ -12,7 +12,10 @@
 #   /usr/bin/keyshoal
 #   /usr/share/applications/app.keyshoal.Vault.desktop
 #   /usr/share/icons/hicolor/{scalable,symbolic}/apps/app.keyshoal.Vault*.svg
-#   /usr/lib/keyshoal/chrome/{keyshoal-chrome-host,install-chrome-host.sh,extension/}
+#   /usr/lib/keyshoal/chrome/{keyshoal-chrome-host,extension/}
+#   /etc/opt/chrome/native-messaging-hosts/com.keyshoal.desktop.json (and the
+#     same file for Chromium and Chrome for Testing): the relay registered for
+#     the extension's fixed ID, for every user and Chrome profile
 #
 # No AppArmor profile: there is no Chromium sandbox to enable. The maintainer
 # scripts only retire the profile of the Electron app that came before
@@ -51,18 +54,33 @@ install -m 0644 "$data/icons/hicolor/symbolic/apps/app.keyshoal.Vault-symbolic.s
 # The Chrome companion: the relay, its installer and the extension.
 chrome=$pkg/usr/lib/keyshoal/chrome
 install -m 0755 -s "$relay" "$chrome/keyshoal-chrome-host"
-install -m 0755 scripts/install-chrome-host.sh "$chrome/install-chrome-host.sh"
 mkdir -p "$chrome/extension"
 for file in extension/*; do
   install -m 0644 "$file" "$chrome/extension/"
 done
 
+# The extension's ID comes from the public key in its manifest ("key"): the
+# first 32 hex digits of its SHA-256, written with the letters a to p.
+key=$(sed -n 's/^ *"key": *"\([A-Za-z0-9+/=]*\)",*$/\1/p' extension/manifest.json)
+[ -n "$key" ] || { echo 'extension/manifest.json has no "key".' >&2; exit 1; }
+extension_id=$(printf '%s' "$key" | base64 -d | sha256sum | cut -c1-32 | tr 0-9a-f a-p)
+# Chrome reads these system-wide folders for every user and profile, so no
+# one registers the relay by hand. They are ordinary package files, not
+# conffiles: removing the package removes them.
+for dir in /etc/opt/chrome /etc/chromium /etc/opt/chrome_for_testing; do
+  mkdir -p "$pkg$dir/native-messaging-hosts"
+  printf '{"name":"com.keyshoal.desktop","description":"Keyshoal local vault bridge","path":"/usr/lib/keyshoal/chrome/keyshoal-chrome-host","type":"stdio","allowed_origins":["chrome-extension://%s/"]}\n' \
+    "$extension_id" > "$pkg$dir/native-messaging-hosts/com.keyshoal.desktop.json"
+  chmod 0644 "$pkg$dir/native-messaging-hosts/com.keyshoal.desktop.json"
+done
+
 cat > "$pkg/usr/share/doc/keyshoal/README" <<'EOF'
 Keyshoal for Ubuntu: a local-first password manager.
 
-Chrome autofill: load /usr/lib/keyshoal/chrome/extension as an unpacked
-extension in chrome://extensions, then run
-  /usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID
+Chrome autofill: the package registers Keyshoal's helper with Google Chrome
+and Chromium. In Keyshoal choose Chrome… in the main menu, then in
+chrome://extensions turn on Developer mode, choose Load unpacked and select
+/usr/lib/keyshoal/chrome/extension.
 Your vault is in ${XDG_CONFIG_HOME:-~/.config}/keyshoal.
 EOF
 chmod 0644 "$pkg/usr/share/doc/keyshoal/README"
@@ -128,9 +146,9 @@ moved() {
   cat >&2 <<'MSG'
 keyshoal: this is now the native GTK app. The Chrome extension moved from
 /opt/keyshoal/chrome to /usr/lib/keyshoal/chrome. In chrome://extensions,
-remove the old Keyshoal extension, choose Load unpacked with
-/usr/lib/keyshoal/chrome/extension, then run
-  /usr/lib/keyshoal/chrome/install-chrome-host.sh NEW_EXTENSION_ID
+remove the old Keyshoal extension, then choose Load unpacked with
+/usr/lib/keyshoal/chrome/extension. The package registers its helper with
+Chrome, so there is no script to run.
 The new app uses a new vault format: create or join a vault in it.
 MSG
 }

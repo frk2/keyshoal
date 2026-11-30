@@ -9,7 +9,7 @@ Covers: create, the Emergency Kit and its save check, printing the kit to
 PDF, add/edit/delete/search logins, reveal and copy with the 30 s
 clipboard clear, lock and unlock, lock on suspend and session lock, the
 inactivity lock, change passphrase, forgot passphrase, rotate recovery key,
-Devices and the setup QR, the narrow one-column layout, and delete vault.
+Devices and the setup QR, the Chrome dialog, the narrow one-column layout, and delete vault.
 """
 
 import os
@@ -294,6 +294,24 @@ def run(apps):
     a.click('Close')
     a.gone('label', 'Add a device')
     step('Devices: show the setup QR, copy the setup code, pause and resume sync')
+
+    # --- Chrome ----------------------------------------------------------------------------
+    a.menu('Chrome…')
+    a.find('label', 'Keyshoal helper')
+    if Path('/etc/opt/chrome/native-messaging-hosts/com.keyshoal.desktop.json').exists():
+        a.find('label', 'Installed for Google Chrome and Chromium')
+    else:
+        a.find('label', contains='Not installed')
+    a.find('label', 'Chrome hasn’t connected since Keyshoal started')
+    a.find('label', 'Add the extension')
+    a.find('label', '/usr/lib/keyshoal/chrome/extension')
+    a.screenshot('15b-chrome')
+    a.click('Copy folder path')
+    a.find('label', 'Folder path copied')
+    until(lambda: d.clipboard(a) == '/usr/lib/keyshoal/chrome/extension', 'the folder path was not copied')
+    a.click('Close')
+    a.gone('label', 'Keyshoal helper')
+    step('Chrome: the helper the package registered, no connection yet, the steps, copy the folder path')
 
     # --- Rotate recovery key ---------------------------------------------------------------
     a.menu('Rotate recovery key…')

@@ -444,9 +444,14 @@ requests with these rules:
 
 The extension reaches the app through Chrome's native messaging. Chrome
 starts `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`), registered as
-the host `com.keyshoal.desktop` for one extension ID by
-`scripts/install-chrome-host.sh` (Linux) or `install-chrome-host.ps1`
-(Windows), for each message. The relay passes one request to the running app
+the host `com.keyshoal.desktop` for the extension's one fixed ID, for each
+message. The ID comes from the public key in the extension's manifest
+(`"key"`): the first 32 hex digits of the SHA-256 of the key's DER bytes,
+with the digits `0`–`f` written as the letters `a`–`p`. The Linux package
+installs the host manifest in Chrome's system-wide folders
+(`scripts/package-gtk-deb.sh`); the Windows app points the per-user registry
+key at the manifest in its `chrome` folder each time it starts
+(`apps/windows/src/Keyshoal.Core/ChromeSetup.cs`). The relay passes one request to the running app
 and the reply back. It never parses, logs or keeps either, and it reads no
 vault file. It is the only implementation of this protocol, and these rules
 are what it enforces.

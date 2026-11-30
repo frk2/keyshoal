@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { extensionId, hostManifest } from '../chrome-extension.mjs';
 
 const [deb] = process.argv.slice(2);
 assert.ok(deb, 'Usage: node tests/gtk/deb_check.mjs keyshoal_VERSION_ARCH.deb');
@@ -28,15 +29,22 @@ const expected = {
   '/usr/share/applications/app.keyshoal.Vault.desktop': '-rw-r--r--',
   '/usr/share/icons/hicolor/scalable/apps/app.keyshoal.Vault.svg': '-rw-r--r--',
   '/usr/share/icons/hicolor/symbolic/apps/app.keyshoal.Vault-symbolic.svg': '-rw-r--r--',
-  '/usr/lib/keyshoal/chrome/keyshoal-chrome-host': '-rwxr-xr-x',
-  '/usr/lib/keyshoal/chrome/install-chrome-host.sh': '-rwxr-xr-x'
+  '/usr/lib/keyshoal/chrome/keyshoal-chrome-host': '-rwxr-xr-x'
 };
+// The relay registered for the extension's fixed ID, for every user: Google
+// Chrome, Chromium, and Chrome for Testing (the tests' browser).
+const hostManifests = ['/etc/opt/chrome', '/etc/chromium', '/etc/opt/chrome_for_testing']
+  .map(dir => dir + '/native-messaging-hosts/com.keyshoal.desktop.json');
+for (const name of hostManifests) expected[name] = '-rw-r--r--';
 for (const [name, mode] of Object.entries(expected)) assert.equal(entries.get(name), mode, name);
 // The same extension files as the repository's extension/ folder.
 for (const file of readdirSync('extension')) {
   assert.equal(entries.get('/usr/lib/keyshoal/chrome/extension/' + file), '-rw-r--r--', 'extension/' + file);
 }
 for (const name of entries.keys()) {
+  assert.ok(!name.startsWith('/etc/') || name === '/etc' || /^\/etc\/(opt|opt\/chrome|opt\/chrome_for_testing|chromium)(\/native-messaging-hosts)?$/.test(name) ||
+    hostManifests.includes(name), 'Only the Chrome host manifests go in /etc: ' + name);
+  assert.ok(!/install-chrome-host/.test(name), 'Nobody registers the relay by hand any more: ' + name);
   assert.ok(!name.startsWith('/etc/apparmor.d'), 'The GTK package needs no AppArmor profile: ' + name);
   assert.ok(!name.startsWith('/opt/'), 'The GTK package installs under /usr: ' + name);
   assert.ok(!/chrome-sandbox|electron|\.asar$/.test(name), 'Electron leftovers: ' + name);
@@ -57,9 +65,12 @@ for (const name of ['preinst', 'postinst', 'postrm']) {
   assert.match(body, /dpkg-maintscript-helper rm_conffile \/etc\/apparmor\.d\/keyshoal 0\.3\.0~ -- "\$@"/, name);
 }
 
-const desktop = execFileSync('tar', ['-xO', './usr/share/applications/app.keyshoal.Vault.desktop'], {
-  input: execFileSync('dpkg-deb', ['--fsys-tarfile', deb], { maxBuffer: 1 << 28 }), encoding: 'utf8'
-});
+const files = execFileSync('dpkg-deb', ['--fsys-tarfile', deb], { maxBuffer: 1 << 28 });
+const read = name => execFileSync('tar', ['-xO', '.' + name], { input: files, encoding: 'utf8', maxBuffer: 1 << 24 });
+for (const name of hostManifests) {
+  assert.deepEqual(JSON.parse(read(name)), hostManifest('/usr/lib/keyshoal/chrome/keyshoal-chrome-host', extensionId()), name);
+}
+const desktop = read('/usr/share/applications/app.keyshoal.Vault.desktop');
 assert.match(desktop, /^Icon=app\.keyshoal\.Vault$/m);
 assert.match(desktop, /^Exec=keyshoal$/m);
 assert.match(desktop, /^StartupWMClass=keyshoal$/m);
@@ -91,4 +102,4 @@ try {
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
-console.log(`${deb}: ${entries.size} root-owned entries, app + desktop file + icons + Chrome relay and extension, no AppArmor profile, no setuid or writable files, scripts that retire the old profile.`);
+console.log(`${deb}: ${entries.size} root-owned entries, app + desktop file + icons + Chrome relay, extension and host manifests for its fixed ID, no AppArmor profile, no setuid or writable files, scripts that retire the old profile.`);

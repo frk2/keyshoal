@@ -53,6 +53,19 @@ internal sealed class AppController : IDisposable
 
     public bool SyncPaused { get; private set; }
     public string BridgeStatus { get; private set; } = "The Chrome bridge is not running.";
+
+    /// <summary>The app's <c>chrome</c> folder: the relay, its host manifest and the extension.</summary>
+    public string? ChromeDir { get; private set; }
+
+    /// <summary>Why Chrome is not registered for this user (<see cref="ChromeSetup"/>), or null when it is.</summary>
+    public string? ChromeRegistrationError { get; private set; } = "The Chrome helper is missing from this copy of Keyshoal.";
+
+    private long lastChromeRequestTicks;
+
+    /// <summary>When Chrome last reached the broker in this run, in UTC.</summary>
+    public DateTime? LastChromeRequest => Interlocked.Read(ref lastChromeRequestTicks) is var ticks and > 0
+        ? new DateTime(ticks, DateTimeKind.Utc)
+        : null;
     public bool BridgeRunning => broker?.IsRunning == true;
     public LockOptions LockSettings { get; private set; } = new();
     public SyncStatus? Status { get; private set; }
@@ -68,6 +81,9 @@ internal sealed class AppController : IDisposable
     public event Action? LoginsChanged;
 
     public event Action? BridgeChanged;
+
+    /// <summary>Chrome reached the broker (see <see cref="LastChromeRequest"/>).</summary>
+    public event Action? ChromeRequested;
 
     /// <summary>
     /// The vault's state as this app last set it. The UI thread never asks
@@ -130,6 +146,11 @@ internal sealed class AppController : IDisposable
 
     public void Open(string? hostExe)
     {
+        if (hostExe is not null && Path.GetDirectoryName(hostExe) is { } chromeDir)
+        {
+            ChromeDir = chromeDir;
+            ChromeRegistrationError = ChromeSetup.Register(chromeDir);
+        }
         try
         {
             AppFolderUnsafe = AppFolder.WritableByOthers(AppContext.BaseDirectory);
@@ -184,7 +205,13 @@ internal sealed class AppController : IDisposable
         try
         {
             var vault = Vault!;
-            broker = ChromeBroker.Start(hostExe, vault.FillAnswer);
+            broker = ChromeBroker.Start(hostExe, request =>
+            {
+                // On the broker's thread: note that Chrome got here, for Settings.
+                Interlocked.Exchange(ref lastChromeRequestTicks, DateTime.UtcNow.Ticks);
+                ui.TryEnqueue(() => ChromeRequested?.Invoke());
+                return vault.FillAnswer(request);
+            });
             broker.Stopped += () => ui.TryEnqueue(() =>
             {
                 BridgeStatus = "The Chrome bridge stopped. Restart Keyshoal to reconnect.";

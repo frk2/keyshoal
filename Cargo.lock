@@ -1110,6 +1110,7 @@ dependencies = [
  "qrcode",
  "rqrr",
  "rustix",
+ "serde_json",
  "tempfile",
  "zeroize",
 ]
