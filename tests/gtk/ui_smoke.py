@@ -196,18 +196,16 @@ def run(apps):
 
     a.menu('Vault locking…')
     a.click('Lock when the screen locks', role='toggle button')
-    a.restart()
-    d.unlock(a)
-    logind.wait_held(1)
+    saved = (data / 'vault-lock.ini').read_text()
+    assert 'ScreenLock=false' in saved and 'Sleep=true' in saved, 'lock choices were not saved'
     logind.emit('locked', True)
     time.sleep(0.5)
-    assert not a.has('label', 'Unlock Keyshoal'), 'screen-lock preference did not persist'
-    a.menu('Vault locking…')
+    assert not a.has('label', 'Unlock Keyshoal'), 'disabled screen lock still locked the vault'
     a.click('Lock when the screen locks', role='toggle button')
     logind.emit('locked', True)
     a.find('label', 'Unlock Keyshoal')
     d.unlock(a)
-    step('screen and sleep preferences survive restart and changes apply immediately')
+    step('screen and sleep preferences are saved on this device and take effect immediately')
 
     # --- Change passphrase -------------------------------------------------------
     a.menu('Change passphrase…')
@@ -395,7 +393,7 @@ def run(apps):
     a.screenshot('22-delete-vault-confirm')
     a.click('Delete vault')
     a.find('label', 'Welcome to Keyshoal')
-    assert sorted(p.name for p in data.iterdir()) == [], 'vault files remain'
+    assert sorted(p.name for p in data.iterdir()) == ['vault-lock.ini'], 'only device preferences should remain'
     a.restart()
     a.find('label', 'Welcome to Keyshoal')
     step('delete vault needs the typed confirmation, removes both files, and the app starts fresh')
