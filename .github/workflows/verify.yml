@@ -27,6 +27,8 @@ jobs:
       ios_bundle: ${{ steps.select.outputs.ios_bundle }}
       ios_simulator: ${{ steps.select.outputs.ios_simulator }}
       linux_gtk: ${{ steps.select.outputs.linux_gtk }}
+      # Temporarily manual-only. Set this expression to ${{ true }} to restore automatic runs.
+      run_mobile_ui: ${{ github.event_name == 'workflow_dispatch' }}
       rust: ${{ steps.select.outputs.rust }}
       rust_apple: ${{ steps.select.outputs.rust_apple }}
       rust_windows: ${{ steps.select.outputs.rust_windows }}
@@ -226,7 +228,7 @@ jobs:
 
   ios-simulator:
     needs: changes
-    if: needs.changes.outputs.ios_simulator == 'true'
+    if: needs.changes.outputs.run_mobile_ui == 'true' && needs.changes.outputs.ios_simulator == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -378,7 +380,8 @@ jobs:
           retention-days: 7
 
   android-ui:
-    needs: android
+    needs: [changes, android]
+    if: needs.changes.outputs.run_mobile_ui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:

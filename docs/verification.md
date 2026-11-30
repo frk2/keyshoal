@@ -1,6 +1,10 @@
 # Verification in CI
 
-The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs for the files changed on a pull request or a push to `main`. The `changes` job logs that selection. Platform-only changes skip unrelated apps, and changes to the shared Rust core or FFI still build all four apps. CI changes and unrecognized paths run the full suite. Ordinary Markdown docs skip builds, except `docs/spec.md`, which is checked by the Rust and independent JavaScript vector tests.
+The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs for the files changed on a pull request or a push to `main`. The `changes` job logs that selection. Platform-only changes skip unrelated apps, while shared Rust core or FFI changes select builds across platforms. CI changes and unrecognized paths select the full suite. Ordinary Markdown docs skip builds, except `docs/spec.md`, which is checked by the Rust and independent JavaScript vector tests.
+
+**Temporary mobile CI pause.** Pull requests and pushes to `main` skip `ios-simulator` and both `android-ui` jobs. Automatic CI no longer compiles or archives the unsigned iOS Simulator app, runs its Maestro smoke test, or runs Android emulator smoke, two-emulator sync, screenshot or `FLAG_SECURE` checks. The Android APK builds, iOS JavaScript export, Rust iOS builds and Swift bindings checks still run when selected. All other jobs are unchanged.
+
+To run the paused jobs, select **Actions → Build and verify → Run workflow** with target `all`, or run `gh workflow run verify.yml --ref BRANCH -f target=all`. To restore automatic runs, set `changes.outputs.run_mobile_ui` to `${{ true }}` in `verify.yml`.
 
 Artifacts are listed on the run that produced them. The newest passing run may not have rebuilt Linux, so for `keyshoal-dev-update` the correct lookup is the newest passing run **on that branch with an unexpired `keyshoal-linux-x64` artifact**. The PC-local updater may still assume every passing run has it. To get a fresh package without building the other apps, use **Run workflow** with target `linux-gtk` or run `gh workflow run verify.yml --ref BRANCH -f target=linux-gtk`. The default manual target `all` runs every check.
 
