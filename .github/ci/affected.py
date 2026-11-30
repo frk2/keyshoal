@@ -53,6 +53,9 @@ def jobs_for_path(path):
     if path.startswith("crates/keyshoal-gtk/"):
         return {"rust"} | LINUX
 
+    if path.startswith("tests/fixtures/linux-setup-qr."):
+        # The GTK renderer checks it; the Jest test and Apple's reader read it.
+        return {"rust"} | LINUX | {"ios_bundle", "ios_simulator"}
     if path.startswith("tests/gtk/") or path in {"scripts/package-gtk-deb.sh", "scripts/install-gtk-launcher.sh"}:
         return LINUX
     if path.startswith("apps/windows/") or path in {"tests/check-windows-vault-acl.ps1", "tests/chrome-smoke-winui.mjs"}:
@@ -66,6 +69,8 @@ def jobs_for_path(path):
         return {"android"}
     if path.startswith(("mobile/modules/keyshoal-native/ios/", "mobile/tests/ios/")) or path == "mobile/scripts/build-rust-ios.sh":
         return {"ios_simulator"}
+    if path.startswith("mobile/tests/") and path.endswith(".test.js"):
+        return {"ios_bundle"}  # Jest runs in the js job.
     if path.startswith("mobile/"):
         return PHONES | {"ios_bundle"}
 

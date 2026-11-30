@@ -8,7 +8,8 @@
     "export:android": "expo export --platform android --output-dir dist-android",
     "rust:android": "sh scripts/build-rust-android.sh",
     "rust:ios": "sh scripts/build-rust-ios.sh",
-    "eas-build-pre-install": "sh scripts/eas-build-rust-ios.sh"
+    "eas-build-pre-install": "sh scripts/eas-build-rust-ios.sh",
+    "test": "jest"
   },
   "dependencies": {
     "expo": "58.1.0",
@@ -24,5 +25,22 @@
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-safe-area-context": "~5.11.1"
+  },
+  "devDependencies": {
+    "@react-native/jest-preset": "0.88.1",
+    "@testing-library/react-native": "14.1.0",
+    "jest": "30.5.2",
+    "jest-expo": "58.0.15",
+    "test-renderer": "1.3.1"
+  },
+  "jest": {
+    "preset": "jest-expo/ios",
+    "testMatch": [
+      "<rootDir>/tests/**/*.test.js"
+    ],
+    "moduleNameMapper": {
+      "^react$": "<rootDir>/node_modules/react",
+      "^react/(.*)$": "<rootDir>/node_modules/react/$1"
+    }
   }
 }
