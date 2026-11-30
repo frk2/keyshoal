@@ -195,7 +195,7 @@ internal static class Scenarios
         s.CheckCrash();
     }
 
-    /// <summary>Locks after idle time, on a session lock message and on a suspend message.</summary>
+    /// <summary>Locks on a session lock by default, and on suspend when enabled.</summary>
     private static void AutoLock(TestContext context)
     {
         using var s = new AppSession(context, "lock");
@@ -220,13 +220,18 @@ internal static class Scenarios
 
         AddLogin(s, "Idle test", "https://idle.example", "demo-login", "fixture-password-idle");
 
-        // The release build has no test hook: wait out the real 5 minutes.
-        s.Log("idle for 5 min 15 s");
-        Thread.Sleep(TimeSpan.FromSeconds(315));
-        s.Find("UnlockPassphrase");
-        s.Shot("lock-01-after-idle.png");
-
-        Unlock(s, AppSession.Pass);
+        SendMessage(s.Handle, 0x0218 /* WM_POWERBROADCAST */, 0x4 /* PBT_APMSUSPEND */, 0);
+        Check(!Relay.Locked(context), "Sleep locked the vault with default settings.");
+        s.Nav("Settings");
+        var sleep = s.Find("LockOnSleep").Patterns.Toggle.Pattern;
+        Check(s.Find("LockOnScreen").Patterns.Toggle.Pattern.ToggleState == FlaUI.Core.Definitions.ToggleState.On,
+            "Screen lock should be on by default.");
+        Check(sleep.ToggleState == FlaUI.Core.Definitions.ToggleState.Off &&
+            s.Find("LockOnIdle").Patterns.Toggle.Pattern.ToggleState == FlaUI.Core.Definitions.ToggleState.Off,
+            "Sleep and inactivity should be off by default.");
+        s.Shot("lock-01-defaults.png");
+        sleep.Toggle();
+        s.Nav("Logins");
 
         // The delete dialog closes on lock, and nothing is deleted.
         s.SelectLogin("Idle test");

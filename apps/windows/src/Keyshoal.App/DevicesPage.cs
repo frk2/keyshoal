@@ -47,7 +47,7 @@ internal sealed class DevicesPage
             }
         }, id: "CopySetupCode");
 
-        var page = Ui.Stack(16,
+        var page = Ui.Stack(10,
             Ui.Heading("Devices"),
             Ui.Card(Ui.Stack(8,
                 status,
@@ -61,7 +61,7 @@ internal sealed class DevicesPage
             Ui.Secondary("Devices find each other on the local network. When Windows asks, allow Keyshoal only on private networks."));
         page.MaxWidth = 760;
         page.HorizontalAlignment = HorizontalAlignment.Left;
-        Root = new ScrollViewer { Content = page.Margin(32, 24, 32, 32), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Root = new ScrollViewer { Content = page.Margin(20, 12, 20, 16), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Update();
     }
 

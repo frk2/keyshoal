@@ -56,7 +56,7 @@ def run(apps):
     # GetSession("auto") lookup they use against the real logind.
     logind = d.FakeLogind()
     apps.append(logind)
-    a = App('main', folder=folder / 'main', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '0'})
+    a = App('main', folder=folder / 'main')
     apps.append(a)
 
     # --- Create, kit, save check -----------------------------------------
@@ -84,8 +84,13 @@ def run(apps):
     groups = d.create_vault(a, shots=True)
     recovery_key = '-'.join(groups[i] for i in range(1, 15))
     step('create a vault, see the Emergency Kit, pass the save check (wrong group keeps Finish off)')
-    logind.wait_held(1)
-    step('while the vault is open, Keyshoal holds a logind sleep delay inhibitor')
+    assert logind.held() == 0, 'sleep locking should be off by default'
+    logind.emit('sleep', True)
+    logind.emit('idle', True)
+    time.sleep(0.5)
+    assert not a.has('label', 'Unlock Keyshoal'), 'sleep or idle locked with default settings'
+    logind.emit('sleep', False)
+    step('the default ignores sleep and desktop idle and takes no sleep inhibitor')
     data = a.data_dir
     assert mode(data) == 0o700, oct(mode(data))
     files = sorted(p.name for p in data.iterdir())
@@ -170,6 +175,12 @@ def run(apps):
     a.find('heading', 'Demo login edited')
     step('lock from the menu; a wrong passphrase is refused; unlock')
 
+    a.menu('Vault locking…')
+    a.find('label', 'Vault locking')
+    a.screenshot('12b-vault-locking-defaults')
+    # GTK 4.14 exposes switches as check boxes. Newer GTK exposes switches.
+    switch_roles = ('toggle button', 'check box')
+    a.click('Lock when the computer sleeps', role=switch_roles)
     logind.wait_held(1)
     logind.emit('sleep', True)
     a.find('label', 'Unlock Keyshoal')
@@ -185,6 +196,25 @@ def run(apps):
     a.find('label', 'Unlock Keyshoal')
     d.unlock(a)
     step('Session.Lock on the session found by GetSession("auto") locks the vault')
+
+    a.menu('Vault locking…')
+    a.click('Lock when the screen locks', role=switch_roles)
+    saved = (data / 'vault-lock.ini').read_text()
+    assert 'ScreenLock=false' in saved and 'Sleep=true' in saved, 'lock choices were not saved'
+    logind.emit('locked', True)
+    time.sleep(0.5)
+    assert not a.has('label', 'Unlock Keyshoal'), 'disabled screen lock still locked the vault'
+    a.click('Lock when the screen locks', role=switch_roles)
+    logind.emit('locked', True)
+    a.find('label', 'Unlock Keyshoal')
+    d.unlock(a)
+    step('screen and sleep preferences are saved on this device and take effect immediately')
+
+    a.menu('Vault locking…')
+    a.click('Lock now')
+    a.find('label', 'Unlock Keyshoal')
+    d.unlock(a)
+    step('Lock now in Vault locking immediately locks the vault')
 
     # --- Change passphrase -------------------------------------------------------
     a.menu('Change passphrase…')
@@ -325,9 +355,9 @@ def run(apps):
     narrow.find('toggle button', 'Main menu')
     narrow.screenshot('19-narrow-list')
     step('a narrow window folds the split view into one column with a Back button')
-    logind.emit('idle', True)
+    logind.emit('locked', True)
     narrow.find('label', 'Unlock Keyshoal')
-    step('IdleHint on the session found through GetUser → Display locks the vault')
+    step('LockedHint on the session found through GetUser → Display locks the vault')
     narrow.close()
     apps.remove(narrow)
     d.unlock(a)
@@ -390,7 +420,7 @@ def run(apps):
     a.screenshot('22-delete-vault-confirm')
     a.click('Delete vault')
     a.find('label', 'Welcome to Keyshoal')
-    assert sorted(p.name for p in data.iterdir()) == [], 'vault files remain'
+    assert sorted(p.name for p in data.iterdir()) == ['vault-lock.ini'], 'only device preferences should remain'
     a.restart()
     a.find('label', 'Welcome to Keyshoal')
     step('delete vault needs the typed confirmation, removes both files, and the app starts fresh')

@@ -58,39 +58,6 @@ env:
 - assertNotVisible:
     id: kit-group-0
 
-# --- The kit's share sheet, then the app goes to the background -------------
-- tapOn:
-    id: kit-pdf
-# Maestro does not always see inside the share sheet (another process draws
-# it), so the screenshot shows it: the kit behind it has its key hidden.
-- waitForAnimationToEnd:
-    timeout: 8000
-- takeScreenshot: ios-04a-share-sheet
-- pressKey: Home
-- launchApp:
-    stopApp: false
-- extendedWaitUntil:
-    visible:
-      id: unlock-screen
-    timeout: 20000
-- assertNotVisible:
-    text: "(Save to Files|Markup)"
-- takeScreenshot: ios-04-locked-with-sheet-closed
-
-# --- The unchecked kit comes back after unlock -------------------------------
-- tapOn:
-    id: unlock-pass
-- inputText: ${PASS_1}
-- tapOn:
-    id: unlock-submit
-- extendedWaitUntil:
-    visible:
-      id: kit-screen
-    timeout: 30000
-- assertVisible:
-    text: ".*locked before you checked it.*"
-- takeScreenshot: ios-05-kit-after-lock
-
 # --- Save check ---------------------------------------------------------------
 - tapOn:
     id: kit-continue
@@ -298,7 +265,33 @@ env:
     text: Fixture Mail
 - takeScreenshot: ios-17-recovered
 
-# --- Background locks; delete the vault from the unlock screen ---------------
+# --- Background locking is off by default, then closes an open share sheet ---
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible:
+      id: logins-screen
+    timeout: 20000
+- tapOn:
+    id: tab-settings
+- scrollUntilVisible:
+    element:
+      id: lock-on-background
+    direction: DOWN
+- tapOn:
+    id: lock-on-background
+- scrollUntilVisible:
+    element:
+      id: settings-show-kit
+    direction: UP
+- tapOn:
+    id: settings-show-kit
+- tapOn:
+    id: kit-pdf
+- waitForAnimationToEnd:
+    timeout: 8000
+- takeScreenshot: ios-04a-share-sheet
 - pressKey: Home
 - launchApp:
     stopApp: false
@@ -306,6 +299,11 @@ env:
     visible:
       id: unlock-screen
     timeout: 20000
+- assertNotVisible:
+    text: "(Save to Files|Markup)"
+- takeScreenshot: ios-04-locked-with-sheet-closed
+
+# --- Delete the vault from the unlock screen -------------------------------
 - tapOn:
     id: unlock-delete
 - assertVisible:

@@ -198,13 +198,13 @@ internal static class Ui
     public static UIElement Centered(UIElement content, double width = 440)
     {
         var column = new Grid { MaxWidth = width, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        column.Margin = new Thickness(24);
+        column.Margin = new Thickness(16);
         column.Children.Add(content);
         return new ScrollViewer { Content = column, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
     /// <summary>A card on the layer background, as Fluent settings pages use.</summary>
-    public static Border Card(UIElement child, double padding = 16)
+    public static Border Card(UIElement child, double padding = 12)
     {
         return new Border
         {

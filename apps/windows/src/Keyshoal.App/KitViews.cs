@@ -64,7 +64,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
             _ => "Print it again, or save it as a PDF with Microsoft Print to PDF. Keep it offline, apart from your devices.",
         };
         var title = mode == KitMode.Rotated ? "Your new Emergency Kit" : "Your Emergency Kit";
-        var panel = Ui.Stack(14,
+        var panel = Ui.Stack(10,
             Ui.Heading(title),
             Ui.Text(intro),
             message,
@@ -74,7 +74,7 @@ internal sealed class KitViews(MainWindow window, AppController app)
         panel.HorizontalAlignment = HorizontalAlignment.Left;
         return new ScrollViewer
         {
-            Content = panel.Margin(32, 24, 32, 32),
+            Content = panel.Margin(20, 12, 20, 16),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
     }

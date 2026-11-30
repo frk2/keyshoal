@@ -59,7 +59,7 @@ internal sealed class LoginsPage
             }
         };
 
-        var left = new Grid { RowSpacing = 8, Padding = new Thickness(16, 12, 8, 12) };
+        var left = new Grid { RowSpacing = 6, Padding = new Thickness(12, 8, 8, 8) };
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -77,7 +77,7 @@ internal sealed class LoginsPage
             BorderThickness = new Thickness(1, 0, 0, 0),
         };
         var split = new Grid();
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(290) });
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         split.Children.Add(left);
         Grid.SetColumn(right, 1);
@@ -90,7 +90,7 @@ internal sealed class LoginsPage
             var bar = Ui.Message("ShellNotice");
             bar.Show(notice, InfoBarSeverity.Success);
             bar.IsClosable = true;
-            bar.Margin = new Thickness(16, 12, 16, 0);
+            bar.Margin = new Thickness(12, 8, 12, 0);
             root.Children.Add(bar);
         }
         Grid.SetRow(split, 1);
@@ -148,7 +148,7 @@ internal sealed class LoginsPage
 
     private static ListViewItem Item(LoginSummary login, int versions)
     {
-        var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 6, 0, 6) };
+        var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 2, 0, 2) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var title = Ui.Text(login.Title, "BodyStrongTextBlockStyle", wrap: false);
@@ -156,7 +156,7 @@ internal sealed class LoginsPage
         var user = Ui.Secondary(login.Username.Length > 0 ? login.Username : login.Origin);
         user.TextTrimming = TextTrimming.CharacterEllipsis;
         user.TextWrapping = TextWrapping.NoWrap;
-        grid.Children.Add(Ui.Stack(2, title, user));
+        grid.Children.Add(Ui.Stack(0, title, user));
         if (login.Conflict)
         {
             var badge = Ui.Row(4,
@@ -189,10 +189,10 @@ internal sealed class LoginsPage
         if (login is null)
         {
             selectedId = null;
-            detail.Content = Placeholder().Margin(24, 20, 24, 24);
+            detail.Content = Placeholder().Margin(16, 12, 16, 16);
             return;
         }
-        detail.Content = (login.Conflict ? ConflictView(login) : DetailView(login)).Margin(24, 20, 24, 24);
+        detail.Content = (login.Conflict ? ConflictView(login) : DetailView(login)).Margin(16, 12, 16, 16);
     }
 
     private StackPanel DetailView(LoginSummary login)
@@ -237,7 +237,7 @@ internal sealed class LoginsPage
             }
         }
 
-        var fields = new Grid { ColumnSpacing = 12, RowSpacing = 10 };
+        var fields = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
         fields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
         fields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         fields.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -265,7 +265,7 @@ internal sealed class LoginsPage
 
         var origin = Ui.Secondary(login.Origin.Length > 0 ? login.Origin : "No website").Id("DetailOrigin");
         origin.IsTextSelectionEnabled = true;
-        return Ui.Stack(14,
+        return Ui.Stack(8,
             Ui.Heading(login.Title).Id("DetailTitle"),
             origin,
             Ui.Card(fields),
@@ -289,7 +289,7 @@ internal sealed class LoginsPage
             message.Show(error.Message);
             return Ui.Stack(12, Ui.Heading(login.Title), message);
         }
-        var panel = Ui.Stack(14,
+        var panel = Ui.Stack(10,
             Ui.Heading(login.Title).Id("DetailTitle"),
             new InfoBar
             {
@@ -410,14 +410,20 @@ internal sealed class LoginsPage
             editing = false;
             ShowDetail();
         }, id: "CancelEdit");
-        detail.Content = Ui.Stack(12,
+        var passwordRow = new Grid { ColumnSpacing = 8 };
+        passwordRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        passwordRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        passwordRow.Children.Add(password);
+        generate.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumn(generate, 1);
+        passwordRow.Children.Add(generate);
+        detail.Content = Ui.Stack(8,
             Ui.Heading(login is null ? "New login" : "Edit login"),
             title, website, username,
-            Ui.Row(8, password, generate.Margin(0, 26, 0, 0)),
+            passwordRow,
             Ui.Secondary("Website is optional. Chrome fills this login only on the exact HTTPS site you save."),
             message,
-            Ui.Row(8, save, cancel)).Margin(24, 20, 24, 24);
-        password.Width = 320;
+            Ui.Row(8, save, cancel)).Margin(16, 12, 16, 16);
         title.Focus(FocusState.Programmatic);
     }
 
@@ -453,7 +459,7 @@ internal sealed class LoginsPage
         {
             var bar = Ui.Message("DeleteLoginError");
             bar.Show(error.Message);
-            detail.Content = Ui.Stack(12, bar).Margin(24, 20, 24, 24);
+            detail.Content = Ui.Stack(8, bar).Margin(16, 12, 16, 16);
         }
     }
 }

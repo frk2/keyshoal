@@ -49,20 +49,20 @@ internal sealed class MainWindow : Window
         app.AttachWindow(Handle);
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "keyshoal.ico"));
-        // 1180 x 760 device-independent pixels, within 90% of the work area.
+        // 1000 x 640 device-independent pixels, within 90% of the work area.
         var scale = Native.GetDpiForWindow(Handle) / 96.0;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min((int)(1180 * scale), (int)(area.Width * 0.9));
-        var height = Math.Min((int)(760 * scale), (int)(area.Height * 0.9));
+        var width = Math.Min((int)(1000 * scale), (int)(area.Width * 0.9));
+        var height = Math.Min((int)(640 * scale), (int)(area.Height * 0.9));
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
         statusPanel = Ui.Row(6, statusDot, statusText);
         statusPanel.VerticalAlignment = VerticalAlignment.Center;
         statusPanel.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(statusPanel, "SyncStatus");
-        var titleBar = new Grid { Height = 48, Padding = new Thickness(16, 0, 150, 0), ColumnSpacing = 12 };
+        var titleBar = new Grid { MinHeight = 32, Padding = new Thickness(12, 0, 150, 0), ColumnSpacing = 8 };
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -100,7 +100,7 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(host, 2);
         root.Children.Add(host);
-        // Any input in the window keeps the vault unlocked; see AppController.IdleLimit.
+        // Input in Keyshoal resets the optional inactivity timer.
         root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => app.Touch()), true);
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => app.Touch()), true);
         root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => app.Touch()), true);
@@ -127,11 +127,11 @@ internal sealed class MainWindow : Window
     /// <summary>An open dialog; hidden on lock.</summary>
     public ContentDialog? ActiveDialog { get; set; }
 
-    /// <summary>Locks on session lock and on sleep.</summary>
+    /// <summary>Handles enabled session lock and sleep triggers.</summary>
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
-        if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK) ||
-            (message == Native.WM_POWERBROADCAST && wParam == Native.PBT_APMSUSPEND))
+        if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK && app.LockSettings.ScreenLock) ||
+            (message == Native.WM_POWERBROADCAST && wParam == Native.PBT_APMSUSPEND && app.LockSettings.Sleep))
         {
             // Before this returns (and Windows sleeps), the keys are gone.
             // Only the screen reset waits for the dispatcher.

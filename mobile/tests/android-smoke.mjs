@@ -155,8 +155,10 @@ async function main() {
   });
 
   await step('A lock before the save check brings the kit back after unlock', async () => {
-    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await d.shell('input', 'keyevent', 'KEYCODE_SLEEP');
     await new Promise(r => setTimeout(r, 1500));
+    await d.shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+    await d.shell('wm', 'dismiss-keyguard');
     await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
     await d.type('unlock-pass', PASS_1);
     await d.tap('unlock-submit');
@@ -225,12 +227,14 @@ async function main() {
     await unlock(d, PASS_2);
   });
 
-  await step('A recovery key typed before unlock is dropped when the app leaves the foreground', async () => {
+  await step('A recovery key typed before unlock is dropped when the screen turns off', async () => {
     await lock(d);
     await d.tap('unlock-forgot');
     await d.type('forgot-key', 'AAAA-BBBB-CCCC');
-    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await d.shell('input', 'keyevent', 'KEYCODE_SLEEP');
     await new Promise(r => setTimeout(r, 1500));
+    await d.shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+    await d.shell('wm', 'dismiss-keyguard');
     await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
     await d.waitFor('unlock-screen', { scroll: false });
     await d.tap('unlock-forgot');
@@ -288,7 +292,13 @@ async function main() {
     await unlock(d, PASS_3);
   });
 
-  await step('Going to the background locks the vault', async () => {
+  await step('The vault stays unlocked when switching apps unless background lock is enabled', async () => {
+    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await new Promise(r => setTimeout(r, 1500));
+    await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
+    await d.waitFor('logins-screen', { scroll: false });
+    await d.tap('tab-settings');
+    await d.tap('lock-on-background');
     await d.shell('input', 'keyevent', 'KEYCODE_HOME');
     await new Promise(r => setTimeout(r, 1500));
     await d.shell('am', 'start', '-n', 'app.keyshoal.vault/.MainActivity');
