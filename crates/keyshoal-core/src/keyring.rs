@@ -890,13 +890,17 @@ impl Session {
     /// conflict becomes its own login, even past the login limit, so rotation
     /// always succeeds. Returns how many were moved.
     /// Each login's password history moves with it, and its form memory with
-    /// a new change time.
+    /// a new change time. The owner's identity moves too.
     pub fn move_logins_into(
         &self,
         fresh: &mut Session,
         rng: &mut dyn Random,
         now_ms: u64,
     ) -> Result<usize> {
+        let identity = self.replica.identity();
+        if !identity.is_empty() {
+            fresh.replica.set_identity(rng, identity, now_ms)?;
+        }
         let logins = self.replica.current_logins_by_id()?;
         for (old, login, history) in &logins {
             let id = fresh.replica.save_uncapped(rng, login, history.clone())?;

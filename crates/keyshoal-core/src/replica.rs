@@ -6,7 +6,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::{
-    Error, Random, Result,
+    Error, Identity, Random, Result,
     crypto::{self, hex, sha256, unhex},
     journal::{self, Event, EventId, Journal, Kind},
     keys::{VaultId, VaultKeys},
@@ -46,6 +46,8 @@ pub const SETTING_INFO: RecordId = setting_id(2);
 /// Whether Chrome may add logins and form memory: one byte, 0 for no.
 /// Absent means yes.
 pub const SETTING_CHROME_WRITES: RecordId = setting_id(3);
+/// The owner's name and email ([`Identity`]): compact JSON.
+pub const SETTING_IDENTITY: RecordId = setting_id(4);
 
 const fn setting_id(n: u8) -> RecordId {
     let mut id = [0u8; 16];
@@ -671,6 +673,32 @@ impl Replica {
             changed_at_ms,
             &[u8::from(allowed)],
         )
+    }
+
+    /// The owner's identity: the winning value that decodes, or an empty one.
+    pub fn identity(&self) -> Identity {
+        self.setting_where(&SETTING_IDENTITY, |_, payload| {
+            Identity::decode(payload).is_ok()
+        })
+        .and_then(|value| Identity::decode(&value.payload).ok())
+        .unwrap_or_default()
+    }
+
+    /// Records the owner's identity. Returns false, and writes nothing, when
+    /// it equals the current one. Keys a newer app wrote are kept.
+    pub fn set_identity(
+        &mut self,
+        rng: &mut dyn Random,
+        identity: Identity,
+        changed_at_ms: u64,
+    ) -> Result<bool> {
+        let current = self.identity();
+        let next = current.updated(identity);
+        if next == current {
+            return Ok(false);
+        }
+        self.put_setting(rng, &SETTING_IDENTITY, changed_at_ms, &next.encode())?;
+        Ok(true)
     }
 
     /// A login's form memory: the payload of its latest value that decrypts.

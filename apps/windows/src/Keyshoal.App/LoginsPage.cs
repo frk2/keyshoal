@@ -438,6 +438,16 @@ internal sealed class LoginsPage
         var username = Ui.TextBox("Username", "EditUsername");
         var password = Ui.Password("Password", "EditPassword");
         var message = Ui.Message("EditError");
+        // While the username is empty, one click puts the owner's email in.
+        var email = "";
+        try
+        {
+            email = app.Vault!.Identity().Email;
+        }
+        catch (KeyshoalException)
+        {
+            email = "";
+        }
         if (login is not null)
         {
             title.Text = login.Title;
@@ -486,6 +496,17 @@ internal sealed class LoginsPage
             editing = false;
             ShowDetail();
         }, id: "CancelEdit");
+        var useEmail = Ui.Button("Use " + email, (_, _) => username.Text = email, id: "UseEmail");
+        useEmail.VerticalAlignment = VerticalAlignment.Bottom;
+        void ShowUseEmail() => useEmail.Visibility = email.Length > 0 && username.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        username.TextChanged += (_, _) => ShowUseEmail();
+        ShowUseEmail();
+        var usernameRow = new Grid { ColumnSpacing = 8 };
+        usernameRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        usernameRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        usernameRow.Children.Add(username);
+        Grid.SetColumn(useEmail, 1);
+        usernameRow.Children.Add(useEmail);
         var passwordRow = new Grid { ColumnSpacing = 8 };
         passwordRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         passwordRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -495,7 +516,7 @@ internal sealed class LoginsPage
         passwordRow.Children.Add(generate);
         detail.Content = Ui.Stack(8,
             Ui.Heading(login is null ? "New login" : "Edit login"),
-            title, website, username,
+            title, website, usernameRow,
             passwordRow,
             Ui.Secondary("Website is optional. Chrome fills this login only on the exact HTTPS site you save."),
             message,

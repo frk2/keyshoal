@@ -7,6 +7,8 @@
 //! [`Keyshoal::password_history`], [`Keyshoal::emergency_kit`],
 //! [`Keyshoal::fill_answer`] (which also takes Chrome's new logins and
 //! password changes) and [`Keyshoal::setup_code`] (which holds the passphrase-sealed root key).
+//! [`Keyshoal::identity`] gives the owner's name and email, which are not
+//! secret but stay in the sealed vault.
 //!
 //! Sync is sans-IO: [`Keyshoal::sync_initiate`] and [`Keyshoal::sync_respond`]
 //! give a [`SyncSession`] that takes and gives packets. Desktop builds with
@@ -21,8 +23,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keyshoal_core::{
-    Error as CoreError, OsRandom, fill, keyring, password, record::LoginFields,
-    sync::Session as CoreSyncSession,
+    Error as CoreError, Identity as CoreIdentity, OsRandom, fill, keyring, password,
+    record::LoginFields, sync::Session as CoreSyncSession,
 };
 use zeroize::Zeroizing;
 
@@ -142,6 +144,15 @@ pub struct LoginInput {
     pub origin: String,
     pub username: String,
     pub password: String,
+}
+
+/// The vault owner's name and email, for the apps to suggest as a username
+/// and for Chrome to fill when the user asks. Every field may be empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct Identity {
+    pub given_name: String,
+    pub family_name: String,
+    pub email: String,
 }
 
 /// A password a login replaced.
@@ -1021,6 +1032,37 @@ impl Keyshoal {
             Ok(s.replica
                 .set_chrome_writes_allowed(&mut OsRandom, allowed, now_ms())?)
         })?;
+        self.changed();
+        Ok(())
+    }
+
+    /// The owner's identity: a vault setting that syncs. Empty fields when
+    /// none is set.
+    pub fn identity(&self) -> Result<Identity> {
+        let identity = self.lock_inner().session()?.replica.identity();
+        Ok(Identity {
+            given_name: identity.given,
+            family_name: identity.family,
+            email: identity.email,
+        })
+    }
+
+    /// Saves the owner's identity. Each field is trimmed; a name has at most
+    /// 128 characters and the email, when set, looks like `name@example.com`.
+    /// Saving the same values writes nothing. All empty clears it.
+    pub fn set_identity(&self, identity: Identity) -> Result<()> {
+        let identity =
+            CoreIdentity::new(&identity.given_name, &identity.family_name, &identity.email)?;
+        let mut inner = self.lock_inner();
+        let current = inner.session()?.replica.identity();
+        if current.updated(identity.clone()) == current {
+            return Ok(());
+        }
+        inner.commit(|s| {
+            s.replica.set_identity(&mut OsRandom, identity, now_ms())?;
+            Ok(())
+        })?;
+        drop(inner);
         self.changed();
         Ok(())
     }

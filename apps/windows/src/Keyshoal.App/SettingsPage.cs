@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Keyshoal.App;
 
-/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, and the Chrome bridge and its writes.</summary>
+/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, the owner's identity, and the Chrome bridge and its writes.</summary>
 internal sealed class SettingsPage
 {
     private readonly MainWindow window;
@@ -46,6 +46,7 @@ internal sealed class SettingsPage
                 Ui.Button("Rotate recovery key…", (_, _) => ShowRotate(), id: "RotateRecoveryKey"),
                 rotateForm),
             LockSection(),
+            IdentitySection(),
             Section("Chrome",
                 ChromeSection(),
                 Ui.Text("Let Chrome save logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form; on a change-password page it makes and saves the new password. Chrome also saves a login or a new password you typed, and remembers each sign-in form so it can submit it. Every replaced password stays in the login's Previous passwords (the last 5). Chrome never deletes a login. This setting syncs to your other devices."),
@@ -117,6 +118,47 @@ internal sealed class SettingsPage
             Option("Lock when the PC sleeps", "LockOnSleep", app.LockSettings.Sleep, (s, on) => s with { Sleep = on }),
             Option("Lock after 1 hour without using Keyshoal", "LockOnIdle", app.LockSettings.Inactivity, (s, on) => s with { Inactivity = on }),
             Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow"));
+    }
+
+    /// <summary>The owner's name and email: a vault setting that syncs.</summary>
+    private UIElement IdentitySection()
+    {
+        var given = Ui.TextBox("First name", "IdentityGivenName");
+        var family = Ui.TextBox("Last name", "IdentityFamilyName");
+        var email = Ui.TextBox("Email", "IdentityEmail", "name@example.com");
+        email.InputScope = new Microsoft.UI.Xaml.Input.InputScope { Names = { new Microsoft.UI.Xaml.Input.InputScopeName(Microsoft.UI.Xaml.Input.InputScopeNameValue.EmailNameOrAddress) } };
+        var message = Ui.Message("IdentityMessage");
+        try
+        {
+            var me = app.Vault!.Identity();
+            given.Text = me.GivenName;
+            family.Text = me.FamilyName;
+            email.Text = me.Email;
+        }
+        catch (KeyshoalException error)
+        {
+            message.Show(error.Message);
+        }
+        var save = Ui.Button("Save identity", (_, _) =>
+        {
+            app.Touch();
+            try
+            {
+                app.Vault!.SetIdentity(new Identity(given.Text, family.Text, email.Text));
+                var me = app.Vault!.Identity();
+                given.Text = me.GivenName;
+                family.Text = me.FamilyName;
+                email.Text = me.Email;
+                message.Show("Identity saved.", InfoBarSeverity.Success);
+            }
+            catch (KeyshoalException error)
+            {
+                message.Show(error.Message);
+            }
+        }, id: "SaveIdentity");
+        return Section("Your identity",
+            Ui.Text("Keyshoal fills these into a form when you ask it to in Chrome, and suggests your email as the username for new logins. They're encrypted in your vault and sync to your other devices."),
+            given, family, email, save, message);
     }
 
     private static UIElement Section(string title, params UIElement[] children)

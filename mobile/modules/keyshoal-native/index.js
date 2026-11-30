@@ -60,6 +60,9 @@ export const reveal = (id, version = null) => native.reveal(id, version);
 export const passwordHistoryDates = (id, version) => native.passwordHistoryDates(id, version);
 export const previousPassword = (id, version, index) => native.previousPassword(id, version, index);
 export const save = (login, id = null) => native.save(login, id);
+/** The owner's name and email: { givenName, familyName, email }, each possibly empty. */
+export const identity = () => native.identity();
+export const setIdentity = me => native.setIdentity(me);
 export const deleteLogin = id => native.deleteLogin(id);
 export const resolveConflict = (id, version, stamp) => native.resolveConflict(id, version, stamp);
 export const generatePassword = (length = 24) => native.generatePassword(length);

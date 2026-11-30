@@ -179,6 +179,18 @@ public final class KeyshoalNativeModule: Module {
             ]
         }.runOnQueue(queue)
 
+        // --- The owner's identity: a vault setting that syncs ----------------
+        AsyncFunction("identity") { () throws -> [String: String] in
+            let me = try wrap { try self.core().identity() }
+            return ["givenName": me.givenName, "familyName": me.familyName, "email": me.email]
+        }.runOnQueue(queue)
+        AsyncFunction("setIdentity") { (me: [String: String]) throws in
+            let identity = Identity(givenName: me["givenName"] ?? "", familyName: me["familyName"] ?? "",
+                                    email: me["email"] ?? "")
+            try wrap { try self.core().setIdentity(identity: identity) }
+            self.nearby?.wake()
+        }.runOnQueue(queue)
+
         // --- Logins -----------------------------------------------------------
         AsyncFunction("list") { () throws -> [[String: Any]] in
             try wrap { try self.core().list() }.map(summaryRecord)

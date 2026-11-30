@@ -78,14 +78,14 @@ fn website_is_optional_in_the_vault_but_required_for_chrome() {
     let fill = json!({"action": "fill", "origin": site, "id": id});
     assert_eq!(
         answer_native(Some(&a), &list),
-        json!({"entries": [], "canAdd": true})
+        json!({"entries": [], "canAdd": true, "hasIdentity": false})
     );
 
     login.origin = "https://Fixture.example.test:443/signin".into();
     assert_eq!(a.save(&mut rng, &login, Some(&id)).unwrap(), id);
     assert_eq!(
         answer_native(Some(&a), &list),
-        json!({"entries": [{"id": id, "title": "Fixture", "username": login.username}], "canAdd": true})
+        json!({"entries": [{"id": id, "title": "Fixture", "username": login.username}], "canAdd": true, "hasIdentity": false})
     );
     assert_eq!(
         answer_native(Some(&a), &fill),
@@ -109,7 +109,7 @@ fn website_is_optional_in_the_vault_but_required_for_chrome() {
     assert_eq!(b.reveal(&id, None).unwrap().as_str(), "fixture password");
     assert_eq!(
         answer_native(Some(&b), &list),
-        json!({"entries": [], "canAdd": true})
+        json!({"entries": [], "canAdd": true, "hasIdentity": false})
     );
     assert_eq!(
         answer_native(Some(&b), &fill),
@@ -160,7 +160,7 @@ fn listing_and_sync_never_open_a_password_box() {
     );
     assert_eq!(
         listed,
-        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true})
+        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true, "hasIdentity": false})
     );
     assert!(b.reveal(&id, None).is_err());
     let mut c = Replica::new(k);
@@ -648,4 +648,61 @@ fn resolving_a_conflict_keeps_the_other_versions_passwords() {
     assert_eq!(a.reveal(&id, None).unwrap().as_str(), "from B");
     assert_eq!(past(&a, &id), ["from A", "base"]);
     assert_eq!(a.history(&id, None).unwrap()[0].replaced_at_ms, 30);
+}
+
+#[test]
+fn identity_syncs_is_sealed_and_skips_damaged_values() {
+    use keyshoal_core::{Identity, replica::SETTING_IDENTITY};
+    let mut rng = TestRandom::new(70);
+    let k = keys(70);
+    let mut a = Replica::new(k.clone());
+    let mut b = Replica::new(k.clone());
+    assert!(a.identity().is_empty());
+    let sam = Identity::new("Sam", "Rivera", "sam@example.test").unwrap();
+    assert!(a.set_identity(&mut rng, sam.clone(), 100).unwrap());
+    let events = a.journal().len();
+    assert!(
+        !a.set_identity(&mut rng, sam.clone(), 150).unwrap(),
+        "an unchanged identity writes nothing"
+    );
+    assert_eq!(a.journal().len(), events);
+    sync(&mut a, &mut b, &mut rng);
+    assert_eq!(b.identity(), sam);
+    // Concurrent changes: the later one wins on both.
+    let work = Identity::new("Sam", "Rivera", "sam@work.example.test").unwrap();
+    let alex = Identity::new("Alex", "Rivera", "sam@example.test").unwrap();
+    a.set_identity(&mut rng, work.clone(), 300).unwrap();
+    b.set_identity(&mut rng, alex, 200).unwrap();
+    sync(&mut a, &mut b, &mut rng);
+    assert_eq!(a.identity(), work);
+    assert_eq!(b.identity(), work);
+    // Sealed in the store, and it reopens.
+    let store = a.store_bytes();
+    assert!(!contains(&store, b"sam@work.example.test"));
+    assert_eq!(Replica::open(k.clone(), &store).unwrap().identity(), work);
+    // A newer value that does not decode is skipped; the older one stays.
+    b.put_setting(&mut rng, &SETTING_IDENTITY, 400, b"{\"given\":1}")
+        .unwrap();
+    let mut c = Replica::new(k.clone());
+    c.put_setting(
+        &mut rng,
+        &SETTING_IDENTITY,
+        50,
+        br#"{"email":"","family":"","given":"Old"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        b.identity(),
+        Identity::default(),
+        "the new value replaced every older one"
+    );
+    sync(&mut b, &mut c, &mut rng);
+    assert_eq!(
+        c.identity().given,
+        "Old",
+        "a newer head that does not decode is skipped"
+    );
+    // Clearing writes an empty identity.
+    a.set_identity(&mut rng, Identity::default(), 600).unwrap();
+    assert!(a.identity().is_empty());
 }

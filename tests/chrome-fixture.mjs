@@ -82,6 +82,29 @@ function fixtureHtml(url) {
       <label>Confirm password<input name="confirm" autocomplete="new-password" type="password"></label>
       <label><input type="checkbox" name="terms"> I accept the terms</label>
       <button type="submit">Create account</button></form>`);
+    // A form for the owner's name and email, with traps a page could use to
+    // collect more: a hidden field, one moved off the page, and a phone field.
+    case '/newsletter': return fixturePage('Keyshoal Chrome fixture', 'Get the newsletter. Keyshoal fills your name and email when you ask it to.',
+      `<form method="post" action="/subscribed">
+      <label>First name<input autocomplete="given-name" name="fn" type="text"></label>
+      <label>Last name<input name="last_name" type="text"></label>
+      <label>Email<input name="contact" type="email"></label>
+      <label>Phone<input name="phone" autocomplete="tel" type="tel"></label>
+      <input name="email_copy" type="email" hidden>
+      <input name="first_name" type="text" style="position:absolute;left:-9999px">
+      <button type="submit">Subscribe</button></form>`);
+    case '/two-forms': return fixturePage('Keyshoal Chrome fixture', 'Two forms that each ask for an email.',
+      `<form id="news" method="post" action="/subscribed"><label>Newsletter email<input name="email" type="email"></label><button type="submit">Subscribe</button></form>
+      <form id="support" method="post" action="/subscribed"><label>Support email<input name="email" type="email"></label><button type="submit">Send</button></form>`);
+    case '/join': return fixturePage('Keyshoal Chrome fixture', 'Create an account with your name.',
+      `<form method="post" action="/signup-done">
+      <label>First name<input name="first" autocomplete="given-name" type="text"></label>
+      <label>Last name<input name="last" autocomplete="family-name" type="text"></label>
+      <label>Contact email<input name="contact" autocomplete="email" type="email"></label>
+      <label>Username<input name="user" autocomplete="username" type="text"></label>
+      <label>Password<input name="new" autocomplete="new-password" type="password"></label>
+      <label>Confirm password<input name="confirm" autocomplete="new-password" type="password"></label>
+      <button type="submit">Create account</button></form>`);
     default: return signin('/submit', 'current-password');
   }
 }
@@ -432,4 +455,75 @@ export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' })
   popup = await action(other + '/signup', 'This page has a sign-up form.');
   await popup.close();
   console.log('ok - a second login with the same username is refused, and "Let Chrome save logins" turns saving off and on');
+}
+
+/**
+ * The owner's identity in Chrome, on `server.origin`, which must have no
+ * login with a website by then. `desktop.setIdentity(given, family, email)`
+ * saves it in the app; `desktop.notice(text)` waits for the app's notice.
+ */
+export async function identityFlows({ chrome, server, desktop, prefix = '' }) {
+  const { page, action } = chrome;
+  const { origin, submissions } = server;
+  const value = name => page.locator(`[name="${name}"]`).first().inputValue();
+
+  // No identity yet: nothing to offer.
+  let popup = await action(origin + '/newsletter', 'No saved login for this exact website.');
+  assert.equal(await popup.evaluate('document.querySelectorAll("#identity button").length'), 0);
+  await popup.close();
+  await desktop.setIdentity('Sam', 'Rivera', 'sam@example.test');
+
+  // 1. Fill name and email: only the empty, visible fields of the one form.
+  await page.goto(origin + '/newsletter');
+  await page.getByLabel('Last name').fill('Typed');
+  const before = submissions.length;
+  popup = await action(null, 'This page has a form for your name and email.');
+  assert.equal(await popup.evaluate('document.querySelector("#identity button").textContent'), 'Fill name and emailSam Rivera · sam@example.test');
+  await popup.screenshot(prefix + '30-identity-offer');
+  await popup.click('#identity button');
+  await popup.waitStatus('Filled 2 fields.');
+  await popup.screenshot(prefix + '31-identity-filled');
+  await popup.close();
+  assert.equal(await value('fn'), 'Sam');
+  assert.equal(await value('last_name'), 'Typed', 'a typed value was replaced');
+  assert.equal(await value('contact'), 'sam@example.test');
+  for (const trap of ['phone', 'email_copy', 'first_name']) assert.equal(await value(trap), '', trap + ' was filled');
+  await delay(500);
+  assert.equal(submissions.length, before, 'Filling the identity submitted the form.');
+  console.log('ok - Fill name and email fills only the empty, visible name and email fields of the form, never a hidden, off-page or phone field, and never submits');
+
+  // 2. Two forms: only the one with the focused field.
+  popup = await action(origin + '/two-forms', 'This page has more than one form for your name and email.');
+  assert.equal(await popup.evaluate('document.querySelectorAll("#identity button").length'), 0);
+  await popup.close();
+  await page.getByLabel('Support email').focus();
+  popup = await action(null, 'This page has a form for your name and email.');
+  assert.equal(await popup.evaluate('document.querySelector("#identity button").firstChild.textContent'), 'Fill email');
+  await popup.click('#identity button');
+  await popup.waitStatus('Filled 1 field.');
+  await popup.close();
+  assert.equal(await page.getByLabel('Support email').inputValue(), 'sam@example.test');
+  assert.equal(await page.getByLabel('Newsletter email').inputValue(), '');
+  console.log('ok - with two forms Keyshoal fills nothing until a field in one is focused, then only that form');
+
+  // 3. A sign-up form: the email is the suggested username, and the form's
+  // name and email fields are filled with the new login.
+  popup = await action(origin + '/join', 'No saved login. This page has a sign-up form.');
+  assert.equal(await popup.evaluate('document.querySelector("#username").value'), 'sam@example.test');
+  assert.equal(await popup.evaluate('document.querySelector("#also").textContent'), 'Also fills this form’s First name, Last name and Email.');
+  await popup.screenshot(prefix + '32-signup-with-identity');
+  await popup.add('Joined', null);
+  await popup.waitStatus('Saved “Joined” and filled the form.');
+  await popup.close();
+  assert.equal(await value('first'), 'Sam');
+  assert.equal(await value('last'), 'Rivera');
+  assert.equal(await value('contact'), 'sam@example.test');
+  assert.equal(await value('user'), 'sam@example.test');
+  assert.equal((await value('new')).length, 28);
+  assert.equal(await value('confirm'), await value('new'));
+  await delay(500);
+  assert.equal(submissions.length, before, 'A sign-up form was submitted.');
+  if (process.env.KEYSHOAL_EVIDENCE) await page.screenshot({ path: path.join(process.env.KEYSHOAL_EVIDENCE, 'chrome-' + prefix + '33-signup-filled-masked.png') });
+  await desktop.notice('Chrome added “Joined”.');
+  console.log('ok - on a sign-up form the popup suggests the identity email as the username and also fills the form’s name and email fields');
 }

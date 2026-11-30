@@ -175,6 +175,29 @@ internal static class Drive
                 s.Nav("Logins");
                 return "";
             }
+            case "identity":
+            {
+                // Settings → Your identity: first name, last name, email.
+                s.Nav("Settings");
+                s.Find("IdentityGivenName").Patterns.ScrollItem.PatternOrDefault?.ScrollIntoView();
+                s.SetText("IdentityGivenName", a[0]);
+                s.SetText("IdentityFamilyName", a[1]);
+                s.SetText("IdentityEmail", a[2]);
+                s.Click("SaveIdentity");
+                s.WaitText("IdentityMessage", "Identity saved.");
+                if (a.Length > 3)
+                {
+                    s.Shot(a[3]);
+                }
+                // A new login offers the email as its username.
+                s.Nav("Logins");
+                s.Click("AddLogin");
+                s.WaitText("UseEmail", "Use " + a[2]);
+                s.Click("UseEmail");
+                s.WaitUntil(() => s.Text("EditUsername") == a[2], "the username to be the identity email");
+                s.Click("CancelEdit");
+                return "";
+            }
             case "close":
                 s.Close();
                 return "";

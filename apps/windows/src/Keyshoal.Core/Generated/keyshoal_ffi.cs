@@ -908,6 +908,10 @@ static class _UniFFILib {
     
     
     
+    
+    
+    
+    
 
     static _UniFFILib() {
         _UniFFILib.uniffiCheckContractApiVersion();
@@ -1034,6 +1038,17 @@ static class _UniFFILib {
     public static extern
 #endif
      RustBuffer uniffi_keyshoal_ffi_fn_method_keyshoal_fill_answer(ulong @ptr,RustBuffer @requestJson,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     RustBuffer uniffi_keyshoal_ffi_fn_method_keyshoal_identity(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -1210,6 +1225,17 @@ static class _UniFFILib {
     public static extern
 #endif
      void uniffi_keyshoal_ffi_fn_method_keyshoal_set_chrome_writes_allowed(ulong @ptr,sbyte @allowed,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     void uniffi_keyshoal_ffi_fn_method_keyshoal_set_identity(ulong @ptr,RustBuffer @identity,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -2144,6 +2170,17 @@ static class _UniFFILib {
     [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_identity(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_join(
     );
 
@@ -2310,6 +2347,17 @@ static class _UniFFILib {
     public static extern
 #endif
      ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_set_identity(
     );
 
     #if NET8_0_OR_GREATER
@@ -2554,6 +2602,12 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_identity();
+            if (checksum != 53615) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_identity` checksum `53615`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_join();
             if (checksum != 46964) {
                 throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_join` checksum `46964`, library returned `{checksum}`");
@@ -2647,6 +2701,12 @@ static class _UniFFILib {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed();
             if (checksum != 42305) {
                 throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed` checksum `42305`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_set_identity();
+            if (checksum != 9704) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_set_identity` checksum `9704`, library returned `{checksum}`");
             }
         }
         {
@@ -2939,6 +2999,12 @@ public interface IKeyshoal {
     /// </summary>
     string FillAnswer(string @requestJson);
     /// <summary>
+    /// The owner's identity: a vault setting that syncs. Empty fields when
+    /// none is set.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    Identity Identity();
+    /// <summary>
     /// Joins a vault from another device's setup code and the vault's passphrase.
     /// The logins arrive with the first sync.
     /// </summary>
@@ -3021,6 +3087,13 @@ public interface IKeyshoal {
     LoginSummary[] Search(string @query);
     /// <exception cref="KeyshoalException"></exception>
     void SetChromeWritesAllowed(bool @allowed);
+    /// <summary>
+    /// Saves the owner's identity. Each field is trimmed; a name has at most
+    /// 128 characters and the email, when set, looks like `name@example.com`.
+    /// Saving the same values writes nothing. All empty clears it.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    void SetIdentity(Identity @identity);
     /// <summary>
     /// A setup code for a new device. It holds the root key sealed under the
     /// passphrase, so treat it as secret; it never holds the recovery key.
@@ -3266,6 +3339,19 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     
     /// <summary>
+    /// The owner's identity: a vault setting that syncs. Empty fields when
+    /// none is set.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    public Identity Identity() {
+        return CallWithPointer(thisPtr => FfiConverterTypeIdentity.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeKeyshoalError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_identity(thisPtr,  ref _status)
+)));
+    }
+    
+    
+    /// <summary>
     /// Joins a vault from another device's setup code and the vault's passphrase.
     /// The logins arrive with the first sync.
     /// </summary>
@@ -3463,6 +3549,21 @@ public class Keyshoal : IKeyshoal, IDisposable {
         CallWithPointer(thisPtr =>
     _UniffiHelpers.RustCallWithError(FfiConverterTypeKeyshoalError.INSTANCE, (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_set_chrome_writes_allowed(thisPtr, FfiConverterBoolean.INSTANCE.Lower(@allowed), ref _status)
+));
+    }
+    
+    
+    
+    /// <summary>
+    /// Saves the owner's identity. Each field is trimmed; a name has at most
+    /// 128 characters and the email, when set, looks like `name@example.com`.
+    /// Saving the same values writes nothing. All empty clears it.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    public void SetIdentity(Identity @identity) {
+        CallWithPointer(thisPtr =>
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeKeyshoalError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_set_identity(thisPtr, FfiConverterTypeIdentity.INSTANCE.Lower(@identity), ref _status)
 ));
     }
     
@@ -3830,6 +3931,44 @@ class FfiConverterTypeEmergencyKit: FfiConverterRustBuffer<EmergencyKit> {
             FfiConverterString.INSTANCE.Write(value.RecoveryKey, stream);
             FfiConverterSequenceString.INSTANCE.Write(value.Groups, stream);
             FfiConverterString.INSTANCE.Write(value.QrPayload, stream);
+    }
+}
+
+
+
+/// <summary>
+/// The vault owner's name and email, for the apps to suggest as a username
+/// and for Chrome to fill when the user asks. Every field may be empty.
+/// </summary>
+public partial record Identity (
+    string GivenName, 
+    string FamilyName, 
+    string Email
+) {
+}
+
+class FfiConverterTypeIdentity: FfiConverterRustBuffer<Identity> {
+    public static FfiConverterTypeIdentity INSTANCE = new FfiConverterTypeIdentity();
+
+    public override Identity Read(BigEndianStream stream) {
+        return new Identity(
+            GivenName: FfiConverterString.INSTANCE.Read(stream),
+            FamilyName: FfiConverterString.INSTANCE.Read(stream),
+            Email: FfiConverterString.INSTANCE.Read(stream)
+        );
+    }
+
+    public override int AllocationSize(Identity value) {
+        return 0
+            + FfiConverterString.INSTANCE.AllocationSize(value.GivenName)
+            + FfiConverterString.INSTANCE.AllocationSize(value.FamilyName)
+            + FfiConverterString.INSTANCE.AllocationSize(value.Email);
+    }
+
+    public override void Write(Identity value, BigEndianStream stream) {
+            FfiConverterString.INSTANCE.Write(value.GivenName, stream);
+            FfiConverterString.INSTANCE.Write(value.FamilyName, stream);
+            FfiConverterString.INSTANCE.Write(value.Email, stream);
     }
 }
 

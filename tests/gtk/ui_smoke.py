@@ -314,6 +314,30 @@ def run(apps):
     a.gone('label', 'Keyshoal helper')
     step('Chrome: the helper the package registered, no connection yet, the steps, copy the folder path')
 
+    # --- Your identity ---------------------------------------------------------------------
+    a.menu('Your identity…')
+    a.find('button', 'Save')
+    a.type('Email', 'not an email')
+    a.click('Save')
+    a.wait_error('Enter an email address like name@example.com, or leave it empty.')
+    a.type('First name', 'Sam')
+    a.type('Last name', 'Rivera')
+    a.type('Email', 'sam@example.test')
+    a.screenshot('15c-identity')
+    a.click('Save')
+    a.find('label', 'Identity saved.')
+    assert d.identity(a) == ['Sam', 'Rivera', 'sam@example.test'], 'the identity was not saved'
+    a.click('Add login')
+    a.find('label', 'New login')
+    a.find('button', 'Use sam@example.test')
+    a.screenshot('15d-new-login-offers-email')
+    a.click('Use sam@example.test')
+    until(lambda: a.field_text('Username') == 'sam@example.test', 'Use sam@example.test did not fill the username')
+    until(lambda: not any(d.showing(n) for n in a.all('button', 'Use sam@example.test')), 'the email button stayed after use')
+    a.click('Cancel')
+    a.gone('label', 'New login')
+    step('Your identity: an invalid email is refused, the identity is saved, and a new login can use its email')
+
     # --- Rotate recovery key ---------------------------------------------------------------
     a.menu('Rotate recovery key…')
     a.find('label', 'Rotate recovery key?')
@@ -328,6 +352,7 @@ def run(apps):
     d.pass_check(a, new_groups)
     a.find('label', 'New recovery key in use. Moved 1 login into the new vault. Other devices must delete their vault and join again.')
     a.select_row('Demo login edited')
+    assert d.identity(a) == ['Sam', 'Rivera', 'sam@example.test'], 'rotation lost the identity'
     d.lock(a)
     a.click('Forgot passphrase?')
     a.type('Recovery key', recovery_key)
@@ -337,7 +362,7 @@ def run(apps):
     a.wait_error('Wrong recovery key.')
     a.click('Back')
     d.unlock(a)
-    step('rotate recovery key: a new kit and check, logins kept, the old key no longer works')
+    step('rotate recovery key: a new kit and check, logins and identity kept, the old key no longer works')
 
     # --- Narrow window: one column ------------------------------------------------------------
     # This app finds its session through GetUser(uid) and the user's Display,

@@ -44,6 +44,9 @@ fn menu() -> gio::Menu {
     chrome.append(Some("Chrome…"), Some("win.chrome"));
     chrome.append(Some("Let Chrome save logins"), Some("win.chrome-writes"));
     menu.append_section(None, &chrome);
+    let me = gio::Menu::new();
+    me.append(Some("Your identity…"), Some("win.identity"));
+    menu.append_section(None, &me);
     let keys = gio::Menu::new();
     keys.append(Some("Show Emergency Kit"), Some("win.show-kit"));
     keys.append(Some("Change passphrase…"), Some("win.change-passphrase"));

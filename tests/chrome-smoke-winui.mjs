@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { chromeWriteFlows, fixtureServer, openChrome } from './chrome-fixture.mjs';
+import { chromeWriteFlows, fixtureServer, identityFlows, openChrome } from './chrome-fixture.mjs';
 
 const executable = path.resolve(process.env.KEYSHOAL_TEST_PACKAGE ?? '');
 const driver = path.resolve(process.env.KEYSHOAL_TEST_DRIVER ?? '');
@@ -121,12 +121,18 @@ try {
       chromeWrites: on => app.drive('chrome-writes', on ? 'on' : 'off')
     }
   });
+  await identityFlows({
+    chrome, server, prefix: 'winui-', desktop: {
+      setIdentity: (given, family, email) => app.drive('identity', given, family, email, ...(evidence ? ['chrome-winui-25-identity-settings.png'] : [])),
+      notice: text => app.drive('wait-notice', text)
+    }
+  });
 
   app.drive('lock');
   popup = await action(origin + '/', 'Open and unlock the Keyshoal desktop app first.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('winui-10-locked-vault');
-  console.log('WinUI Chrome smoke passed: the app registers itself with Chrome and Settings shows the connection, real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting work through the WinUI app.');
+  console.log('WinUI Chrome smoke passed: the app registers itself with Chrome and Settings shows the connection, real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting work through the WinUI app, and so do the owner\'s identity in Settings, its email as a new login\'s username, Fill name and email, and a sign-up form filled with it.');
 } finally {
   await chrome?.browser.close();
   await server?.close();

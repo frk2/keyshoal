@@ -1,7 +1,8 @@
 //! Chrome fill rules: what the app answers to the extension's requests, as
 //! `docs/spec.md` ("Chrome fill rules") sets them.
 //!
-//! Reads (`known`, `list`, `fill`) are answered from the open replica.
+//! Reads (`known`, `list`, `fill`, `identity`) are answered from the open
+//! replica.
 //! Writes (`create`, `update`, `learn`) are checked here and come back as a
 //! [`PendingWrite`], which the app applies to a copy of its session and
 //! saves. The browser can add a login, change a login's password (the old one
@@ -65,6 +66,7 @@ const CONFLICT: &str = "Resolve this login’s conflict in Keyshoal before filli
 const WRITES_OFF: &str = "Saving logins from Chrome is turned off in Keyshoal’s settings.";
 const DUPLICATE: &str = "Keyshoal already has a login with this username for this website.";
 const TOO_MANY: &str = "Chrome saved several logins in the last few minutes. Wait a few minutes, or save this login in Keyshoal.";
+const NO_IDENTITY: &str = "Add your name and email in Keyshoal first.";
 const TOO_MANY_CHANGES: &str = "Chrome changed this password several times in the last few minutes. Wait a few minutes, or change it in Keyshoal.";
 
 fn error(message: &str) -> Value {
@@ -245,6 +247,7 @@ pub fn stored_form(replica: &Replica, id: &str) -> Option<Form> {
 enum Action {
     Known,
     List,
+    Identity,
     Fill {
         id: String,
     },
@@ -293,6 +296,7 @@ fn parse(request: &Value) -> std::result::Result<Request, Value> {
     let action = match request.get("action").and_then(Value::as_str) {
         Some("known") => Action::Known,
         Some("list") => Action::List,
+        Some("identity") => Action::Identity,
         Some("fill") => Action::Fill {
             id: text(request, "id").unwrap_or_default(),
         },
@@ -498,7 +502,17 @@ fn decide(replica: &Replica, request: Request, budget: &mut Budget, now_ms: u64)
                 "id": item.id, "title": item.title, "username": item.username
             })).collect::<Vec<_>>(),
             "canAdd": replica.chrome_writes_allowed(),
+            "hasIdentity": !replica.identity().is_empty(),
         })),
+        Action::Identity => {
+            let identity = replica.identity();
+            if identity.is_empty() {
+                return reply(error(NO_IDENTITY));
+            }
+            reply(
+                json!({ "given": identity.given, "family": identity.family, "email": identity.email }),
+            )
+        }
         Action::Fill { .. } if only_conflicts => reply(error(CONFLICT)),
         Action::Fill { id } => {
             let Some(item) = matching.iter().find(|item| item.id == id) else {

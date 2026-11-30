@@ -552,8 +552,11 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
             .unwrap_err(),
         Error::WrongPassphrase
     );
+    let me = keyshoal_core::Identity::new("Sam", "Rivera", "sam@example.test").unwrap();
+    a.replica.set_identity(&mut rng, me.clone(), T0).unwrap();
     let (mut fresh, moved) = a.rotate(&mut rng, PASS, T0 + DAY).unwrap();
     assert_eq!(moved, 3);
+    assert_eq!(fresh.replica.identity(), me, "the identity moves too");
     assert_ne!(fresh.replica.vault_id(), a.replica.vault_id());
     assert_ne!(fresh.recovery_key().expose(), a.recovery_key().expose());
     assert_eq!(
