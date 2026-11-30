@@ -52,9 +52,9 @@ impl KitPages {
         let header = adw::HeaderBar::new();
         let close = widgets::icon_button("window-close-symbolic", "Close Emergency Kit");
         header.pack_start(&close);
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        column.set_margin_top(24);
-        column.set_margin_bottom(24);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        column.set_margin_top(12);
+        column.set_margin_bottom(12);
         column.set_margin_start(12);
         column.set_margin_end(12);
         let heading = gtk::Label::new(Some("Your Emergency Kit"));

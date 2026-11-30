@@ -49,20 +49,20 @@ internal sealed class MainWindow : Window
         app.AttachWindow(Handle);
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "keyshoal.ico"));
-        // 1180 x 760 device-independent pixels, within 90% of the work area.
+        // 1000 x 640 device-independent pixels, within 90% of the work area.
         var scale = Native.GetDpiForWindow(Handle) / 96.0;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min((int)(1180 * scale), (int)(area.Width * 0.9));
-        var height = Math.Min((int)(760 * scale), (int)(area.Height * 0.9));
+        var width = Math.Min((int)(1000 * scale), (int)(area.Width * 0.9));
+        var height = Math.Min((int)(640 * scale), (int)(area.Height * 0.9));
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
         statusPanel = Ui.Row(6, statusDot, statusText);
         statusPanel.VerticalAlignment = VerticalAlignment.Center;
         statusPanel.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(statusPanel, "SyncStatus");
-        var titleBar = new Grid { Height = 48, Padding = new Thickness(16, 0, 150, 0), ColumnSpacing = 12 };
+        var titleBar = new Grid { MinHeight = 32, Padding = new Thickness(12, 0, 150, 0), ColumnSpacing = 8 };
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
