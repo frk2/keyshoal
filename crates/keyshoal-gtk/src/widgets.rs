@@ -3,6 +3,25 @@
 use adw::prelude::*;
 use gtk::glib;
 
+/// Keep native row widgets and let their contents grow at larger text sizes.
+pub fn install_density_styles(display: &gtk::gdk::Display) {
+    let css = gtk::CssProvider::new();
+    css.load_from_string(
+        ".keyshoal-login-list > row > box.header { min-height: 40px; }
+         .keyshoal-login-list > row > box.header > box.title { margin-top: 3px; margin-bottom: 3px; }
+         statuspage.compact.keyshoal-form > scrolledwindow > viewport > box {
+             margin: 12px; border-spacing: 12px;
+         }
+         statuspage.compact.keyshoal-form .icon { -gtk-icon-size: 64px; }
+         statuspage.compact.keyshoal-form .icon:not(:last-child) { margin-bottom: 6px; }",
+    );
+    gtk::style_context_add_provider_for_display(
+        display,
+        &css,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
 /// A flat icon button with an accessible name and a tooltip.
 pub fn icon_button(icon: &str, label: &str) -> gtk::Button {
     let button = gtk::Button::builder()
@@ -92,7 +111,7 @@ pub fn form_page(title: &str, description: &str, back: bool) -> FormPage {
         header.pack_start(&button);
         button
     });
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let status = adw::StatusPage::builder()
         .icon_name(crate::APP_ID)
         .title(title)
@@ -105,6 +124,7 @@ pub fn form_page(title: &str, description: &str, back: bool) -> FormPage {
         )
         .build();
     status.add_css_class("compact");
+    status.add_css_class("keyshoal-form");
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&status));

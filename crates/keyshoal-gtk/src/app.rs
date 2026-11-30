@@ -269,11 +269,12 @@ impl App {
             .application(application)
             .title("Keyshoal")
             .icon_name(APP_ID)
-            .default_width(980)
-            .default_height(680)
+            .default_width(800)
+            .default_height(560)
             .width_request(360)
             .height_request(480)
             .build();
+        widgets::install_density_styles(&gtk::prelude::WidgetExt::display(&window));
         let toasts = adw::ToastOverlay::new();
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)

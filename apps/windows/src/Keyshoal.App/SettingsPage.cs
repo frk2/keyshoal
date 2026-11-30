@@ -24,7 +24,7 @@ internal sealed class SettingsPage
         {
             message.Show(notice, InfoBarSeverity.Success);
         }
-        var page = Ui.Stack(16,
+        var page = Ui.Stack(10,
             Ui.Heading("Settings"),
             message,
             Section("Passphrase",
@@ -47,7 +47,7 @@ internal sealed class SettingsPage
                 Ui.Secondary("Vault folder: " + app.DataDir).Id("DataFolder")));
         page.MaxWidth = 760;
         page.HorizontalAlignment = HorizontalAlignment.Left;
-        Root = new ScrollViewer { Content = page.Margin(32, 24, 32, 32), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Root = new ScrollViewer { Content = page.Margin(20, 12, 20, 16), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Update();
         app.BridgeChanged += Update;
     }

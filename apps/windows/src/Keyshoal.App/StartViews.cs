@@ -79,7 +79,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
     public UIElement OpenError(string message, string? dir)
     {
         App.Log("view OpenError");
-        var panel = Ui.Stack(12,
+        var panel = Ui.Stack(8,
             Ui.Heading("Keyshoal can't open your vault"),
             Ui.Text(message).Id("OpenError"),
             Ui.Secondary(dir is null ? "" : "Data folder: " + dir));
@@ -89,7 +89,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
     public UIElement Welcome()
     {
         App.Log("view Welcome");
-        var panel = Ui.Stack(12,
+        var panel = Ui.Stack(8,
             Ui.Heading("Welcome to Keyshoal"),
             Ui.Text("Keyshoal keeps your website logins in an encrypted vault on this PC and syncs it with your other devices on the same network. There is no account and no cloud."),
             Ui.Button("Create a vault", (_, _) => window.Show(Create()), accent: true, id: "StartCreate").Margin(0, 8, 0, 0),
@@ -123,7 +123,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
             }
         }
         OnEnter(confirm, Submit);
-        form = Ui.Stack(12,
+        form = Ui.Stack(8,
             Ui.Heading("Create your vault"),
             Ui.Text("Choose a passphrase of at least 10 characters. You'll type it to unlock Keyshoal. Next, Keyshoal shows your Emergency Kit: it is the only way back if you forget the passphrase."),
             name, passphrase, confirm, message,
@@ -153,7 +153,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
             }
         }
         OnEnter(passphrase, Submit);
-        form = Ui.Stack(12,
+        form = Ui.Stack(8,
             Ui.Heading("Join your vault"),
             Ui.Text("On a device that has your vault, open Devices and choose Show setup code. Enter that code and your vault's passphrase. Your logins arrive with the first sync."),
             code, passphrase, message,
@@ -193,7 +193,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
         }
         OnEnter(passphrase, Submit);
         var icon = new FontIcon { Glyph = "", FontSize = 40, HorizontalAlignment = HorizontalAlignment.Left };
-        form = Ui.Stack(12,
+        form = Ui.Stack(8,
             icon,
             Ui.Heading("Unlock Keyshoal"),
             Ui.Secondary("Your vault on this PC"),
@@ -231,7 +231,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
             }
         }
         OnEnter(confirm, Submit);
-        form = Ui.Stack(12,
+        form = Ui.Stack(8,
             Ui.Heading("Forgot your passphrase?"),
             Ui.Text("Type the recovery key from your Emergency Kit, or paste the text its QR code holds. Then choose a new passphrase. It stays the same vault: your other devices don't need to join again."),
             key, passphrase, confirm, message,
@@ -263,7 +263,7 @@ internal sealed class StartViews(MainWindow window, AppController app)
                 message.Show(error.Message);
             }
         };
-        var form = Ui.Stack(12,
+        var form = Ui.Stack(8,
             Ui.Heading("Delete the vault from this PC?"),
             Ui.Text("Keyshoal removes this PC's vault file and key file. Your other devices keep their copies, and you can join again from one of them with a setup code."),
             Ui.Text("If this is your only device, your logins are gone for good: neither the passphrase nor the Emergency Kit can bring them back."),
