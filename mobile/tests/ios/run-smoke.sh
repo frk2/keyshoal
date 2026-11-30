@@ -27,18 +27,8 @@ export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=tru
 # The XCTest driver can take minutes to start on a shared CI runner.
 export MAESTRO_DRIVER_STARTUP_TIMEOUT=240000
 
-udid=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-devices = json.load(sys.stdin)["devices"]
-for runtime in sorted(devices, reverse=True):
-    if "iOS" not in runtime:
-        continue
-    for d in devices[runtime]:
-        if d["name"].startswith("iPhone") and d.get("isAvailable"):
-            print(d["udid"]); sys.exit()
-sys.exit("no iPhone simulator")')
+udid=$(bash "$here/boot-simulator.sh")
 echo "Simulator $udid"
-xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 
@@ -46,6 +36,7 @@ xcrun simctl install "$udid" "$app"
 # files; only the screenshots are copied into the evidence.
 shots=$(mktemp -d)
 run_flow() {
+  rm -rf "${TMPDIR:-/tmp}/maestro-debug"
   "$maestro" --device "$udid" test \
     --debug-output "${TMPDIR:-/tmp}/maestro-debug" \
     --test-output-dir "$shots" "$here/smoke.yaml" 2>&1 \
@@ -53,16 +44,61 @@ run_flow() {
     | tee "$out/ios-smoke.log"
   return "${PIPESTATUS[0]}"
 }
+# Why the flow failed: the failed command's type and error message from
+# Maestro's command log, and the exception types in its log. Typed text is
+# never printed: an input command's message is withheld.
+failure_reason() {
+  python3 - "$shots" "${TMPDIR:-/tmp}/maestro-debug" <<'PY' || true
+import json, pathlib, sys
+roots = [pathlib.Path(p) for p in sys.argv[1:]]
+def walk(node):
+    if isinstance(node, dict):
+        meta = node.get("metadata")
+        if isinstance(meta, dict) and meta.get("status") == "FAILED":
+            command = node.get("command")
+            kind = next(iter(command), "?") if isinstance(command, dict) else "?"
+            error = meta.get("error") or {}
+            message = error.get("message", "") if isinstance(error, dict) else str(error)
+            if any(word in kind.lower() for word in ("input", "paste", "copy")):
+                message = "(message withheld: the command handles typed text)"
+            print(f"Failed command: {kind}: {message[:400]}")
+        for value in node.values():
+            walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            walk(value)
+for path in sorted(p for root in roots for p in root.rglob("commands-*.json")):
+    try:
+        walk(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        pass
+kinds = set()
+for path in (p for root in roots for p in root.rglob("maestro.log")):
+    for line in path.read_text(errors="replace").splitlines():
+        for word in line.replace("(", " ").replace(":", " ").split():
+            if word.endswith(("Exception", "Error")) and word.replace(".", "").replace("$", "").isalnum():
+                kinds.add(word)
+if kinds:
+    print("Exceptions in Maestro's log: " + ", ".join(sorted(kinds)))
+PY
+}
+
 set +e
 run_flow
 status=$?
-# Retry once when only the test driver failed to start; the app wasn't reached.
-if [ "$status" -ne 0 ] && grep -q 'iOS driver not ready in time' "$out/ios-smoke.log"; then
-  echo "Maestro's iOS driver did not start; trying once more."
+# Retry once when the app was never reached: the test driver did not start,
+# or the simulator did not launch the app.
+if [ "$status" -ne 0 ] && ! grep -q 'Launch app .*COMPLETED' "$out/ios-smoke.log"; then
+  failure_reason
+  echo "The flow failed before the app launched; trying once more."
+  rm -rf "$shots" && shots=$(mktemp -d)
   run_flow
   status=$?
 fi
 set -e
+if [ "$status" -ne 0 ]; then
+  failure_reason
+fi
 find "$shots" -name 'ios-*.png' -exec cp {} "$out/" \;
 rm -rf "$shots"
 

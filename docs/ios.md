@@ -4,7 +4,8 @@ The iPhone app is the Expo app in `mobile/` (Expo SDK 58) on the Rust core.
 The Expo module `mobile/modules/keyshoal-native` calls `keyshoal-ffi` from
 Swift through its UniFFI bindings, with the library linked from a static
 XCFramework, and runs nearby sync with Network.framework. Expo Go cannot load
-this module. The project includes no signing data or EAS account identifiers.
+this module. The project includes no signing data; `app.json` names the EAS
+project (`extra.eas.projectId`, `owner`), which is not a secret.
 
 ## Build
 
@@ -34,6 +35,31 @@ bundle identifier and a device provisioning profile, and build from `mobile/`
 with `npx expo run:ios`, or link an EAS project with `eas init` and run
 `eas build --platform ios --profile preview`. Do not commit signing
 credentials.
+
+## TestFlight (EAS)
+
+EAS Build compiles the app on Expo's macOS workers. Its `eas-build-pre-install`
+hook (`mobile/scripts/eas-build-rust-ios.sh`) installs the toolchain from
+`rust-toolchain.toml` and runs `rust:ios` before the pods are installed. The
+`production` profile makes a store-signed build; EAS keeps the build number
+(`appVersionSource: remote`) and raises it on each build. With an App Store
+Connect API key with the Admin role, kept outside the repository (for example
+`~/.appstoreconnect/private_keys/`, mode 600), from `mobile/`:
+
+```sh
+export EXPO_ASC_API_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8
+export EXPO_ASC_KEY_ID=<KEY_ID> EXPO_ASC_ISSUER_ID=<ISSUER_ID> EXPO_APPLE_TEAM_ID=<TEAM_ID>
+npx eas-cli build --platform ios --profile production
+```
+
+The first build creates the distribution certificate and App Store
+provisioning profile and keeps them in EAS; that step needs an interactive
+terminal. `submit.production.ios.ascAppId` in `eas.json` names the App Store
+Connect record ("Keyshoal"). `eas submit` does not read the variables above,
+so add `ascApiKeyPath`, `ascApiKeyId` and `ascApiKeyIssuerId` to that profile
+in your copy only, without committing them, then run
+`npx eas-cli submit --platform ios --latest`. The build reaches TestFlight's
+internal group "Team (Expo)" after Apple processes it, with no beta review.
 
 ## Data and privacy
 
@@ -94,4 +120,12 @@ switching apps does not lock by default, then enables background locking and
 checks that a lock closes the kit's share sheet. It finishes by deleting
 the vault. Screenshots go to the `keyshoal-ios-evidence` artifact; the kit
 appears only with its key hidden, typed text is filtered from the log, and
-Maestro's debug output is not kept.
+Maestro's debug output is not kept. On a failure the log ends with the failed
+command's type and error message (withheld for commands that type or copy
+text) and the exception types in Maestro's own log.
+
+The job starts booting the simulator (`mobile/tests/ios/boot-simulator.sh`)
+before it builds anything: a hosted runner's simulator spends 2 to 7 minutes
+on its first-boot data migration, and the build covers that time. When the
+flow fails before the app launched (the XCTest driver did not start, or the
+launch failed), it runs once more.

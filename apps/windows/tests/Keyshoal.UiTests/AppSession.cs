@@ -94,8 +94,23 @@ internal sealed class AppSession : IDisposable
             info.Environment[key] = value;
         }
         app = Application.Launch(info);
-        Window = app.GetMainWindow(Automation, TimeSpan.FromSeconds(40))
-            ?? throw new CheckFailed($"{Name}: the Keyshoal window did not appear.");
+        // On a cold runner, UI Automation can time out (0x800705B4) while the
+        // first window starts; keep asking until the deadline.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(40);
+        Window? window = null;
+        while (window is null && DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                window = app.GetMainWindow(Automation, TimeSpan.FromSeconds(Math.Max(1, (deadline - DateTime.UtcNow).TotalSeconds)));
+            }
+            catch (Exception error) when (error is TimeoutException or System.Runtime.InteropServices.COMException)
+            {
+                Log("UI Automation timed out reaching the window; retrying");
+                Thread.Sleep(500);
+            }
+        }
+        Window = window ?? throw new CheckFailed($"{Name}: the Keyshoal window did not appear.");
         Log($"started pid {app.ProcessId}");
     }
 

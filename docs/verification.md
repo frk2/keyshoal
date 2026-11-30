@@ -1,6 +1,8 @@
 # Verification in CI
 
-The **Build and verify** workflow (`.github/workflows/verify.yml`) builds every app and runs its tests on each pull request. Open the pull request's latest run and download the evidence under Artifacts.
+The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs for the files changed on a pull request or a push to `main`. The `changes` job logs that selection. Platform-only changes skip unrelated apps, and changes to the shared Rust core or FFI still build all four apps. CI changes and unrecognized paths run the full suite. Ordinary Markdown docs skip builds, except `docs/spec.md`, which is checked by the Rust and independent JavaScript vector tests.
+
+Artifacts are listed on the run that produced them. The newest passing run may not have rebuilt Linux, so for `keyshoal-dev-update` the correct lookup is the newest passing run **on that branch with an unexpired `keyshoal-linux-x64` artifact**. The PC-local updater may still assume every passing run has it. To get a fresh package without building the other apps, use **Run workflow** with target `linux-gtk` or run `gh workflow run verify.yml --ref BRANCH -f target=linux-gtk`. The default manual target `all` runs every check.
 
 | Job | Runner | What it checks | Evidence artifact |
 | --- | --- | --- | --- |
@@ -11,7 +13,9 @@ The **Build and verify** workflow (`.github/workflows/verify.yml`) builds every 
 | `linux-gtk` | Ubuntu 24.04 | Builds the `.deb`, checks its contents, installs it as an upgrade from the old Electron `keyshoal` package, runs the UI, three-replica sync and Chrome autofill tests against the installed app, purges it, then installs it in place of `keyshoal-electron` | `keyshoal-gtk-evidence`, `keyshoal-linux-x64` |
 | `windows-winui` | Windows Server 2025 | Builds the ZIP, the C# core and binding tests, the UI Automation tests (`main`, `lock`, `acl`, `sync`, `print`) and Chrome autofill against the packaged app | `keyshoal-winui-evidence`, `keyshoal-winui-x64` |
 | `ios-simulator` | macOS 26 | The simulator app and its Maestro smoke test | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
-| `android` | Ubuntu 24.04 | The APK, a smoke test on one emulator and a sync test between two, and that the shipped APK keeps `FLAG_SECURE` | `keyshoal-android-evidence`, `keyshoal-android` |
+| `android` | Ubuntu 24.04 | Builds the release APK and the screenshot-enabled APK used only by the test runners | `keyshoal-android` |
+| `android-ui (smoke)` | Ubuntu 24.04 | The smoke test on one emulator and that the shipped APK keeps `FLAG_SECURE` | `keyshoal-android-smoke-evidence` |
+| `android-ui (sync)` | Ubuntu 24.04 | The sync test between two emulators, running in parallel with smoke | `keyshoal-android-sync-evidence` |
 
 ## Chrome autofill
 

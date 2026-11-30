@@ -50,6 +50,12 @@
           "microphonePermission": false
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "85b0de58-642e-44fe-83af-ba20abc8712e"
+      }
+    },
+    "owner": "frk1206"
   }
 }
