@@ -112,7 +112,7 @@ runs only while the app is open and unlocked.
 The simulator has no camera, so the scan path is tested in parts. The GTK
 tests check that `tests/fixtures/linux-setup-qr.png` is what the Linux app
 draws for the spec's test vault and that its code joins a new device. The
-**ios-simulator** job reads that image with Apple's Vision barcode reader
+**ios-qr** job reads that image with Apple's Vision barcode reader on macOS
 (`mobile/tests/ios/read-qr.swift`) and requires the exact setup code. The
 **js** job's Jest test (`npm -w @keyshoal/mobile test`) feeds the scanned
 code to the app's camera callback and checks that it fills the Join form and

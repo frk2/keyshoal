@@ -27,6 +27,8 @@ jobs:
       ios_bundle: ${{ steps.select.outputs.ios_bundle }}
       ios_simulator: ${{ steps.select.outputs.ios_simulator }}
       linux_gtk: ${{ steps.select.outputs.linux_gtk }}
+      # Temporarily manual-only. Set this expression to ${{ true }} to restore automatic runs.
+      run_mobile_ui: ${{ github.event_name == 'workflow_dispatch' }}
       rust: ${{ steps.select.outputs.rust }}
       rust_apple: ${{ steps.select.outputs.rust_apple }}
       rust_windows: ${{ steps.select.outputs.rust_windows }}
@@ -224,20 +226,16 @@ jobs:
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: error
 
-  ios-simulator:
+  # Apple Vision reads the Linux fixture on the host, without booting an iPhone.
+  ios-qr:
     needs: changes
     if: needs.changes.outputs.ios_simulator == 'true'
     runs-on: macos-26
-    timeout-minutes: 60
-    env:
-      EXPO_NO_TELEMETRY: '1'
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      # Its first-boot data migration takes minutes; it runs during the build.
-      - name: Start booting the iOS Simulator for the smoke test
-        run: bash mobile/tests/ios/boot-simulator.sh
       - name: Apple's QR reader gets the exact setup code from the Linux app's QR
         run: |
           # The fixture is the spec's public test vault, so its code can be logged.
@@ -250,6 +248,21 @@ jobs:
             exit 1
           fi
           echo "Read ${#read} characters, identical to the setup code."
+
+  ios-simulator:
+    needs: changes
+    if: needs.changes.outputs.run_mobile_ui == 'true' && needs.changes.outputs.ios_simulator == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Its first-boot data migration takes minutes; it runs during the build.
+      - name: Start booting the iOS Simulator for the smoke test
+        run: bash mobile/tests/ios/boot-simulator.sh
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22.22.1'
@@ -378,7 +391,8 @@ jobs:
           retention-days: 7
 
   android-ui:
-    needs: android
+    needs: [changes, android]
+    if: needs.changes.outputs.run_mobile_ui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:

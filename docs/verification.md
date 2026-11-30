@@ -1,6 +1,10 @@
 # Verification in CI
 
-The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs for the files changed on a pull request or a push to `main`. The `changes` job logs that selection. Platform-only changes skip unrelated apps, and changes to the shared Rust core or FFI still build all four apps. CI changes and unrecognized paths run the full suite. Ordinary Markdown docs skip builds, except `docs/spec.md`, which is checked by the Rust and independent JavaScript vector tests.
+The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs for the files changed on a pull request or a push to `main`. The `changes` job logs that selection. Platform-only changes skip unrelated apps, while shared Rust core or FFI changes select builds across platforms. CI changes and unrecognized paths select the full suite. Ordinary Markdown docs skip builds, except `docs/spec.md`, which is checked by the Rust and independent JavaScript vector tests.
+
+**Temporary mobile CI pause.** Pull requests and pushes to `main` skip `ios-simulator` and both `android-ui` jobs. Automatic CI no longer compiles or archives the unsigned iOS Simulator app, runs its Maestro smoke test, or runs Android emulator smoke, two-emulator sync, screenshot or `FLAG_SECURE` checks. The Android APK builds, iOS JavaScript export, Rust iOS builds and Swift bindings checks still run when selected. The `ios-qr` job keeps the Apple Vision QR check on macOS without booting a simulator.
+
+To run the paused jobs, select **Actions → Build and verify → Run workflow** with target `all`, or run `gh workflow run verify.yml --ref BRANCH -f target=all`. To restore automatic runs, set `changes.outputs.run_mobile_ui` to `${{ true }}` in `verify.yml`.
 
 Artifacts are listed on the run that produced them. The newest passing run may not have rebuilt Linux, so for `keyshoal-dev-update` the correct lookup is the newest passing run **on that branch with an unexpired `keyshoal-linux-x64` artifact**. The PC-local updater may still assume every passing run has it. To get a fresh package without building the other apps, use **Run workflow** with target `linux-gtk` or run `gh workflow run verify.yml --ref BRANCH -f target=linux-gtk`. The default manual target `all` runs every check.
 
@@ -12,10 +16,11 @@ Artifacts are listed on the run that produced them. The newest passing run may n
 | `js` | Ubuntu 24.04 | `scripts/check-rust-vectors.mjs` recomputes `docs/spec.md`'s test vectors with `@noble/hashes` and `@noble/ciphers`, independently of the Rust code; the Expo app's JS bundle; the Jest test that a scanned setup or Emergency Kit QR fills its form (`mobile/tests/scan.test.js`) | `js-evidence` |
 | `linux-gtk` | Ubuntu 24.04 | Builds the `.deb`, checks its contents, installs it as an upgrade from the old Electron `keyshoal` package, runs the UI, three-replica sync and Chrome autofill tests against the installed app, purges it, then installs it in place of `keyshoal-electron` | `keyshoal-gtk-evidence`, `keyshoal-linux-x64` |
 | `windows-winui` | Windows Server 2025 | Builds the ZIP, the C# core and binding tests, the UI Automation tests (`main`, `lock`, `acl`, `sync`, `print`) and Chrome autofill against the packaged app | `keyshoal-winui-evidence`, `keyshoal-winui-x64` |
-| `ios-simulator` | macOS 26 | Apple's Vision QR reader reads the exact setup code from the Linux app's setup QR (`tests/fixtures/linux-setup-qr.png`); the simulator app and its Maestro smoke test | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
+| `ios-qr` | macOS 26 | Apple Vision reads the Linux-generated setup QR fixture and compares it to the expected code | Job log |
+| `ios-simulator` | macOS 26 | The simulator app and its Maestro smoke test (manual only during the pause) | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
 | `android` | Ubuntu 24.04 | Builds the release APK and the screenshot-enabled APK used only by the test runners | `keyshoal-android` |
-| `android-ui (smoke)` | Ubuntu 24.04 | The smoke test on one emulator and that the shipped APK keeps `FLAG_SECURE` | `keyshoal-android-smoke-evidence` |
-| `android-ui (sync)` | Ubuntu 24.04 | The sync test between two emulators, running in parallel with smoke | `keyshoal-android-sync-evidence` |
+| `android-ui (smoke)` | Ubuntu 24.04 | The smoke test on one emulator and that the shipped APK keeps `FLAG_SECURE` (manual only during the pause) | `keyshoal-android-smoke-evidence` |
+| `android-ui (sync)` | Ubuntu 24.04 | The sync test between two emulators, running in parallel with smoke (manual only during the pause) | `keyshoal-android-sync-evidence` |
 
 ## Chrome autofill
 
