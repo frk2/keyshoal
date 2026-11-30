@@ -84,8 +84,13 @@ def run(apps):
     groups = d.create_vault(a, shots=True)
     recovery_key = '-'.join(groups[i] for i in range(1, 15))
     step('create a vault, see the Emergency Kit, pass the save check (wrong group keeps Finish off)')
-    logind.wait_held(1)
-    step('while the vault is open, Keyshoal holds a logind sleep delay inhibitor')
+    assert logind.held() == 0, 'sleep locking should be off by default'
+    logind.emit('sleep', True)
+    logind.emit('idle', True)
+    time.sleep(0.5)
+    assert not a.has('label', 'Unlock Keyshoal'), 'sleep or idle locked with default settings'
+    logind.emit('sleep', False)
+    step('the default ignores sleep and desktop idle and takes no sleep inhibitor')
     data = a.data_dir
     assert mode(data) == 0o700, oct(mode(data))
     files = sorted(p.name for p in data.iterdir())
@@ -169,6 +174,10 @@ def run(apps):
     a.find('heading', 'Demo login edited')
     step('lock from the menu; a wrong passphrase is refused; unlock')
 
+    a.menu('Vault locking…')
+    a.find('label', 'Vault locking')
+    a.screenshot('12b-vault-locking-defaults')
+    a.click('Lock when the computer sleeps', role='toggle button')
     logind.wait_held(1)
     logind.emit('sleep', True)
     a.find('label', 'Unlock Keyshoal')
@@ -306,9 +315,9 @@ def run(apps):
     narrow.find('toggle button', 'Main menu')
     narrow.screenshot('19-narrow-list')
     step('a narrow window folds the split view into one column with a Back button')
-    logind.emit('idle', True)
+    logind.emit('locked', True)
     narrow.find('label', 'Unlock Keyshoal')
-    step('IdleHint on the session found through GetUser → Display locks the vault')
+    step('LockedHint on the session found through GetUser → Display locks the vault')
     narrow.close()
     apps.remove(narrow)
     d.unlock(a)

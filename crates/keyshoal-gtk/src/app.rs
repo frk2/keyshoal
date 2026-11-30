@@ -13,6 +13,7 @@ use keyshoal_ffi::{EmergencyKit, Keyshoal, KeyshoalError, VaultState};
 use crate::clipboard::{CLEAR_AFTER, SecretClipboard};
 use crate::dialogs::DevicesView;
 use crate::kit::{KitMode, KitPages};
+use crate::lock_settings::LockSettings;
 use crate::vault::VaultView;
 use crate::watch::{self, Idle, Trigger};
 use crate::widgets::{self, FormPage, set_error};
@@ -25,7 +26,8 @@ pub struct App {
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     pub clipboard: SecretClipboard<gdk::Clipboard>,
-    idle: Option<Rc<Idle>>,
+    idle: Rc<Idle>,
+    lock_settings: Cell<LockSettings>,
     /// The user paused sync. Kept for this run of the app.
     pub paused: Cell<bool>,
     revision: Cell<u64>,
@@ -316,6 +318,7 @@ impl App {
             CLEAR_AFTER,
             crate::clock::boot_now,
         );
+        let lock_settings = LockSettings::load(&data_dir);
         let app = Rc::new(App {
             ks,
             data_dir,
@@ -323,7 +326,8 @@ impl App {
             toasts,
             stack,
             clipboard,
-            idle: Idle::limit_from_env().map(Idle::new),
+            idle: Idle::new(Idle::limit_from_env()),
+            lock_settings: Cell::new(lock_settings),
             paused: Cell::new(false),
             revision: Cell::new(u64::MAX),
             passphrase_news_shown: Cell::new(false),
@@ -460,9 +464,7 @@ impl App {
         self.revision.set(u64::MAX);
         self.passphrase_news_shown.set(false);
         self.invalid_notice_shown.set(false);
-        if let Some(idle) = &self.idle {
-            idle.touch();
-        }
+        self.idle.touch();
         self.start_sync();
         self.hold_sleep();
         self.vault.reset();
@@ -475,20 +477,57 @@ impl App {
             .watch
             .borrow()
             .as_ref()
-            .is_some_and(|w| !w.has_session_sources);
-        if quiet && !self.no_lock_sources_shown.replace(true) {
-            self.toast("This desktop doesn’t report suspend or screen lock to Keyshoal, so it locks only after a while without input, or when you choose Lock.");
+            .is_some_and(|w| !w.has_screen_source);
+        if quiet && self.lock_settings().screen && !self.no_lock_sources_shown.replace(true) {
+            self.toast("Keyshoal can’t detect screen locking on this desktop. You can enable another trigger in Vault locking.");
         }
+    }
+
+    pub fn lock_settings(&self) -> LockSettings {
+        self.lock_settings.get()
+    }
+
+    pub fn set_lock_settings(self: &Rc<Self>, settings: LockSettings) -> bool {
+        let previous = self.lock_settings();
+        if previous == settings {
+            return true;
+        }
+        if settings.save(&self.data_dir).is_err() {
+            self.toast("Keyshoal couldn’t save the lock settings.");
+            return false;
+        }
+        self.lock_settings.set(settings);
+        self.idle.touch();
+        if previous.sleep != settings.sleep {
+            if settings.sleep && self.ks.state() == VaultState::Unlocked {
+                self.hold_sleep();
+            } else {
+                self.inhibitors.take();
+            }
+        }
+        true
+    }
+
+    pub fn inactivity_enabled(&self) -> bool {
+        self.idle.limit(self.lock_settings().inactivity).is_some()
+    }
+
+    pub fn inactivity_overridden(&self) -> bool {
+        self.idle.overridden()
     }
 
     /// Holds logind's sleep delay inhibitors while the vault is open.
     fn hold_sleep(self: &Rc<Self>) {
+        if !self.lock_settings().sleep {
+            return;
+        }
         let weak = self.weak();
         let generation = self.generation.get();
         if let Some(watch) = self.watch.borrow().as_ref() {
             watch.inhibit_sleep(move |fds| {
                 if let Some(app) = weak.upgrade()
                     && app.generation.get() == generation
+                    && app.lock_settings().sleep
                     && app.ks.state() == VaultState::Unlocked
                 {
                     app.inhibitors.replace(fds);
@@ -547,9 +586,7 @@ impl App {
             self.forms.clear();
             self.kit.replace(None);
             self.kit_pages.clear();
-            if let Some(idle) = &self.idle {
-                idle.touch();
-            }
+            self.idle.touch();
             self.show_start();
             return;
         }
@@ -609,9 +646,10 @@ impl App {
         if self.locking.get() {
             return;
         }
-        if let Some(idle) = &self.idle
-            && idle.expired_at(crate::clock::boot_now())
-        {
+        if self.idle.expired_at(
+            crate::clock::boot_now(),
+            self.lock_settings().accepts(Trigger::Inactive),
+        ) {
             // Locked or not: an unattended form is cleared too.
             self.lock(Some(Trigger::Inactive));
             return;
@@ -664,7 +702,7 @@ impl App {
     }
 
     fn watch_activity(self: &Rc<Self>) {
-        if let Some(idle) = &self.idle {
+        {
             for controller in [
                 gtk::EventControllerKey::new().upcast::<gtk::EventController>(),
                 gtk::EventControllerMotion::new().upcast(),
@@ -673,7 +711,7 @@ impl App {
                     .upcast(),
             ] {
                 controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-                let idle = idle.clone();
+                let idle = self.idle.clone();
                 match controller.clone().downcast::<gtk::EventControllerKey>() {
                     Ok(key) => {
                         key.connect_key_pressed(move |_, _, _, _| {
@@ -703,7 +741,9 @@ impl App {
         }
         let weak = self.weak();
         self.watch.replace(Some(watch::watch(move |trigger| {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade()
+                && app.lock_settings().accepts(trigger)
+            {
                 app.lock(Some(trigger));
             }
         })));
@@ -738,6 +778,7 @@ impl App {
             action
         };
         add("lock", |app| app.lock(None));
+        add("lock-settings", crate::lock_settings::show);
         add("devices", crate::dialogs::devices);
         add("show-kit", |app| match app.ks.emergency_kit() {
             Ok(kit) => crate::kit::start(app, KitMode::Show, kit),

@@ -13,6 +13,8 @@ mod dialogs;
 #[cfg(target_os = "linux")]
 mod kit;
 #[cfg(target_os = "linux")]
+mod lock_settings;
+#[cfg(target_os = "linux")]
 mod paths;
 #[cfg(target_os = "linux")]
 mod qr;

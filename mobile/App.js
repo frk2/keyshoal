@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
+import { AppState, KeyboardAvoidingView, Platform, StyleSheet, Switch, Text, TextInput, useColorScheme, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -12,7 +12,7 @@ import { android, mono, palette } from './src/theme';
 import { Qr } from './src/qr';
 import { kitDate, printKit, shareKitPdf } from './src/kit';
 
-const IDLE_LOCK_MS = 5 * 60_000;
+const IDLE_LOCK_MS = 60 * 60_000;
 const REVEAL_MS = 20_000;
 const SETUP_QR_MS = 90_000;
 const MIN_PASSPHRASE = 10;
@@ -79,12 +79,15 @@ function Vault() {
   const [logins, setLogins] = useState([]);
   const [sync, setSync] = useState(null);
   const [paused, setPaused] = useState(false);
+  const [lockSettings, setLockSettings] = useState(Keyshoal.lockSettings);
   const [selected, setSelected] = useState(null);
   // Bumped on every lock: the locked and setup screens remount, which drops
   // anything typed into them (recovery key, setup code, passphrases).
   const [epoch, setEpoch] = useState(0);
   const revision = useRef(-1);
   const external = useRef(null);
+  const lastActive = useRef(0);
+  const lockSettingsRef = useRef(lockSettings);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
   const phaseRef = useRef(phase);
@@ -106,6 +109,7 @@ function Vault() {
     generation.current++;
     setEpoch(value => value + 1);
     clearTimeout(idle.current);
+    lastActive.current = 0;
     setRoute(null);
     setKit(null);
     setScan(null);
@@ -118,19 +122,36 @@ function Vault() {
   }, [setError]);
 
   const lock = useCallback(() => {
-    lastActive.current = 0;
     reset();
     setPhase(current => (current === 'unlocked' ? 'locked' : current));
     Keyshoal.lock().catch(() => {});
   }, [reset]);
 
-  // The timer can't count time the app was suspended, so compare the clock as well.
-  const lastActive = useRef(0);
+  // JS timers pause when suspended, so recheck the deadline on foreground.
+  const armIdle = useCallback(() => {
+    clearTimeout(idle.current);
+    if (!lockSettingsRef.current.inactivity || !lastActive.current) return false;
+    const remaining = IDLE_LOCK_MS - (Date.now() - lastActive.current);
+    if (remaining <= 0) {
+      lock();
+      return true;
+    }
+    idle.current = setTimeout(lock, remaining);
+    return false;
+  }, [lock]);
+
   const touch = useCallback(() => {
     lastActive.current = Date.now();
-    clearTimeout(idle.current);
-    idle.current = setTimeout(lock, IDLE_LOCK_MS);
-  }, [lock]);
+    armIdle();
+  }, [armIdle]);
+
+  const updateLockSetting = (name, enabled) => {
+    Keyshoal.setLockSetting(name, enabled);
+    const next = { ...lockSettingsRef.current, [name]: enabled };
+    lockSettingsRef.current = next;
+    setLockSettings(next);
+    touch();
+  };
 
   // Print and share sheets put the app in the background; keep the vault
   // unlocked for them (sync still stops) until the app is back in front, or
@@ -173,27 +194,33 @@ function Vault() {
       setPhase('noVault');
     });
     const change = AppState.addEventListener('change', next => {
-      if (next === 'background' && !external.current) lock();
       if (next === 'active') {
         const sheet = external.current;
         external.current = null;
         if (sheet) Keyshoal.removeKitFiles().catch(() => {});
-        if (lastActive.current && Date.now() - Math.max(lastActive.current, sheet ?? 0) > IDLE_LOCK_MS) lock();
-        else if (sheet && phaseRef.current === 'unlocked') {
-          // Sync stopped while the sheet was in front.
-          touch();
-          if (!pausedRef.current) Keyshoal.syncStart().catch(() => {});
+        if (!armIdle() && phaseRef.current === 'unlocked') {
+          // Native stops sync whenever the app goes into the background.
+          // Check the vault before resuming, in case it locked off-screen.
+          const version = generation.current;
+          Keyshoal.state().then(state => {
+            if (version !== generation.current) return;
+            if (state !== 'unlocked') {
+              reset();
+              setPhase(state);
+            } else if (!pausedRef.current && AppState.currentState === 'active') {
+              Keyshoal.syncStart().catch(() => {});
+            }
+          }).catch(() => {});
         }
       }
     });
-    // The native side locks on its own when the app goes to the background
-    // or the screen turns off; clear every screen that may hold a secret.
+    // Clear every screen that may hold a secret after a native lock.
     const locked = Keyshoal.addLockListener(() => {
       reset();
       setPhase(current => (current === 'unlocked' ? 'locked' : current));
     });
     return () => { change.remove(); locked.remove(); };
-  }, [lock, reset, setError, touch]);
+  }, [armIdle, reset, setError]);
 
   // While unlocked: poll sync status, and reload the list when sync brought changes.
   useEffect(() => {
@@ -276,7 +303,7 @@ function Vault() {
         onPause={async () => { setPaused(true); await Keyshoal.syncStop(); }}
         onResume={async () => { setPaused(false); await Keyshoal.syncStart(); }} />}
       {tab === 'settings' && <Settings run={run} busy={busy} error={error} onLock={lock} setRoute={setRoute}
-        onShowKit={value => showKit(value, 'view')} />}
+        lockSettings={lockSettings} updateLockSetting={updateLockSetting} onShowKit={value => showKit(value, 'view')} />}
       <NavBar current={tab} onChange={next => { setError(''); setTab(next); }} tabs={[
         { key: 'logins', label: 'Logins', glyph: '⚿', badge: conflicts || null },
         { key: 'devices', label: 'Devices', glyph: '⇄' },
@@ -798,10 +825,13 @@ function Devices({ sync, paused, run, busy, error, notify, onPause, onResume, on
   </>;
 }
 
-function Settings({ run, busy, error, onLock, setRoute, onShowKit }) {
+function Settings({ run, busy, error, onLock, setRoute, onShowKit, lockSettings, updateLockSetting }) {
   const [status, setStatus] = useState(null);
   useEffect(() => { Keyshoal.passphraseStatus().then(setStatus, () => {}); }, []);
   const changed = status?.changedAtMs ? new Date(status.changedAtMs).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const lockRow = (name, title) => <Row title={title} trailing={<Switch
+    testID={'lock-on-' + name} accessibilityLabel={title} value={lockSettings[name]}
+    onValueChange={enabled => updateLockSetting(name, enabled)} />} />;
   return <>
     <AppBar title="Settings" large />
     <Page testID="settings-screen">
@@ -821,8 +851,11 @@ function Settings({ run, busy, error, onLock, setRoute, onShowKit }) {
         <Row testID="settings-rotate" title="Rotate recovery key" subtitle="If your kit was lost or seen by someone else" last
           onPress={() => setRoute('rotate')} />
       </Section>
-      <Section title="This device">
-        <Row testID="settings-lock" title="Lock now" subtitle="Keyshoal also locks after 5 minutes idle or in the background" onPress={onLock} last />
+      <Section title="Vault locking" footer={android ? undefined : "Screen lock uses iOS data protection. Turn on “Lock when you leave Keyshoal” to lock every time the app goes into the background."}>
+        {lockRow('screen', android ? 'Lock when the screen turns off' : 'Lock when the screen locks')}
+        {lockRow('background', 'Lock when you leave Keyshoal')}
+        {lockRow('inactivity', 'Lock after 1 hour of inactivity')}
+        <Row testID="settings-lock" title="Lock now" onPress={onLock} last />
       </Section>
       <Body muted style={{ textAlign: 'center' }}>Keyshoal {safe(Keyshoal.coreVersion)} · core on this device</Body>
     </Page>
