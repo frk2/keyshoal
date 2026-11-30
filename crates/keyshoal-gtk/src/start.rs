@@ -25,26 +25,49 @@ fn open_vault() -> Result<(Arc<Keyshoal>, std::path::PathBuf), String> {
         .map_err(|e| e.to_string())
 }
 
-fn start_bridge(ks: &Arc<Keyshoal>) -> Option<crate::bridge::Bridge> {
+/// Starts the Chrome bridge. Each request Chrome sends is recorded in
+/// `activity`, for the Chrome dialog.
+fn start_bridge(
+    ks: &Arc<Keyshoal>,
+    activity: &Arc<crate::chrome::Activity>,
+) -> Result<crate::bridge::Bridge, String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-    let socket = match crate::paths::bridge_socket(runtime.as_deref()) {
-        Ok(socket) => socket,
-        Err(error) => {
-            eprintln!("keyshoal: Chrome bridge off: {error}");
-            return None;
-        }
-    };
-    let ks = ks.clone();
-    match crate::bridge::Bridge::start(
+    let socket = crate::paths::bridge_socket(runtime.as_deref()).map_err(|e| e.to_string())?;
+    let (ks, activity) = (ks.clone(), activity.clone());
+    crate::bridge::Bridge::start(
         &socket,
-        Arc::new(move |request: &str| ks.fill_answer(request.to_owned())),
-    ) {
-        Ok(bridge) => Some(bridge),
-        Err(error) => {
-            eprintln!("keyshoal: Chrome bridge off: {error}");
-            None
+        Arc::new(move |request: &str| {
+            activity.mark();
+            ks.fill_answer(request.to_owned())
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Starts the bridge and retires per-user Chrome registrations that would
+/// hide the package's (see `chrome::retire_old_registrations`).
+fn start_chrome(ks: &Arc<Keyshoal>) -> (crate::chrome::Chrome, Option<crate::bridge::Bridge>) {
+    if let Some(config) = crate::chrome::user_config_home() {
+        for file in crate::chrome::retire_old_registrations(&config) {
+            eprintln!(
+                "keyshoal: removed the old Chrome registration {}; the package registers Keyshoal now.",
+                file.display()
+            );
         }
     }
+    let activity = Arc::new(crate::chrome::Activity::default());
+    let (bridge, bridge_error) = match start_bridge(ks, &activity) {
+        Ok(bridge) => (Some(bridge), None),
+        Err(error) => {
+            eprintln!("keyshoal: Chrome bridge off: {error}");
+            (None, Some(error))
+        }
+    };
+    let chrome = crate::chrome::Chrome {
+        bridge_error,
+        activity,
+    };
+    (chrome, bridge)
 }
 
 fn error_window(application: &adw::Application, message: &str) {
@@ -108,8 +131,8 @@ pub fn main() -> glib::ExitCode {
         }
         match open_vault() {
             Ok((ks, data_dir)) => {
-                let bridge = start_bridge(&ks);
-                let app = crate::app::App::new(application, ks, data_dir);
+                let (chrome, bridge) = start_chrome(&ks);
+                let app = crate::app::App::new(application, ks, data_dir, chrome);
                 app.window.present();
                 s.replace(Some((app, bridge)));
             }

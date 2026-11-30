@@ -1,14 +1,16 @@
 // The Chrome half of the autofill smoke tests: a synthetic HTTPS login page,
-// a disposable Chrome profile with the unpacked extension, the native host
-// registration, and a driver for the real action popup. The GTK test
-// (gtk/chrome_smoke.mjs) and the WinUI test (chrome-smoke-winui.mjs) share it.
+// a disposable Chrome profile with the unpacked extension, a check of the
+// native host registration, and a driver for the real action popup. The
+// WinUI test (chrome-smoke-winui.mjs) uses all of it; the GTK test
+// (gtk/chrome_smoke.mjs) has its own popup driver; both take the extension
+// ID and host manifest from chrome-extension.mjs.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { chromium } from 'playwright';
+import { extensionId, hostManifest } from './chrome-extension.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const windows = process.platform === 'win32';
@@ -60,26 +62,40 @@ export async function fixtureServer(folder) {
 }
 
 /**
- * Registers the packaged native host for the extension and opens Chrome with
- * it. `packagedChrome` is the package's chrome folder (extension, relay and
- * installer), or undefined to use the repository's extension and the relay
- * from `cargo build -p keyshoal-chrome-host` (target/debug).
+ * Opens Chrome with the extension. `packagedChrome` is the package's chrome
+ * folder (extension, relay and host manifest), or undefined to use the
+ * repository's extension and the relay from `cargo build -p
+ * keyshoal-chrome-host` (target/debug).
+ *
+ * On Windows the app registered the relay when it started
+ * (Keyshoal.Core/ChromeSetup.cs): this checks that registration and adds none.
+ * On Linux it registers the relay in the disposable profile, as a developer
+ * would; the GTK test checks the package's system-wide registration.
  */
 export async function openChrome({ folder, env, packagedChrome }) {
   const extension = packagedChrome ? path.join(packagedChrome, 'extension') : path.resolve('extension');
   const hostFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('target', 'debug', name);
-  const installerFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('scripts', name);
   const cdpAction = windows || process.env.KEYSHOAL_TEST_CDP_ACTION === '1';
-  let id = createHash('sha256').update(extension).digest('hex').slice(0, 32)
-    .replace(/[0-9a-f]/g, hex => String.fromCharCode(97 + Number.parseInt(hex, 16)));
-  const dir = path.join(folder, 'packaged-host');
-  mkdirSync(dir, { recursive: true });
+  const id = extensionId(extension);
   const profile = path.join(folder, 'browser');
   let uninstall;
-  if (!windows) {
-    cpSync(hostFile('keyshoal-chrome-host'), path.join(dir, 'keyshoal-chrome-host'));
-    cpSync(installerFile('install-chrome-host.sh'), path.join(dir, 'install-chrome-host.sh'));
-    execFileSync(path.join(dir, 'install-chrome-host.sh'), [id, 'google-chrome-for-testing', profile], { env });
+  if (windows) {
+    assert.ok(packagedChrome, 'The WinUI smoke uses the packaged app, which registers the relay.');
+    const manifest = path.join(packagedChrome, 'com.keyshoal.desktop.json');
+    assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')), hostManifest('keyshoal-chrome-host.exe', id));
+    const key = 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.keyshoal.desktop';
+    const registered = execFileSync('reg.exe', ['query', key, '/ve'], { encoding: 'utf8', windowsHide: true });
+    assert.match(registered, /REG_SZ\s+(.+?)\s*$/m);
+    assert.equal(path.resolve(registered.match(/REG_SZ\s+(.+?)\s*$/m)[1]).toLowerCase(), path.resolve(manifest).toLowerCase(),
+      'Keyshoal did not register its own host manifest with Chrome.');
+    uninstall = () => execFileSync('reg.exe', ['delete', key, '/f'], { windowsHide: true, stdio: 'ignore' });
+  } else {
+    const dir = path.join(folder, 'packaged-host');
+    mkdirSync(dir, { recursive: true });
+    const relay = path.join(dir, 'keyshoal-chrome-host');
+    cpSync(hostFile('keyshoal-chrome-host'), relay);
+    mkdirSync(path.join(profile, 'NativeMessagingHosts'), { recursive: true });
+    writeFileSync(path.join(profile, 'NativeMessagingHosts', 'com.keyshoal.desktop.json'), JSON.stringify(hostManifest(relay, id)));
   }
   const browser = await chromium.launchPersistentContext(profile, {
     channel: 'chromium', headless: false, viewport: { width: 750, height: 535 },
@@ -97,17 +113,9 @@ export async function openChrome({ folder, env, packagedChrome }) {
     const inspect = await browser.newCDPSession(page);
     const browserCDP = cdpAction ? await browser.browser().newBrowserCDPSession() : null;
     if (windows) {
+      // Chrome gave the unpacked extension the ID its key fixes.
       const { extensions } = await browserCDP.send('Extensions.getExtensions');
-      id = extensions.find(candidate => candidate.name === 'Keyshoal')?.id;
-      assert.match(id, /^[a-p]{32}$/);
-      const helper = path.join(dir, 'install-chrome-host.ps1');
-      cpSync(hostFile('keyshoal-chrome-host.exe'), path.join(dir, 'keyshoal-chrome-host.exe'));
-      cpSync(installerFile('install-chrome-host.ps1'), helper);
-      const runInstaller = (...args) => execFileSync(process.env.KEYSHOAL_TEST_POWERSHELL || 'powershell.exe', [
-        '-NoProfile', '-File', helper, '-ManifestDirectory', dir, ...args
-      ], { env, windowsHide: true, timeout: 12000, stdio: 'ignore' });
-      uninstall = () => runInstaller('-Uninstall');
-      runInstaller('-ExtensionId', id);
+      assert.equal(extensions.find(candidate => candidate.name === 'Keyshoal')?.id, id);
     }
     const popupUrl = 'chrome-extension://' + id + '/popup.html';
 

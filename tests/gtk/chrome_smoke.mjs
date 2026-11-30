@@ -5,21 +5,24 @@
 // Run under a private D-Bus session:
 //   dbus-run-session -- node tests/gtk/chrome_smoke.mjs
 // KEYSHOAL_TEST_BINARY: the app (default target/debug/keyshoal).
-// KEYSHOAL_TEST_CHROME_DIR: the packaged chrome folder (extension, relay and
-//   installer), such as /usr/lib/keyshoal/chrome. Without it the test uses
-//   extension/ and builds the relay with cargo
-//   (target/debug/keyshoal-chrome-host).
+// KEYSHOAL_TEST_CHROME_DIR: the installed package's chrome folder
+//   (/usr/lib/keyshoal/chrome). The test then registers nothing: Chrome must
+//   find the relay through the host manifest the package put in
+//   /etc/opt/chrome_for_testing (Playwright's Chromium is Chrome for Testing).
+//   Without it the test uses extension/, builds the relay with cargo
+//   (target/debug/keyshoal-chrome-host) and registers it in the test profile,
+//   as a developer would.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { extensionId, hostManifest } from '../chrome-extension.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
@@ -53,8 +56,8 @@ const flow = (name, fn, ...args) => gtk('call', name, fn, ...args);
 const app = (name, fn, ...args) => gtk('app', name, fn, ...args);
 const find = (name, ...args) => gtk('find', name, undefined, ...args);
 
-let id = createHash('sha256').update(extension).digest('hex').slice(0, 32)
-  .replace(/[0-9a-f]/g, hex => String.fromCharCode(97 + Number.parseInt(hex, 16)));
+// The extension's ID is fixed by the "key" in its manifest.
+const id = extensionId(extension);
 let browser, server;
 try {
   const run = await start('run', { KEYSHOAL_IDLE_LOCK_SECONDS: '0' });
@@ -89,19 +92,25 @@ try {
     server.listen(0, '127.0.0.1', resolve);
   });
 
-  // The relay and its manifest, as the package installs them.
-  const hostDir = path.join(folder, 'host');
-  mkdirSync(hostDir);
   const profile = path.join(folder, 'browser');
   if (packaged) {
-    cpSync(path.join(packaged, 'keyshoal-chrome-host'), path.join(hostDir, 'keyshoal-chrome-host'));
-    cpSync(path.join(packaged, 'install-chrome-host.sh'), path.join(hostDir, 'install-chrome-host.sh'));
+    // What the package installed: nothing is registered by hand.
+    const installed = JSON.parse(readFileSync('/etc/opt/chrome_for_testing/native-messaging-hosts/com.keyshoal.desktop.json', 'utf8'));
+    assert.deepEqual(installed, hostManifest(path.join(packaged, 'keyshoal-chrome-host'), id));
+    for (const dir of ['/etc/opt/chrome', '/etc/chromium']) {
+      assert.deepEqual(JSON.parse(readFileSync(dir + '/native-messaging-hosts/com.keyshoal.desktop.json', 'utf8')), installed, dir);
+    }
+    assert.ok(!existsSync(path.join(profile, 'NativeMessagingHosts')));
   } else {
+    // A developer's checkout: the relay from cargo, registered in this profile.
     execFileSync('cargo', ['build', '--locked', '-p', 'keyshoal-chrome-host'], { cwd: repo, stdio: 'inherit' });
-    cpSync(path.join(repo, 'target', 'debug', 'keyshoal-chrome-host'), path.join(hostDir, 'keyshoal-chrome-host'));
-    cpSync(path.join(repo, 'scripts', 'install-chrome-host.sh'), path.join(hostDir, 'install-chrome-host.sh'));
+    const hostDir = path.join(folder, 'host');
+    mkdirSync(hostDir);
+    const relay = path.join(hostDir, 'keyshoal-chrome-host');
+    cpSync(path.join(repo, 'target', 'debug', 'keyshoal-chrome-host'), relay);
+    mkdirSync(path.join(profile, 'NativeMessagingHosts'), { recursive: true });
+    writeFileSync(path.join(profile, 'NativeMessagingHosts', 'com.keyshoal.desktop.json'), JSON.stringify(hostManifest(relay, id)));
   }
-  execFileSync(path.join(hostDir, 'install-chrome-host.sh'), [id, 'google-chrome-for-testing', profile]);
 
   const port = server.address().port;
   const origin = 'https://127.0.0.1:' + port;
@@ -209,6 +218,19 @@ try {
   assert.equal(await page.getByLabel('Password').getAttribute('type'), 'password');
   await shot('chrome-03-filled-form-masked.png');
   console.log('ok - the GTK app fills an exact HTTPS origin through the Rust relay, without submitting');
+  // The Chrome dialog now says Chrome connected, and the setup steps are gone.
+  await app('run', 'menu', 'Chrome…');
+  await find('run', 'label', undefined, 'Connected · last request at');
+  if (packaged) await find('run', 'label', 'Installed for Google Chrome and Chromium');
+  await app('run', 'gone', 'label', 'Add the extension');
+  // Chrome shares the app's display: move it aside for the screenshot.
+  const { windowId, bounds } = await inspect.send('Browser.getWindowForTarget');
+  await inspect.send('Browser.setWindowBounds', { windowId, bounds: { left: 4000, top: 0 } });
+  await app('run', 'screenshot', 'chrome-dialog-connected');
+  await inspect.send('Browser.setWindowBounds', { windowId, bounds: { left: bounds.left, top: bounds.top } });
+  await app('run', 'click', 'Close');
+  await app('run', 'gone', 'label', null, 'Connected · last request at');
+  console.log('ok - the Chrome dialog shows that Chrome connected');
   popup = await action('https://localhost:' + port + '/', 'No saved login for this exact website.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('04-wrong-origin');

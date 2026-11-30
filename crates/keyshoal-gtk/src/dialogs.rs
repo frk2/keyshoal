@@ -1,5 +1,5 @@
-//! Dialogs: the login editor, confirmations, Devices, Change passphrase,
-//! Rotate recovery key and About.
+//! Dialogs: the login editor, confirmations, Devices, Chrome, Change
+//! passphrase, Rotate recovery key and About.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -375,6 +375,171 @@ pub fn devices(app: &Rc<App>) {
         view.update(app, &status);
     }
     app.devices.replace(Some(view));
+    dialog.present(Some(&app.window));
+}
+
+/// The Chrome dialog's live parts, refreshed each tick while it is open.
+pub struct ChromeView {
+    helper: adw::ActionRow,
+    helper_icon: gtk::Image,
+    /// The browsers the package registered Keyshoal with.
+    browsers: Vec<&'static str>,
+    extension: adw::ActionRow,
+    icon: gtk::Image,
+    /// The steps and the hint after them, hidden once Chrome connected.
+    steps: gtk::Box,
+    /// The last request shown, so a tick changes nothing when nothing new
+    /// came in.
+    shown: std::cell::Cell<Option<Option<u64>>>,
+}
+
+impl ChromeView {
+    pub fn update(&self, app: &App) {
+        let last = app.chrome.activity.last_ms();
+        if self.shown.get() == Some(last) {
+            return;
+        }
+        self.shown.set(Some(last));
+        let (text, connected) = match (&app.chrome.bridge_error, last) {
+            (Some(error), _) => (format!("The Chrome bridge is off: {error}"), false),
+            (None, Some(ms)) => (
+                format!("Connected · last request at {}", widgets::time(ms)),
+                true,
+            ),
+            (None, None) => (
+                "Chrome hasn’t connected since Keyshoal started".to_owned(),
+                false,
+            ),
+        };
+        self.extension.set_subtitle(&text);
+        status_icon(&self.icon, connected, app.chrome.bridge_error.is_some());
+        if !self.browsers.is_empty() {
+            self.helper
+                .set_subtitle(&format!("Installed for {}", self.browsers.join(" and ")));
+            status_icon(&self.helper_icon, true, false);
+        } else if connected {
+            // A build that did not come from the package, registered by hand.
+            self.helper.set_subtitle(
+                "Not from the package: Chrome reached Keyshoal through your own registration.",
+            );
+            status_icon(&self.helper_icon, true, false);
+        } else {
+            self.helper
+                .set_subtitle("Not installed. Reinstall the keyshoal package to connect Chrome.");
+            status_icon(&self.helper_icon, false, true);
+        }
+        // Once Chrome has reached Keyshoal, the steps are done.
+        self.steps.set_visible(!connected);
+    }
+}
+
+fn status_icon(icon: &gtk::Image, ok: bool, failed: bool) {
+    for class in ["success", "warning", "error"] {
+        icon.remove_css_class(class);
+    }
+    let (name, class) = if ok {
+        ("object-select-symbolic", "success")
+    } else if failed {
+        ("dialog-error-symbolic", "error")
+    } else {
+        ("content-loading-symbolic", "warning")
+    };
+    icon.set_icon_name(Some(name));
+    icon.add_css_class(class);
+}
+
+/// A row with a status icon in front.
+fn status_row(title: &str) -> (adw::ActionRow, gtk::Image) {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .use_markup(false)
+        .build();
+    row.set_subtitle_lines(3);
+    let icon = gtk::Image::new();
+    row.add_prefix(&icon);
+    (row, icon)
+}
+
+/// Copies text that is not secret, such as a folder path.
+fn copy_plain(app: &App, text: &str, done: &str) {
+    gtk::prelude::WidgetExt::display(&app.window)
+        .clipboard()
+        .set_text(text);
+    app.toast(done);
+}
+
+/// Chrome…: whether the package registered Keyshoal's helper, whether
+/// Chrome has connected, and the one step left to the user (`chrome.rs`).
+pub fn chrome(app: &Rc<App>) {
+    let (dialog, _, column) = dialog("Chrome", 480);
+
+    let status = widgets::boxed_list();
+    let (helper, helper_icon) = status_row("Keyshoal helper");
+    let browsers = crate::chrome::registered_browsers(std::path::Path::new("/"));
+    let (extension, icon) = status_row("Extension");
+    status.append(&helper);
+    status.append(&extension);
+    column.append(&status);
+
+    let steps = adw::PreferencesGroup::builder()
+        .title("Add the extension")
+        .description("Once per Chrome profile. Skip this if Keyshoal already fills logins there.")
+        .build();
+    let open = adw::ActionRow::builder()
+        .title("1. In Chrome, open chrome://extensions and turn on Developer mode")
+        .use_markup(false)
+        .build();
+    open.set_title_lines(3);
+    let copy_address = widgets::row_button("edit-copy-symbolic", "Copy address");
+    open.add_suffix(&copy_address);
+    let load = adw::ActionRow::builder()
+        .title("2. Choose Load unpacked and select this folder")
+        .subtitle(crate::chrome::EXTENSION_DIR)
+        .use_markup(false)
+        .subtitle_selectable(true)
+        .build();
+    load.set_title_lines(3);
+    let copy_path = widgets::row_button("edit-copy-symbolic", "Copy folder path");
+    load.add_suffix(&copy_path);
+    steps.add(&open);
+    steps.add(&load);
+    let setup = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    setup.append(&steps);
+    setup.append(&widgets::note(
+        "Then open the Keyshoal button in Chrome’s toolbar, or press Alt+Shift+K, on a sign-in page.",
+    ));
+    column.append(&setup);
+
+    let weak = app.weak();
+    copy_address.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            copy_plain(&app, "chrome://extensions", "Address copied");
+        }
+    });
+    let weak = app.weak();
+    copy_path.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            copy_plain(&app, crate::chrome::EXTENSION_DIR, "Folder path copied");
+        }
+    });
+    let weak = app.weak();
+    dialog.connect_closed(move |_| {
+        if let Some(app) = weak.upgrade() {
+            app.chrome_view.replace(None);
+        }
+    });
+
+    let view = ChromeView {
+        helper,
+        helper_icon,
+        browsers,
+        extension,
+        icon,
+        steps: setup,
+        shown: std::cell::Cell::new(None),
+    };
+    view.update(app);
+    app.chrome_view.replace(Some(view));
     dialog.present(Some(&app.window));
 }
 

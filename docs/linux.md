@@ -19,18 +19,19 @@ on older versions). To uninstall, run `sudo apt remove keyshoal`. Your vault sta
 
 - `/usr/bin/keyshoal`, the app.
 - `/usr/share/applications/app.keyshoal.Vault.desktop` and its icons under `/usr/share/icons/hicolor`. The app ID is `app.keyshoal.Vault`.
-- `/usr/lib/keyshoal/chrome/`: the Chrome extension, the native-messaging relay `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`, a small Rust program; its protocol is in [spec.md](spec.md#chrome-native-messaging-relay)), and `install-chrome-host.sh`.
+- `/usr/lib/keyshoal/chrome/`: the Chrome extension and the native-messaging relay `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`, a small Rust program; its protocol is in [spec.md](spec.md#chrome-native-messaging-relay)).
+- `com.keyshoal.desktop.json` in `/etc/opt/chrome/native-messaging-hosts`, `/etc/chromium/native-messaging-hosts` and `/etc/opt/chrome_for_testing/native-messaging-hosts`: the relay registered for the extension's fixed ID with Google Chrome, Chromium and Chrome for Testing, for every user and Chrome profile. They are ordinary package files, not conffiles, so `apt remove` deletes them.
 
 The package depends on `librsvg2-common`, gdk-pixbuf's SVG loader. GTK 4 only recommends it, and without it GTK 4.14 draws the app's SVG icon as a missing-image placeholder.
 
-Every file is owned by root and is not writable by users, and there are no setuid files.
+Every file is owned by root and is not writable by users, and there are no setuid files. The package has no conffiles.
 
 ### Upgrades from the Electron app
 
 Keyshoal on Linux used to be an Electron app on a JavaScript core, installed in `/opt/keyshoal` with the AppArmor profile `/etc/apparmor.d/keyshoal`. It is removed, and it came in two packages. Installing this package over either one:
 
 - removes `/opt/keyshoal`, including the old Chrome extension folder, and unloads the AppArmor profile;
-- prints how to move Chrome over. In `chrome://extensions`, remove the old Keyshoal extension, choose **Load unpacked** with `/usr/lib/keyshoal/chrome/extension`, then run `/usr/lib/keyshoal/chrome/install-chrome-host.sh NEW_EXTENSION_ID`.
+- prints how to move Chrome over. In `chrome://extensions`, remove the old Keyshoal extension and choose **Load unpacked** with `/usr/lib/keyshoal/chrome/extension`. The package registers the relay itself.
 
 What happens to the profile file depends on the old package:
 
@@ -65,9 +66,16 @@ Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which a
 
 ### Chrome extension
 
-1. In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select `/usr/lib/keyshoal/chrome/extension`.
-2. Copy the extension ID and run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing`, and the third is a custom absolute `--user-data-dir`.
-3. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login. Review the form before you submit it.
+The extension's manifest holds a public key (`"key"`), so its ID is `ikoicllklhklhofambnhoemholobnobc` wherever it is loaded from. The package registers the relay for that ID in Chrome's system-wide folders (see [What the package installs](#what-the-package-installs)); Chrome reads them for every user and profile, also with a custom `--user-data-dir`. What is left is loading the extension, and **Chrome…** in the main menu walks you through it:
+
+1. In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select `/usr/lib/keyshoal/chrome/extension` (**Copy folder path** in the Chrome dialog copies it). Do this once per Chrome profile.
+2. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login. Review the form before you submit it.
+
+The Chrome dialog shows whether the package's registration is in place (**Keyshoal helper**: installed for Google Chrome and Chromium) and whether Chrome has reached Keyshoal since it started (**Extension**: connected, with the time of the last request). The app cannot see Chrome's extension list, so "connected" means a request arrived. Once one has, the steps are hidden.
+
+**Upgrading from a build with `install-chrome-host.sh`.** That script wrote a per-user registration, such as `~/.config/google-chrome/NativeMessagingHosts/com.keyshoal.desktop.json`, for the extension's old path-based ID. Chrome reads a per-user registration before the system-wide one, so it would keep Chrome out. Keyshoal removes it when it starts, but only when it is a small regular file of yours for `com.keyshoal.desktop` that names the packaged relay (`/usr/lib/keyshoal/chrome/keyshoal-chrome-host`, or the Electron app's `/opt/keyshoal/...`); a registration for any other relay, such as your own build, stays. In `chrome://extensions`, remove the old Keyshoal extension and load it again: its ID changed.
+
+For development, register your own relay per user: write a host manifest naming `target/debug/keyshoal-chrome-host` and `chrome-extension://ikoicllklhklhofambnhoemholobnobc/` to `~/.config/google-chrome/NativeMessagingHosts/com.keyshoal.desktop.json` (`tests/gtk/chrome_smoke.mjs` does the same in its test profile).
 
 For each message, Chrome starts the relay, which passes it to the app's socket and the reply back; the app answers with the Rust core's fill rules. Without the app, the relay answers that Keyshoal is not running. The relay connects only when the socket's folder is private to you and the app on the other end runs as you.
 

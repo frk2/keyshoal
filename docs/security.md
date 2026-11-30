@@ -6,7 +6,7 @@ Every app (GTK on Ubuntu, WinUI on Windows, Expo on iOS and Android) uses the Ru
 
 ## Chrome boundary
 
-The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` with no broad host permission or persistent browser password cache. Chrome starts the native host only for the extension ID in the locally installed host manifest.
+The Manifest V3 extension uses `activeTab`, `scripting` and `nativeMessaging` with no broad host permission or persistent browser password cache. Chrome starts the native host only for the extension ID in the locally installed host manifest. That ID is fixed by the public key in the extension's manifest, so the Linux package and the Windows app register the host themselves. A fixed ID is no easier to imitate than the path-based one it replaced: either way, loading a look-alike unpacked extension takes the same user turning on Developer mode, which is same-user malware, outside the trust model below.
 
 The host is `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`), one small Rust program for Linux and Windows. It relays one framed request to the running app and the reply back, and never parses, logs or keeps either; it reads no vault file. Its protocol, limits and checks are in [spec.md](spec.md), “Chrome native-messaging relay”. Its only `unsafe` code is the Win32 calls in `src/windows/sys.rs`; the rest, and the whole Linux build, has `#![forbid(unsafe_code)]`.
 
