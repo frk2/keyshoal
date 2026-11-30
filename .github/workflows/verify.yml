@@ -240,8 +240,14 @@ jobs:
         run: bash mobile/tests/ios/boot-simulator.sh
       - name: Apple's QR reader gets the exact setup code from the Linux app's QR
         run: |
+          # The fixture is the spec's public test vault, so its code can be logged.
           read=$(swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png)
-          test "$read" = "$(cat tests/fixtures/linux-setup-qr.txt)"
+          expected=$(cat tests/fixtures/linux-setup-qr.txt)
+          if [ "$read" != "$expected" ]; then
+            printf 'Vision read (%s characters):\n%s\nExpected (%s characters):\n%s\n' \
+              "${#read}" "$read" "${#expected}" "$expected" >&2
+            exit 1
+          fi
           echo "Read ${#read} characters, identical to the setup code."
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
