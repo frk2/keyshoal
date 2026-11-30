@@ -226,6 +226,29 @@ jobs:
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: error
 
+  # Apple Vision reads the Linux fixture on the host, without booting an iPhone.
+  ios-qr:
+    needs: changes
+    if: needs.changes.outputs.ios_simulator == 'true'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Apple's QR reader gets the exact setup code from the Linux app's QR
+        run: |
+          # The fixture is the spec's public test vault, so its code can be logged.
+          swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png "$RUNNER_TEMP/qr.txt"
+          read=$(cat "$RUNNER_TEMP/qr.txt")
+          expected=$(cat tests/fixtures/linux-setup-qr.txt)
+          if [ "$read" != "$expected" ]; then
+            printf 'Vision read (%s characters):\n%s\nExpected (%s characters):\n%s\n' \
+              "${#read}" "$read" "${#expected}" "$expected" >&2
+            exit 1
+          fi
+          echo "Read ${#read} characters, identical to the setup code."
+
   ios-simulator:
     needs: changes
     if: needs.changes.outputs.run_mobile_ui == 'true' && needs.changes.outputs.ios_simulator == 'true'
@@ -240,18 +263,6 @@ jobs:
       # Its first-boot data migration takes minutes; it runs during the build.
       - name: Start booting the iOS Simulator for the smoke test
         run: bash mobile/tests/ios/boot-simulator.sh
-      - name: Apple's QR reader gets the exact setup code from the Linux app's QR
-        run: |
-          # The fixture is the spec's public test vault, so its code can be logged.
-          swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png "$RUNNER_TEMP/qr.txt"
-          read=$(cat "$RUNNER_TEMP/qr.txt")
-          expected=$(cat tests/fixtures/linux-setup-qr.txt)
-          if [ "$read" != "$expected" ]; then
-            printf 'Vision read (%s characters):\n%s\nExpected (%s characters):\n%s\n' \
-              "${#read}" "$read" "${#expected}" "$expected" >&2
-            exit 1
-          fi
-          echo "Read ${#read} characters, identical to the setup code."
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22.22.1'
