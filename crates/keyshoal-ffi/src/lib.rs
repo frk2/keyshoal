@@ -26,6 +26,8 @@ use keyshoal_core::{
 use zeroize::Zeroizing;
 
 mod files;
+#[cfg(test)]
+mod kdf_tests;
 use files::Files;
 
 uniffi::setup_scaffolding!();
@@ -374,6 +376,8 @@ fn fields(login: LoginInput) -> LoginFields {
 #[derive(uniffi::Object)]
 pub struct Keyshoal {
     inner: Arc<Mutex<Inner>>,
+    #[cfg(test)]
+    kdf_pause: Mutex<Option<kdf_tests::KdfPause>>,
     #[cfg(feature = "lan")]
     lan: Mutex<Option<keyshoal_net::Lan>>,
     /// The app called `lan_start` and not `lan_stop`.
@@ -515,6 +519,8 @@ impl Keyshoal {
                 lan_generation: 0,
                 lan_neighbors: 0,
             })),
+            #[cfg(test)]
+            kdf_pause: Mutex::new(None),
             #[cfg(feature = "lan")]
             lan: Mutex::new(None),
             #[cfg(feature = "lan")]
@@ -554,6 +560,8 @@ impl Keyshoal {
         };
         // The KDF runs without the lock, so state(), lock() and sync_status()
         // answer at once meanwhile.
+        #[cfg(test)]
+        self.pause_before_kdf();
         let session = keyring::create(&mut OsRandom, &passphrase, &vault_name, now_ms())?;
         let mut inner = self.lock_inner();
         inner.still(epoch)?;
@@ -589,6 +597,8 @@ impl Keyshoal {
             };
             (store, keys, inner.epoch)
         };
+        #[cfg(test)]
+        self.pause_before_kdf();
         let mut session = keyring::unlock(&store, &keys, &passphrase)?;
         let adopted = session.reconcile();
         let mut inner = self.lock_inner();
@@ -705,6 +715,8 @@ impl Keyshoal {
             let epoch = inner.epoch;
             (inner.session()?.clone(), epoch)
         };
+        #[cfg(test)]
+        self.pause_before_kdf();
         snapshot.check_passphrase(&current)?;
         // A newer passphrase value can arrive by sync during the KDF; then the
         // change is sealed again after it, so it still replaces every value.

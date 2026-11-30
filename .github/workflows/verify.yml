@@ -3,16 +3,60 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Full verification or just the Linux package and tests
+        type: choice
+        options: [all, linux-gtk]
+        default: all
 permissions:
   contents: read
 concurrency:
-  group: keyshoal-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: true
+  # A new PR revision includes the PR's entire diff. Main pushes only check
+  # their own changes, so they must not cancel one another.
+  group: keyshoal-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.select.outputs.android }}
+      ios_bundle: ${{ steps.select.outputs.ios_bundle }}
+      ios_simulator: ${{ steps.select.outputs.ios_simulator }}
+      linux_gtk: ${{ steps.select.outputs.linux_gtk }}
+      rust: ${{ steps.select.outputs.rust }}
+      rust_apple: ${{ steps.select.outputs.rust_apple }}
+      rust_windows: ${{ steps.select.outputs.rust_windows }}
+      vectors: ${{ steps.select.outputs.vectors }}
+      windows_winui: ${{ steps.select.outputs.windows_winui }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 -B -m unittest discover -s .github/ci
+      - name: Select the verification jobs
+        id: select
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          MANUAL_TARGET: ${{ inputs.target }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            # Checkout builds the PR merge commit. Its first parent is the base.
+            pull_request) python3 .github/ci/affected.py HEAD^1 HEAD ;;
+            push) python3 .github/ci/affected.py "$PUSH_BEFORE" HEAD ;;
+            workflow_dispatch) python3 .github/ci/affected.py "$MANUAL_TARGET" ;;
+            *) python3 .github/ci/affected.py all ;;
+          esac >> "$GITHUB_OUTPUT"
+
   # The JavaScript that is left: the independent check of the spec's test
   # vectors (its own pinned @noble packages), and the Expo app's JS bundle.
   js:
+    needs: changes
+    if: needs.changes.outputs.vectors == 'true' || needs.changes.outputs.ios_bundle == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -27,19 +71,23 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Check the spec's test vectors with an independent JS implementation
+        if: needs.changes.outputs.vectors == 'true'
         run: |
           set -o pipefail
           mkdir -p build/js-evidence
           npm run --silent check:vectors | tee build/js-evidence/js-vectors.log
       - run: npm run export:ios
+        if: needs.changes.outputs.ios_bundle == 'true'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: ${{ !cancelled() && needs.changes.outputs.vectors == 'true' }}
         with:
           name: js-evidence
           path: build/js-evidence
           if-no-files-found: error
 
   linux-gtk:
+    needs: changes
+    if: needs.changes.outputs.linux_gtk == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -174,6 +222,8 @@ jobs:
           if-no-files-found: error
 
   ios-simulator:
+    needs: changes
+    if: needs.changes.outputs.ios_simulator == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -242,14 +292,14 @@ jobs:
           if-no-files-found: warn
 
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       EXPO_NO_TELEMETRY: '1'
       CARGO_TERM_COLOR: never
-      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/android-evidence
       NDK_VERSION: 27.1.12297006
-      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -268,14 +318,12 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install the NDK, platform and emulator
+      - name: Install the NDK and platform
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmdline-tools;latest" "ndk;$NDK_VERSION" "platforms;android-37.0" \
-            "build-tools;37.0.0" emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+            "build-tools;37.0.0" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: npm ci
       - name: Build the Rust core for arm64-v8a and x86_64, and its Kotlin bindings
         run: npm -w @keyshoal/mobile run rust:android
@@ -295,45 +343,6 @@ jobs:
         run: |
           ./gradlew assembleRelease -PkeyshoalAllowScreenshots=true --console=plain --no-daemon
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/keyshoal-android-screenshots.apk"
-      - name: Start two emulators
-        env:
-          KEYSHOAL_EMULATOR_LOGS: ${{ runner.temp }}
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          sh mobile/tests/android-emulators.sh "$RUNNER_TEMP/keyshoal-android-screenshots.apk" 2 "$SYSTEM_IMAGE"
-      - name: Smoke test on one emulator
-        run: |
-          set -o pipefail
-          mkdir -p "$KEYSHOAL_EVIDENCE"
-          node mobile/tests/android-smoke.mjs emulator-5554 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-smoke.log"
-      - name: Sync test between two emulators
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          mkdir -p "$KEYSHOAL_EVIDENCE"
-          node mobile/tests/android-sync.mjs emulator-5554 emulator-5556 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-sync.log"
-      - name: Check the screenshots
-        if: ${{ !cancelled() }}
-        run: |
-          node mobile/tests/check-screens.mjs "$KEYSHOAL_EVIDENCE" \
-            android-01-welcome android-02-create android-03-kit android-03b-kit-after-lock android-04-check android-05-vault-empty \
-            android-06-detail android-07-detail-revealed android-08-list android-09-devices android-10-unlock \
-            android-11-unlock-wrong android-12-settings android-13-change-passphrase android-14-forgot \
-            android-15-recovered android-16-kit-again android-17-locked-after-screen-off android-18-delete android-19-deleted \
-            sync-b-01-join sync-b-02-synced-list sync-a-03-devices-synced sync-a-04-paused sync-b-05-conflict-list \
-            sync-a-06-conflict-chooser sync-a-07-resolved sync-b-08-converged sync-b-09-passphrase-synced sync-a-10-list-from-b
-      - name: The shipped APK keeps FLAG_SECURE (its screen captures blank)
-        if: ${{ !cancelled() }}
-        run: |
-          adb -s emulator-5554 install -r dist/keyshoal-android.apk
-          adb -s emulator-5554 shell pm clear app.keyshoal.vault
-          adb -s emulator-5554 shell am start -W -n app.keyshoal.vault/.MainActivity
-          sleep 5
-          adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/protected.png"
-          node mobile/tests/check-screens.mjs --blank "$RUNNER_TEMP" protected
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: keyshoal-android
@@ -341,14 +350,116 @@ jobs:
             dist/keyshoal-android.apk
             dist/SHA256SUMS
           if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-test-only-screenshots-apk
+          path: ${{ runner.temp }}/keyshoal-android-screenshots.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  android-ui:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: smoke
+            emulators: 1
+          - suite: sync
+            emulators: 2
+    env:
+      KEYSHOAL_EVIDENCE: ${{ github.workspace }}/build/android-evidence
+      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci --ignore-scripts
+      - name: Install the Android emulator and system image
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" emulator platform-tools "$SYSTEM_IMAGE" > /dev/null
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-test-only-screenshots-apk
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.suite == 'smoke'
+        with:
+          name: keyshoal-android
+          path: dist
+      - name: Start the emulators
+        id: emulators
+        env:
+          KEYSHOAL_EMULATOR_LOGS: ${{ runner.temp }}
+          EMULATOR_COUNT: ${{ matrix.emulators }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sh mobile/tests/android-emulators.sh "$RUNNER_TEMP/keyshoal-android-screenshots.apk" "$EMULATOR_COUNT" "$SYSTEM_IMAGE"
+      - name: Smoke test on one emulator
+        if: matrix.suite == 'smoke'
+        run: |
+          set -o pipefail
+          mkdir -p "$KEYSHOAL_EVIDENCE"
+          node mobile/tests/android-smoke.mjs emulator-5554 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-smoke.log"
+      - name: Sync test between two emulators
+        if: matrix.suite == 'sync'
+        run: |
+          set -o pipefail
+          mkdir -p "$KEYSHOAL_EVIDENCE"
+          node mobile/tests/android-sync.mjs emulator-5554 emulator-5556 2>&1 | tee "$KEYSHOAL_EVIDENCE/android-sync.log"
+      - name: Check the smoke screenshots
+        if: ${{ !cancelled() && matrix.suite == 'smoke' && steps.emulators.outcome == 'success' }}
+        run: |
+          node mobile/tests/check-screens.mjs "$KEYSHOAL_EVIDENCE" \
+            android-01-welcome android-02-create android-03-kit android-03b-kit-after-lock android-04-check android-05-vault-empty \
+            android-06-detail android-07-detail-revealed android-08-list android-09-devices android-10-unlock \
+            android-11-unlock-wrong android-12-settings android-13-change-passphrase android-14-forgot \
+            android-15-recovered android-16-kit-again android-17-locked-after-screen-off android-18-delete android-19-deleted
+      - name: Check the sync screenshots
+        if: ${{ !cancelled() && matrix.suite == 'sync' && steps.emulators.outcome == 'success' }}
+        run: |
+          node mobile/tests/check-screens.mjs "$KEYSHOAL_EVIDENCE" \
+            sync-b-01-join sync-b-02-synced-list sync-a-03-devices-synced sync-a-04-paused sync-b-05-conflict-list \
+            sync-a-06-conflict-chooser sync-a-07-resolved sync-b-08-converged sync-b-09-passphrase-synced sync-a-10-list-from-b
+      - name: The shipped APK keeps FLAG_SECURE (its screen captures blank)
+        if: ${{ !cancelled() && matrix.suite == 'smoke' && steps.emulators.outcome == 'success' }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          adb -s emulator-5554 install -r dist/keyshoal-android.apk
+          adb -s emulator-5554 shell pm clear app.keyshoal.vault
+          adb -s emulator-5554 shell am start -W -n app.keyshoal.vault/.MainActivity
+          sleep 5
+          adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/protected.png"
+          node mobile/tests/check-screens.mjs --blank "$RUNNER_TEMP" protected
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: keyshoal-android-evidence
+          name: keyshoal-android-${{ matrix.suite }}-evidence
           path: ${{ env.KEYSHOAL_EVIDENCE }}
           if-no-files-found: warn
 
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -431,6 +542,8 @@ jobs:
           if-no-files-found: error
 
   rust-windows:
+    needs: changes
+    if: needs.changes.outputs.rust_windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -466,6 +579,8 @@ jobs:
           if-no-files-found: error
 
   rust-apple:
+    needs: changes
+    if: needs.changes.outputs.rust_apple == 'true'
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -506,6 +621,8 @@ jobs:
           if-no-files-found: error
 
   windows-winui:
+    needs: changes
+    if: needs.changes.outputs.windows_winui == 'true'
     runs-on: windows-2025
     timeout-minutes: 50
     env:
