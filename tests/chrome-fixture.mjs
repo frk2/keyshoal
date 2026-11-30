@@ -96,7 +96,7 @@ function fixtureHtml(url) {
     case '/two-forms': return fixturePage('Keyshoal Chrome fixture', 'Two forms that each ask for an email.',
       `<form id="news" method="post" action="/subscribed"><label>Newsletter email<input name="email" type="email"></label><button type="submit">Subscribe</button></form>
       <form id="support" method="post" action="/subscribed"><label>Support email<input name="email" type="email"></label><button type="submit">Send</button></form>`);
-    case '/join': return fixturePage('Keyshoal Chrome fixture', 'Create an account with your name.',
+    case '/join-named': return fixturePage('Keyshoal Chrome fixture', 'Create an account with your name.',
       `<form method="post" action="/signup-done">
       <label>First name<input name="first" autocomplete="given-name" type="text"></label>
       <label>Last name<input name="last" autocomplete="family-name" type="text"></label>
@@ -105,6 +105,26 @@ function fixtureHtml(url) {
       <label>Password<input name="new" autocomplete="new-password" type="password"></label>
       <label>Confirm password<input name="confirm" autocomplete="new-password" type="password"></label>
       <button type="submit">Create account</button></form>`);
+    // Sign-up forms without autocomplete="new-password", as many sites have:
+    // one password field under a "Create account" button, and a password
+    // with its confirmation.
+    case '/join': return fixturePage('Keyshoal Chrome fixture', 'Join. This form marks no field as a new password.',
+      `<form method="post" action="/signup-done">
+      <label>Email<input name="email" type="email"></label>
+      <label>Password<input name="password" type="password"></label>
+      <button type="submit">Create account</button></form>`);
+    case '/register-plain': return fixturePage('Keyshoal Chrome fixture', 'Register. This form marks no field as a new password.',
+      `<form method="post" action="/signup-done">
+      <label>Username<input name="user" type="text"></label>
+      <label>Password<input name="pw" type="password"></label>
+      <label>Repeat password<input name="pw2" type="password"></label>
+      <button type="submit">Continue</button></form>`);
+    // A sign-in form that marks nothing: no icon, no sign-up offer.
+    case '/login-plain': return fixturePage('Keyshoal Chrome fixture', 'Sign in. This form marks nothing.',
+      `<form method="post" action="/submit">
+      <label>Username<input name="login" type="text"></label>
+      <label>Password<input name="pass" type="password"></label>
+      <button type="submit">Log in</button></form>`);
     default: return signin('/submit', 'current-password');
   }
 }
@@ -292,7 +312,7 @@ export async function openChrome({ folder, env, packagedChrome, cdp = false, reg
         return chrome.action.getBadgeText({ tabId: tab.id });
       });
     }
-    return { browser, page, inspect, action, badge, uninstall };
+    return { browser, page, inspect, action, badge, uninstall, id };
   } catch (error) {
     try { uninstall?.(); } finally { await browser.close(); }
     throw error;
@@ -455,6 +475,70 @@ export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' })
   popup = await action(other + '/signup', 'This page has a sign-up form.');
   await popup.close();
   console.log('ok - a second login with the same username is refused, and "Let Chrome save logins" turns saving off and on');
+
+  // 9. Sign-up forms that mark no field as a new password are found too;
+  // a sign-in form that marks nothing is not.
+  for (const pathname of ['/join', '/register-plain']) {
+    popup = await action(other + pathname, 'This page has a sign-up form.');
+    if (pathname === '/join') await popup.screenshot(prefix + '25-unmarked-signup-offer');
+    await popup.close();
+  }
+  popup = await action(other + '/login-plain', 'Choose a login. Keyshoal fills it and signs in.');
+  assert.equal(await popup.addShown(), false);
+  await popup.close();
+  console.log('ok - the popup offers a generated login on sign-up forms without autocomplete="new-password", and not on a plain sign-in form');
+
+  // 10. The icon in a sign-up form's password field. The spot where it sits:
+  const iconSpot = async label => {
+    const box = await page.getByLabel(label, { exact: true }).boundingBox();
+    return { x: box.x + box.width - 16, y: box.y + box.height / 2 };
+  };
+  const hit = ({ x, y }) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.localName, [x, y]);
+  const menu = () => page.frames().find(frame => frame.url() === `chrome-extension://${chrome.id}/menu.html`);
+  await page.goto(other + '/login-plain');
+  await delay(700);
+  assert.equal(await hit(await iconSpot('Password')), 'input', 'A sign-in form got the Keyshoal icon.');
+  await page.goto(other + '/register-plain');
+  await poll(async () => await hit(await iconSpot('Password')) === 'keyshoal-inline', 'The sign-up form has no Keyshoal icon.');
+  assert.equal(await hit(await iconSpot('Repeat password')), 'keyshoal-inline');
+  // A click the page makes up opens nothing.
+  const spot = await iconSpot('Password');
+  await page.evaluate(([x, y]) => document.elementFromPoint(x, y).click(), [spot.x, spot.y]);
+  await delay(500);
+  assert.equal(menu(), undefined, 'A click made by the page opened the menu.');
+  await page.getByLabel('Username').fill('inline-user');
+  await page.mouse.click(spot.x, spot.y);
+  let frame = await poll(() => menu(), 'The icon did not open the Keyshoal menu.');
+  await frame.getByText('Generate, save and fill').waitFor();
+  assert.equal(await frame.getByLabel('Username or email').inputValue(), 'inline-user');
+  await delay(800);
+  await shot('26-inline-menu');
+  // A page that fades the menu does not get the click.
+  await page.evaluate(() => { document.documentElement.style.opacity = '0.9'; });
+  await delay(600);
+  await frame.getByText('Generate, save and fill').click();
+  await frame.getByText('can’t be seen clearly').waitFor();
+  assert.equal(await page.getByLabel('Password', { exact: true }).inputValue(), '');
+  await page.evaluate(() => { document.documentElement.style.opacity = ''; });
+  await delay(800);
+  await frame.getByText('Generate, save and fill').click();
+  await frame.getByText('and filled the form').waitFor();
+  await shot('27-inline-saved-and-filled');
+  const inlinePassword = await page.getByLabel('Password', { exact: true }).inputValue();
+  assert.equal(inlinePassword.length, 28);
+  assert.equal(await page.getByLabel('Repeat password').inputValue(), inlinePassword);
+  assert.equal(await page.getByLabel('Username').inputValue(), 'inline-user');
+  await delay(500);
+  assert.equal(submissions.length, signedIn + 1, 'The in-page menu submitted a sign-up form.');
+  const host = new URL(other).hostname;
+  await desktop.notice(`Chrome added “${host}”.`);
+  assert.ok((await desktop.titles()).includes(host));
+  // The menu's job is used once: a menu the page loads itself gets none.
+  await page.evaluate(url => { const fake = document.createElement('iframe'); fake.src = url; document.body.append(fake); },
+    `chrome-extension://${chrome.id}/menu.html`);
+  frame = await poll(() => page.frames().find(f => f.url() === `chrome-extension://${chrome.id}/menu.html` && f !== frame), 'The page could not load the menu.');
+  await frame.getByText('This Keyshoal menu has expired.').waitFor();
+  console.log('ok - the icon in a sign-up field opens the Keyshoal menu only on a real click; the menu refuses while faded, then generates, saves and fills without submitting; a menu the page loads itself can do nothing');
 }
 
 /**
@@ -508,7 +592,7 @@ export async function identityFlows({ chrome, server, desktop, prefix = '' }) {
 
   // 3. A sign-up form: the email is the suggested username, and the form's
   // name and email fields are filled with the new login.
-  popup = await action(origin + '/join', 'No saved login. This page has a sign-up form.');
+  popup = await action(origin + '/join-named', 'No saved login. This page has a sign-up form.');
   assert.equal(await popup.evaluate('document.querySelector("#username").value'), 'sam@example.test');
   assert.equal(await popup.evaluate('document.querySelector("#also").textContent'), 'Also fills this form’s First name, Last name and Email.');
   await popup.screenshot(prefix + '32-signup-with-identity');

@@ -123,7 +123,7 @@ try {
   });
   await identityFlows({
     chrome, server, prefix: 'winui-', desktop: {
-      setIdentity: (given, family, email) => app.drive('identity', given, family, email, ...(evidence ? ['chrome-winui-25-identity-settings.png'] : [])),
+      setIdentity: (given, family, email) => app.drive('identity', given, family, email, ...(evidence ? ['chrome-winui-34-identity-settings.png'] : [])),
       notice: text => app.drive('wait-notice', text)
     }
   });
