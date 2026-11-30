@@ -563,10 +563,30 @@ on that origin.
   `identifier` step, or the one `username` field, is filled and submitted;
   the extension then waits up to 10 s in the same document for the sign-in
   step. After a full page load the user opens the popup again.
-- **Sign-up form.** One form with one or two `new-password` fields and no
-  other password field. The popup offers *Create, save and fill*, sends
-  `create` without a password, then fills the username and both password
-  fields. It never submits a sign-up form.
+- **Sign-up form.** The one form that posts to this origin whose password
+  fields take a new password: one or two `new-password` fields and no other
+  password field; or, when none is marked, two password fields (the password
+  and its confirmation) that are not marked `current-password` or
+  `one-time-code` and whose `id`, `name`, `class` do not say `current` or
+  `old`; or one such field when the form says it signs up. It says so when
+  the field's attributes say `new`, `confirm`, `regist`, `signup` or
+  `create`; else when its submit buttons say sign up, register, create
+  account, join, get started or enrol, unless they say sign in, log in, log
+  on, forgot or reset; else when it has a name, birthday or phone field;
+  else by the same words in the form's attributes and the page's path, then
+  the page's title, with sign-in words winning. The popup offers *Create,
+  save and fill*, sends `create` without a password, then fills the username
+  and the password fields. It never submits a sign-up form.
+- **In-page icon.** A content script (`extension/inline.js`, top frame of
+  HTTPS pages) puts an icon in the password fields of the sign-up form. A
+  trusted click on it opens `menu.html` in an iframe next to the field; the
+  worker records the job for that tab and document, and the first menu frame
+  claims it. The menu takes a click only after IntersectionObserver v2 has
+  reported it fully visible for 500 ms. *Generate, save and fill* sends
+  `create` without a password (title: the host name without `www.`), then
+  fills that document's sign-up form as above. It never submits. The job is
+  used once and expires after two minutes; scrolling or resizing closes the
+  menu.
 - **Typed login.** When the origin has no login with that username and the
   sign-in form holds a typed password, the popup offers *Save to Keyshoal*
   (`create` with the password and the step). When it has one, the popup

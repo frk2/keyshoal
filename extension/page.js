@@ -118,14 +118,46 @@ globalThis.keyshoalPage ??= (() => {
   const learned = step => step.matched || !step.submit ? null :
     { username: describe(step.username), password: describe(step.password), submit: describe(step.submit) };
 
-  // The sign-up form: one form with one or two new-password fields (the
-  // second is the confirmation) and no current-password field.
+  // Words that say what a form is for, in its buttons, its attributes, the
+  // password field's attributes, the page's path or its title.
+  const SIGNUP = /sign[\s_-]?up|regist|create[\s_-]?(?:an?[\s_-]?|your[\s_-]?|new[\s_-]?)?account|join|get[\s_-]?started|enrol/i;
+  const SIGNIN = /sign[\s_-]?in|log[\s_-]?in|log[\s_-]?on|forgot|reset/i;
+  const attributes = element => ['id', 'name', 'action', 'class'].map(name => element.getAttribute(name) ?? '').join(' ');
+  // One unmarked password field is a sign-up form only when the form says
+  // so; signs of a sign-in form win.
+  function looksLikeSignup(form, field) {
+    if (/new|confirm|regist|sign[\s_-]?up|create/i.test(attributes(field))) return true;
+    const buttons = submitButtons(form).map(label).join(' ');
+    if (SIGNIN.test(buttons)) return false;
+    if (SIGNUP.test(buttons)) return true;
+    if ([...form.elements].some(element => ['given-name', 'family-name', 'name', 'bday', 'tel', 'new-username']
+      .some(token => has(element, token)))) return true;
+    const where = attributes(form) + ' ' + location.pathname;
+    if (SIGNIN.test(where)) return false;
+    if (SIGNUP.test(where)) return true;
+    return SIGNUP.test(document.title) && !SIGNIN.test(document.title);
+  }
+  // The password fields of `form` that take the new password: its
+  // new-password fields, or, when none is marked, its one or two unmarked
+  // password fields. Null when the form is not a sign-up form.
+  function signupPasswords(form, all) {
+    const mine = all.filter(field => field.form === form);
+    const fresh = mine.filter(field => has(field, 'new-password'));
+    if (fresh.length) return fresh.length <= 2 && fresh.length === mine.length ? fresh : null;
+    if (mine.some(field => tokens(field).some(token => ['current-password', 'one-time-code'].includes(token)))) return null;
+    if (mine.some(field => /current|old/i.test(attributes(field)))) return null;
+    if (mine.length === 2) return mine;
+    return mine.length === 1 && looksLikeSignup(form, mine[0]) ? mine : null;
+  }
+
+  // The sign-up form: the one form whose password fields take a new password
+  // (see signupPasswords) and that posts to this origin.
   function signup() {
     const all = passwords();
-    const fresh = all.filter(field => has(field, 'new-password'));
-    const form = fresh[0]?.form;
-    if (!form || fresh.some(field => field.form !== form) || fresh.length > 2 || !sameOrigin(form)) return null;
-    if (all.some(field => field.form === form && !fresh.includes(field))) return null;
+    const forms = [...new Set(all.map(field => field.form).filter(Boolean))].filter(sameOrigin);
+    const found = forms.map(form => ({ form, passwords: signupPasswords(form, all) })).filter(item => item.passwords);
+    if (found.length !== 1) return null;
+    const { form, passwords: fresh } = found[0];
     const fields = [...form.elements].filter(textual);
     const pick = list => list.length === 1 ? list[0] : null;
     const username = pick(fields.filter(field => has(field, 'username'))) ?? pick(fields.filter(field => has(field, 'email'))) ??
@@ -147,6 +179,13 @@ globalThis.keyshoalPage ??= (() => {
   }
 
   return {
+    /** The password fields of the page's sign-up form, for the in-page icon, and its username field. */
+    signupFields(origin) {
+      if (!here(origin)) return null;
+      const form = signup();
+      return form ? { passwords: form.passwords, username: form.username } : null;
+    },
+
     /** What the popup can offer on this page. Reads no password. */
     inspect(origin) {
       if (!here(origin)) return null;
