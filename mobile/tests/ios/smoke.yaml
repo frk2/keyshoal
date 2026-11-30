@@ -107,12 +107,17 @@ env:
     timeout: 30000
 - tapOn:
     text: "Type groups .*"
-- tapOn:
-    id: check-finish
-- extendedWaitUntil:
-    visible:
-      id: logins-empty
-    timeout: 10000
+# A tap here once left Finish pressed with no release in a soak run, and the
+# vault never opened; tap it once more if the vault does not open.
+- retry:
+    maxRetries: 1
+    commands:
+      - tapOn:
+          id: check-finish
+      - extendedWaitUntil:
+          visible:
+            id: logins-empty
+          timeout: 10000
 - takeScreenshot: ios-07-vault-empty
 
 # --- A login, its detail and reveal ------------------------------------------
