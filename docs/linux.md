@@ -11,7 +11,9 @@ sha256sum --check --ignore-missing SHA256SUMS
 sudo apt install ./keyshoal_0.3.0_amd64.deb
 ```
 
-Open **Keyshoal** from the app menu or run `keyshoal`. To uninstall, run `sudo apt remove keyshoal`. Your vault stays.
+Open **Keyshoal** from the app grid or run `keyshoal`. To pin it, right-click
+its icon in the Ubuntu dock and choose **Pin to Dock** (or **Add to Favorites**
+on older versions). To uninstall, run `sudo apt remove keyshoal`. Your vault stays.
 
 ### What the package installs
 
@@ -81,6 +83,25 @@ cargo test -p keyshoal-chrome-host            # the Chrome relay: framing, limit
 scripts/package-gtk-deb.sh dist               # build dist/keyshoal_VERSION_ARCH.deb
 node tests/gtk/deb_check.mjs dist/keyshoal_*_amd64.deb
 ```
+
+To add a development build to the Ubuntu app grid and dock without sudo, install
+`desktop-file-utils` if needed, then register the launcher once:
+
+```sh
+cargo build -p keyshoal-gtk
+scripts/install-gtk-launcher.sh
+# Or, if you use a wrapper that launches an unpacked CI build:
+scripts/install-gtk-launcher.sh ~/.local/bin/keyshoal-dev
+```
+
+The script installs the packaged icons and uses the same desktop ID as the
+installed app. That keeps the app-grid entry, running windows (including
+`cargo run -p keyshoal-gtk`), and any pin together, without a second dock icon.
+If you had a separate `keyshoal-dev.desktop` launcher, remove it to avoid a
+duplicate app-grid entry. Rebuilding from source or updating the wrapper's
+build doesn't require reinstalling the launcher. To go back to launching the
+`.deb` from the app grid, remove
+`${XDG_DATA_HOME:-$HOME/.local/share}/applications/app.keyshoal.Vault.desktop`.
 
 The UI tests drive the real app through AT-SPI, the accessibility API, each app on its own Xvfb display inside a private D-Bus session. They need `xvfb`, `at-spi2-core`, `python3-gi`, `gir1.2-atspi-2.0`, `gir1.2-gtk-4.0`, `ffmpeg` and `poppler-utils`; the Chrome test also needs `npm ci` and `npm exec -- playwright install chromium`. Without `KEYSHOAL_TEST_CHROME_DIR` (the installed `/usr/lib/keyshoal/chrome`), it uses `extension/` and builds the relay with cargo.
 
