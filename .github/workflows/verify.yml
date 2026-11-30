@@ -139,7 +139,9 @@ jobs:
         if: needs.changes.outputs.full_build == 'false'
         run: |
           cargo build --locked -p keyshoal-gtk -p keyshoal-chrome-host
-          desktop-file-validate crates/keyshoal-gtk/data/app.keyshoal.Vault.desktop
+          # Give GTK the app icon the smoke test expects, without a system install.
+          XDG_DATA_HOME="$RUNNER_TEMP/gtk-data" scripts/install-gtk-launcher.sh
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/gtk-data" >> "$GITHUB_ENV"
           sh -n scripts/package-gtk-deb.sh
       - name: Build the .deb
         if: needs.changes.outputs.full_build == 'true'
