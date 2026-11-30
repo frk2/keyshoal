@@ -2,7 +2,7 @@
 # Maestro CLI (mobile/tests/ios/run-smoke.sh). It drives the real app, built
 # with KEYSHOAL_ALLOW_SCREENSHOTS=YES so the simulator can capture the screen.
 #
-# Only the fixed test passphrases and password below are typed in the clear.
+# Only the fixed test passphrases and passwords below are typed in the clear.
 # The recovery key is copied from the screen into Maestro's memory while it
 # is shown, then hidden again; kit screenshots show it hidden. Maestro's
 # console lines for typed text are filtered out of the saved log, and its
@@ -127,12 +127,44 @@ env:
     timeout: 10000
 - assertVisible:
     text: No website
+- assertNotVisible:
+    id: previous-password-0
 - takeScreenshot: ios-08-detail
 - tapOn:
     id: reveal
 - assertVisible:
     text: Fixture-Password-1
 - takeScreenshot: ios-09-detail-revealed
+- tapOn:
+    id: detail-edit
+- tapOn:
+    id: editor-password
+- eraseText: 18
+- inputText: Fixture-Password-2
+- tapOn:
+    id: editor-save
+- extendedWaitUntil:
+    visible:
+      id: previous-password-0
+    timeout: 10000
+- assertNotVisible:
+    text: Fixture-Password-1
+- takeScreenshot: ios-09a-history-masked
+- tapOn:
+    id: previous-password-0-copy
+- assertVisible:
+    text: 'Previous password copied.*'
+- assertNotVisible:
+    text: Fixture-Password-1
+- tapOn:
+    id: previous-password-0-reveal
+- assertVisible:
+    text: Fixture-Password-1
+- takeScreenshot: ios-09b-history-revealed
+- tapOn:
+    id: previous-password-0-reveal
+- assertNotVisible:
+    text: Fixture-Password-1
 - tapOn:
     id: back
 - assertVisible:

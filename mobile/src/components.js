@@ -56,7 +56,7 @@ export function Body({ children, muted, style, testID, selectable }) {
   return <Text testID={testID} selectable={selectable} style={[s.body, { color: muted ? c.onSurfaceVariant : c.onSurface }, style]}>{children}</Text>;
 }
 
-export function Button({ label, onPress, kind = 'filled', disabled, busy, testID, style }) {
+export function Button({ label, accessibilityLabel = label, onPress, kind = 'filled', disabled, busy, testID, style }) {
   const c = useTheme();
   const look = {
     filled: { bg: c.primary, fg: c.onPrimary },
@@ -67,7 +67,7 @@ export function Button({ label, onPress, kind = 'filled', disabled, busy, testID
     dangerText: { bg: 'transparent', fg: c.error },
   }[kind];
   const plain = kind === 'text' || kind === 'dangerText';
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label}
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel}
     accessibilityState={{ disabled: Boolean(disabled || busy), busy: Boolean(busy) }}
     disabled={disabled || busy} onPress={onPress}
     style={({ pressed }) => [s.button, {

@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { Device, assert, onFailure, step } from './android-driver.mjs';
-import { LOGIN, PASS_1, PASS_2, addLogin, createVault, readRecoveryKey, saveCheck, typeCheck, unlock } from './android-smoke.mjs';
+import { LOGIN, PASS_1, PASS_2, addLogin, changePassword, createVault, readRecoveryKey, saveCheck, typeCheck, unlock } from './android-smoke.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const evidence = resolve(process.env.KEYSHOAL_EVIDENCE ?? 'build/android-evidence');
@@ -119,6 +119,18 @@ async function main() {
     await b.waitForText(kept, { timeout: 60_000 });
     assert(!(await b.findText(/2 versions/)), 'the conflict is gone on B');
     await b.screenshot('08-converged');
+  });
+
+  await step('A password change appears in history while B is looking at the login', async () => {
+    await b.tap('login-0');
+    await b.waitFor('detail-screen', { scroll: false });
+    assert(!(await b.find('previous-password-0')), 'the username edits did not change the password');
+    await changePassword(a, 'Fixture-Synced-Password');
+    const entry = await b.waitFor('previous-password-0', { timeout: 60_000, scroll: false });
+    assert(entry.text === '••••••••••••', 'the synced previous password starts masked');
+    await b.tap('previous-password-0-reveal');
+    assert(await b.text('previous-password-0') === LOGIN.password, 'the synced entry reveals the replaced password');
+    await b.tap('back');
   });
 
   await step('A changes the passphrase; B gets it by sync', async () => {

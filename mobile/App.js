@@ -11,6 +11,7 @@ import {
 import { android, mono, palette } from './src/theme';
 import { Qr } from './src/qr';
 import { kitDate, printKit, shareKitPdf } from './src/kit';
+import { PasswordHistory } from './src/password-history';
 
 const IDLE_LOCK_MS = 60 * 60_000;
 const REVEAL_MS = 20_000;
@@ -695,6 +696,7 @@ function Detail({ login, run, busy, error, notify, onBack, onEdit, onDeleted }) 
         </View>} />
       </Section>
       <View style={{ paddingHorizontal: 16 }}><Secret testID="password" value={password} shown={!!password} /></View>
+      <PasswordHistory key={login.id + ':' + login.stamp} id={login.id} run={run} notify={notify} />
       {!deleting ? <Button testID="delete-login" kind="dangerText" label="Delete login" onPress={() => setDeleting(true)} />
         : <Section footer="Deleting syncs to your other devices.">
           <Row title={'Delete “' + login.title + '”?'} />

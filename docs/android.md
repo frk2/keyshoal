@@ -73,7 +73,8 @@ KEYSHOAL_EVIDENCE=build/android-evidence node mobile/tests/android-sync.mjs emul
 
 - **Smoke** (one emulator): create a vault; the Emergency Kit, saved as a PDF
   through the system print dialog to Downloads (then deleted); the save check
-  with wrong and right groups; a login with reveal; lock, a wrong passphrase,
+  with wrong and right groups; a login with reveal and previous passwords
+  with masked copy and re-hiding on background; lock, a wrong passphrase,
   unlock; change passphrase; forgot passphrase with the recovery key (same
   vault, same logins); the kit again; the screen turning off while the print
   dialog shows the kit (the dialog closes and the vault locks); lock on
@@ -81,9 +82,9 @@ KEYSHOAL_EVIDENCE=build/android-evidence node mobile/tests/android-sync.mjs emul
 - **Sync** (two emulators on the emulator's shared virtual Wi-Fi, emulator
   36.5 or later): join with the setup QR (decoded from an unsaved capture),
   sync, an offline conflict resolved on one device and converged on the
-  other, a passphrase change reaching the other device, and a login added on
-  the joined device.
+  other, password history refreshing on an open login after sync, a passphrase
+  change reaching the other device, and a login added on the joined device.
 
-The tests type only the fixed test passphrases and password. The recovery key
+The tests type only fixed test passphrases and passwords. The recovery key
 is read from the screen into memory and typed back; it is never printed, and
 the kit screenshots show it hidden.

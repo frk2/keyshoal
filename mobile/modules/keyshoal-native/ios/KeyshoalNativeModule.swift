@@ -195,6 +195,18 @@ public final class KeyshoalNativeModule: Module {
         AsyncFunction("reveal") { (id: String, version: String?) throws -> String in
             try wrap { try self.core().reveal(id: id, version: version) }
         }.runOnQueue(queue)
+        // Send only dates on screen load, and only the chosen password on demand.
+        AsyncFunction("passwordHistoryDates") { (id: String, version: String) throws -> [Double] in
+            try wrap { try self.core().passwordHistory(id: id, version: version) }
+                .map { Double($0.replacedAtMs) }
+        }.runOnQueue(queue)
+        AsyncFunction("previousPassword") { (id: String, version: String, index: Int) throws -> String in
+            let history = try wrap { try self.core().passwordHistory(id: id, version: version) }
+            guard history.indices.contains(index) else {
+                throw CoreError(code: "NOT_FOUND", description: "That password is no longer in the history.")
+            }
+            return history[index].password
+        }.runOnQueue(queue)
         AsyncFunction("save") { (login: [String: String], id: String?) throws -> String in
             let input = LoginInput(title: login["title"] ?? "", origin: login["origin"] ?? "",
                                    username: login["username"] ?? "", password: login["password"] ?? "")
