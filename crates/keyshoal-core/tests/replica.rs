@@ -65,6 +65,71 @@ fn store_reopens_exactly_hides_plaintext_and_detects_tampering() {
 }
 
 #[test]
+fn website_is_optional_in_the_vault_but_required_for_chrome() {
+    let mut rng = TestRandom::new(10);
+    let k = keys(12);
+    let mut a = Replica::new(k.clone());
+    let mut b = Replica::new(k.clone());
+    let mut login = fields("Fixture", "fixture password");
+    login.origin = " \t ".into();
+    let id = a.save(&mut rng, &login, None).unwrap();
+    let site = "https://fixture.example.test";
+    let list = json!({"action": "list", "origin": site});
+    let fill = json!({"action": "fill", "origin": site, "id": id});
+    assert_eq!(
+        answer_native(Some(&a), &list),
+        json!({"entries": [], "canAdd": true})
+    );
+
+    login.origin = "https://Fixture.example.test:443/signin".into();
+    assert_eq!(a.save(&mut rng, &login, Some(&id)).unwrap(), id);
+    assert_eq!(
+        answer_native(Some(&a), &list),
+        json!({"entries": [{"id": id, "title": "Fixture", "username": login.username}], "canAdd": true})
+    );
+    assert_eq!(
+        answer_native(Some(&a), &fill),
+        json!({"username": login.username, "password": "fixture password", "form": null})
+    );
+
+    // Clearing an existing website must also remove the Chrome match on peers.
+    sync(&mut b, &mut a, &mut rng);
+    assert_eq!(
+        answer_native(Some(&b), &list),
+        answer_native(Some(&a), &list)
+    );
+    login.origin.clear();
+    a.save(&mut rng, &login, Some(&id)).unwrap();
+    sync(&mut b, &mut a, &mut rng);
+    let b = Replica::open(k, &b.store_bytes()).unwrap();
+    let entry = &b.catalogue().unwrap()[0];
+    assert_eq!(entry.id, id);
+    assert_eq!(entry.title, "Fixture");
+    assert!(entry.origin.is_empty());
+    assert_eq!(b.reveal(&id, None).unwrap().as_str(), "fixture password");
+    assert_eq!(
+        answer_native(Some(&b), &list),
+        json!({"entries": [], "canAdd": true})
+    );
+    assert_eq!(
+        answer_native(Some(&b), &fill),
+        json!({"error": "No login for this site."})
+    );
+    for action in ["list", "fill"] {
+        assert_eq!(
+            answer_native(Some(&b), &json!({"action": action, "origin": "", "id": id})),
+            json!({"error": "Keyshoal can only fill an exact HTTPS origin."})
+        );
+    }
+
+    login.origin = "javascript:alert(1)".into();
+    assert!(matches!(
+        a.save(&mut rng, &login, Some(&id)),
+        Err(Error::Input(_))
+    ));
+}
+
+#[test]
 fn listing_and_sync_never_open_a_password_box() {
     let mut rng = TestRandom::new(2);
     let k = keys(3);

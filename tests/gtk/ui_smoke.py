@@ -144,9 +144,10 @@ def run(apps):
     a.select_row('Demo login')
     step('generate a password, search, and delete a login with confirmation')
 
-    edited = d.edit_login(a, 'Demo login', 'Demo login edited')
+    edited = d.edit_login(a, 'Demo login', 'Demo login edited', website='')
+    a.gone('label', 'https://example.com')
     a.screenshot('10-login-edited')
-    step('edit a login with a generated password')
+    step('edit a login, clear its website and generate a password')
 
     # --- Clipboard clears after 30 s ------------------------------------------
     # Copied again here: the lock above already cleared the first copy.
@@ -347,7 +348,7 @@ def run(apps):
     logind.set_auto_session(True)
     apps.append(narrow)
     d.create_vault(narrow)
-    d.add_login(narrow, 'Narrow login', 'https://narrow.example', 'phone-size')
+    d.add_login(narrow, 'Narrow login', '', 'phone-size')
     narrow.find('heading', 'Narrow login')
     narrow.screenshot('18-narrow-detail')
     narrow.click('Back')

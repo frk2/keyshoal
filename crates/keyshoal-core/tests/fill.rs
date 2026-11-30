@@ -560,3 +560,56 @@ fn update_changes_the_password_and_keeps_the_old_one_in_history() {
         "Saving logins from Chrome is turned off in Keyshoal’s settings."
     );
 }
+
+#[test]
+fn a_login_without_a_website_is_never_offered_to_chrome() {
+    let mut vault = Replica::new(keys(36));
+    let mut rng = TestRandom::new(36);
+    let mut login = fields("Local login", "local password");
+    login.origin = String::new();
+    login.username = "me".into();
+    let id = vault.save(&mut rng, &login, None).unwrap();
+    assert_eq!(vault.catalogue().unwrap()[0].origin, "");
+    let mut budget = Budget::default();
+    let (known, _) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "known", "origin": SITE}),
+    );
+    assert_eq!(known, json!({"count": 0}));
+    let (list, _) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "list", "origin": SITE}),
+    );
+    assert_eq!(list["entries"], json!([]));
+    for request in [
+        json!({"action": "fill", "origin": SITE, "id": id}),
+        json!({"action": "update", "origin": SITE, "id": id}),
+        json!({"action": "update", "origin": SITE, "id": id, "password": "typed"}),
+        json!({"action": "learn", "origin": SITE, "id": id, "form": signin_step("pw")}),
+    ] {
+        let (reply, written) = ask(&mut vault, &mut budget, request);
+        assert_eq!(reply["error"], "No login for this site.");
+        assert!(written.is_none());
+    }
+    // An empty origin is never a request's origin.
+    let (reply, _) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "list", "origin": ""}),
+    );
+    assert_eq!(
+        reply["error"],
+        "Keyshoal can only fill an exact HTTPS origin."
+    );
+    // The same username on a website is a different login.
+    let (created, _) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "create", "origin": SITE, "title": "Site", "username": "me"}),
+    );
+    assert!(created["password"].is_string());
+    assert_eq!(vault.reveal(&id, None).unwrap().as_str(), "local password");
+    assert!(vault.history(&id, None).unwrap().is_empty());
+}

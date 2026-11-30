@@ -89,12 +89,16 @@ internal static partial class Flows
         s.WaitText("DetailTitle", title);
     }
 
-    public static void EditLogin(AppSession s, string title, string newTitle, string? password)
+    public static void EditLogin(AppSession s, string title, string newTitle, string? password, string? website = null)
     {
         s.Nav("Logins");
         s.SelectLogin(title);
         s.Click("EditLogin");
         s.SetText("EditTitle", newTitle);
+        if (website is not null)
+        {
+            s.SetText("EditWebsite", website);
+        }
         if (password is null)
         {
             s.Click("GeneratePassword");

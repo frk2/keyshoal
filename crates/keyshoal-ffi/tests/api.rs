@@ -285,7 +285,9 @@ fn rotation_replaces_the_vault_and_old_peers_are_refused() {
     let (da, db) = (dir(), dir());
     let (a, b) = (open(&da), open(&db));
     let old_kit = a.create(PASS.into(), "Home".into()).unwrap();
-    a.save(login("Kept", "kept secret"), None).unwrap();
+    let mut input = login("Kept", "kept secret");
+    input.origin.clear();
+    a.save(input, None).unwrap();
     b.join(a.setup_code().unwrap(), PASS.into()).unwrap();
     exchange(&b, &a, "a");
     assert!(matches!(
@@ -315,7 +317,10 @@ fn rotation_replaces_the_vault_and_old_peers_are_refused() {
     b.delete_vault().unwrap();
     b.join(reopened.setup_code().unwrap(), PASS.into()).unwrap();
     exchange(&b, &reopened, "a");
-    assert_eq!(b.list().unwrap()[0].title, "Kept");
+    let kept = &b.list().unwrap()[0];
+    assert_eq!(kept.title, "Kept");
+    assert!(kept.origin.is_empty());
+    assert_eq!(b.reveal(kept.id.clone(), None).unwrap(), "kept secret");
 }
 
 #[test]

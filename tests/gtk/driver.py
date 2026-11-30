@@ -506,12 +506,14 @@ def add_login(app, title, website, username, password=LOGIN_PASSWORD, generate=F
     app.find('heading', title)
 
 
-def edit_login(app, title, new_title, generate=True):
+def edit_login(app, title, new_title, generate=True, website=None):
     app.select_row(title)
     app.find('heading', title)
     app.click('Edit')
     app.find('label', 'Edit login')
     app.type('Title', new_title)
+    if website is not None:
+        app.type('Website', website)
     if generate:
         before = app.field_text('Password', 'password text')
         app.click('Generate password')

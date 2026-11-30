@@ -1,6 +1,6 @@
 # Keyshoal
 
-A local-first password manager for website logins. Keyshoal generates passwords, keeps them in a two-secret encrypted vault, and syncs encrypted changes between equal replicas over Wi-Fi. Every device keeps the whole vault and works offline. Chrome can fill a login from the unlocked desktop vault.
+A local-first password manager. Keyshoal generates passwords, keeps them in a two-secret encrypted vault, and syncs encrypted changes between equal replicas over Wi-Fi. Every device keeps the whole vault and works offline. A website is optional when saving in the app. Chrome can fill a login from the unlocked desktop vault only on its saved HTTPS site.
 
 **Early preview.** Keyshoal runs natively on Ubuntu (GTK 4), Windows (WinUI 3), iPhone and Android, all on one Rust core. The Ubuntu `.deb` and the Windows ZIP include the Chrome companion. None of the builds is signed, there is no auto-updater, and the application and protocol have not had an independent security review.
 

@@ -158,9 +158,11 @@ password box    = Seal(K_password,  L("record/password")  ‖ vault ID ‖ recor
 - The record ID is 16 random bytes. Apps see it as 32 lowercase hex digits.
 - The title is trimmed: 1–128 characters. The username has at most 512 and
   the password 1–1024.
-- The origin is the WHATWG origin of an `https://` or `http://` URL with no
-  user name or password, at most 2048 bytes. A path, query or default port is
-  dropped, and a non-ASCII host becomes punycode.
+- A login without a website stores a zero-length origin. Otherwise the origin
+  is the WHATWG origin of an `https://` or `http://` URL with no user name or
+  password, at most 2048 bytes. A path, query or default port is dropped, and a
+  non-ASCII host becomes punycode. Update all synced apps before saving a login
+  without a website. Older apps treat its catalogue as damaged.
 - Each box is at most 16 KiB. A decrypted catalogue must already be in this
   canonical form.
 - Listing, merging and sync never open a password box. Only an explicit reveal,
@@ -492,7 +494,10 @@ requests. Every request has an `action` and an `origin`, which must start with
 | `update` | a new password for login `id`: optional `password` | `{id, title, username, password, previous}`, or `{id, unchanged: true}` |
 | `learn` | the form memory of login `id`: `form` is one step | `{ok: true}` |
 
-- A login in conflict is never filled. When every login of the origin is in
+- A login without a website is never offered to Chrome: `known` does not
+  count it, `list` does not list it, and `fill`, `update` and `learn` refuse
+  it, because its zero-length origin never equals a request's origin. A
+  login in conflict is never filled. When every login of the origin is in
   conflict, `list` and `fill` answer
   `{"error":"Resolve this login’s conflict in Keyshoal before filling it."}`.
 - **The browser never deletes.** `create` makes a new login, `update`

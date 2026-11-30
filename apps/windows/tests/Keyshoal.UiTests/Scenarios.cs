@@ -42,7 +42,8 @@ internal static class Scenarios
         s.Shot("04-empty-vault.png");
 
         AddLogin(s, "GitHub", "https://github.com/login", "demo-login", "fixture-password-1");
-        AddLogin(s, "Bank", "https://bank.example", "me@example.com", null);
+        AddLogin(s, "Bank", "", "me@example.com", null);
+        s.WaitText("DetailOrigin", "No website");
         AddLogin(s, "Fastmail", "https://app.fastmail.com", "me@fastmail.example", "fixture-password-3");
         var logins = s.Logins();
         Check(logins.SequenceEqual(["Bank", "Fastmail", "GitHub"]), "The list is not sorted by title: " + string.Join(", ", logins));
@@ -89,7 +90,8 @@ internal static class Scenarios
         s.SetText("SearchBox", "");
         s.WaitUntil(() => s.Logins().Count == 3, "the full list");
 
-        EditLogin(s, "GitHub", "GitHub (work)", "fixture-password-2");
+        EditLogin(s, "GitHub", "GitHub (work)", "fixture-password-2", website: "");
+        s.WaitText("DetailOrigin", "No website");
         s.Click("RevealPassword");
         s.WaitText("PasswordValue", "fixture-password-2");
         s.Click("RevealPassword");

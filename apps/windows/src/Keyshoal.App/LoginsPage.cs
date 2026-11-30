@@ -263,7 +263,7 @@ internal sealed class LoginsPage
         Row(1, "Password", password, Ui.Row(4, reveal,
             Ui.IconButton("", "Copy password", (_, _) => Copy(() => app.Vault!.Reveal(login.Id, null), "Password"), "CopyPassword")));
 
-        var origin = Ui.Secondary(login.Origin).Id("DetailOrigin");
+        var origin = Ui.Secondary(login.Origin.Length > 0 ? login.Origin : "No website").Id("DetailOrigin");
         origin.IsTextSelectionEnabled = true;
         var view = Ui.Stack(8,
             Ui.Heading(login.Title).Id("DetailTitle"),
@@ -497,7 +497,7 @@ internal sealed class LoginsPage
             Ui.Heading(login is null ? "New login" : "Edit login"),
             title, website, username,
             passwordRow,
-            Ui.Secondary("Chrome fills this login only on this exact website: same scheme, host and port."),
+            Ui.Secondary("Website is optional. Chrome fills this login only on the exact HTTPS site you save."),
             message,
             Ui.Row(8, save, cancel)).Margin(16, 12, 16, 16);
         title.Focus(FocusState.Programmatic);
