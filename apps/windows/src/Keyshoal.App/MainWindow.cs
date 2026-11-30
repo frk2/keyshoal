@@ -100,7 +100,7 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(host, 2);
         root.Children.Add(host);
-        // Any input in the window keeps the vault unlocked; see AppController.IdleLimit.
+        // Input in Keyshoal resets the optional inactivity timer.
         root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => app.Touch()), true);
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => app.Touch()), true);
         root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => app.Touch()), true);
@@ -127,11 +127,11 @@ internal sealed class MainWindow : Window
     /// <summary>An open dialog; hidden on lock.</summary>
     public ContentDialog? ActiveDialog { get; set; }
 
-    /// <summary>Locks on session lock and on sleep.</summary>
+    /// <summary>Handles enabled session lock and sleep triggers.</summary>
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
-        if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK) ||
-            (message == Native.WM_POWERBROADCAST && wParam == Native.PBT_APMSUSPEND))
+        if ((message == Native.WM_WTSSESSION_CHANGE && wParam == Native.WTS_SESSION_LOCK && app.LockSettings.ScreenLock) ||
+            (message == Native.WM_POWERBROADCAST && wParam == Native.PBT_APMSUSPEND && app.LockSettings.Sleep))
         {
             // Before this returns (and Windows sleeps), the keys are gone.
             // Only the screen reset waits for the dispatcher.

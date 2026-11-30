@@ -71,7 +71,7 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 node "$root/mobile/tests/check-screens.mjs" "$out" \
-  ios-01-welcome ios-02-create ios-03-kit ios-04a-share-sheet ios-04-locked-with-sheet-closed ios-05-kit-after-lock \
+  ios-01-welcome ios-02-create ios-03-kit ios-04a-share-sheet ios-04-locked-with-sheet-closed \
   ios-06-check ios-07-vault-empty ios-08-detail ios-09-detail-revealed ios-10-list ios-11-devices \
   ios-12-settings ios-13-unlock ios-14-unlock-wrong ios-15-change-passphrase ios-16-forgot \
   ios-17-recovered ios-18-delete ios-19-deleted

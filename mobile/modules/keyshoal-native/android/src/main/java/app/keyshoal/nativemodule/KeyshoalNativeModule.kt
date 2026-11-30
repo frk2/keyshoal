@@ -34,7 +34,7 @@ import uniffi.keyshoal_ffi.coreVersion
 import uniffi.keyshoal_ffi.generatePassword
 
 private const val CLEAR_AFTER_MS = 30_000L
-private const val IDLE_LOCK_MS = 5 * 60_000L
+private const val IDLE_LOCK_MS = 60 * 60_000L
 private const val CHECK_MS = 5_000L
 private const val ALLOW_SCREENSHOTS = "app.keyshoal.ALLOW_SCREENSHOTS"
 
@@ -60,6 +60,9 @@ class KeyshoalNativeModule : Module() {
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
+  private val lockOptions
+    get() = context.getSharedPreferences("vault-lock", Context.MODE_PRIVATE)
 
   @Synchronized
   private fun core(): Keyshoal {
@@ -129,8 +132,8 @@ class KeyshoalNativeModule : Module() {
   /** While a sheet is open, the idle limit still applies, counted in real time. */
   private val holdWatch = object : Runnable {
     override fun run() {
-      if (!holding) return
-      if (SystemClock.elapsedRealtime() - holdSince > IDLE_LOCK_MS) lockNow() else main.postDelayed(this, CHECK_MS)
+      if (!holding || !lockOptions.getBoolean("inactivity", false)) return
+      if (SystemClock.elapsedRealtime() - holdSince >= IDLE_LOCK_MS) lockNow() else main.postDelayed(this, CHECK_MS)
     }
   }
 
@@ -138,7 +141,7 @@ class KeyshoalNativeModule : Module() {
     if (screenOff != null) return
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_SCREEN_OFF) lockNow()
+        if (intent.action == Intent.ACTION_SCREEN_OFF && lockOptions.getBoolean("screen", true)) lockNow()
       }
     }
     val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -155,8 +158,7 @@ class KeyshoalNativeModule : Module() {
 
     Events("onLock")
 
-    // The screen turning off (sleep, power button, device lock) always locks,
-    // even with a print or share sheet open.
+    // The screen-off trigger applies even with a print or share sheet open.
     OnCreate {
       protectWindow()
       runCatching { watchScreen() }
@@ -171,7 +173,9 @@ class KeyshoalNativeModule : Module() {
         main.removeCallbacks(holdWatch)
       }
     }
-    OnActivityEntersBackground { if (holding) nearby?.stop() else lockNow() }
+    OnActivityEntersBackground {
+      if (!holding && lockOptions.getBoolean("background", false)) lockNow() else nearby?.stop()
+    }
     OnDestroy {
       screenOff?.let { runCatching { context.unregisterReceiver(it) } }
       screenOff = null
@@ -181,6 +185,17 @@ class KeyshoalNativeModule : Module() {
 
     Function("coreVersion") { coreVersion() }
     Function("allowsScreenshots") { allowScreenshots() }
+    Function("lockSettings") {
+      val options = lockOptions
+      mapOf("screen" to options.getBoolean("screen", true),
+            "background" to options.getBoolean("background", false),
+            "inactivity" to options.getBoolean("inactivity", false))
+    }
+    Function("setLockSetting") { name: String, enabled: Boolean ->
+      if (name in setOf("screen", "background", "inactivity")) {
+        lockOptions.edit().putBoolean(name, enabled).apply()
+      }
+    }
 
     AsyncFunction("state") { stateName(core().state()) }
 
@@ -200,7 +215,7 @@ class KeyshoalNativeModule : Module() {
     Function("holdLock") { hold: Boolean ->
       holding = hold
       main.removeCallbacks(holdWatch)
-      if (hold) {
+      if (hold && lockOptions.getBoolean("inactivity", false)) {
         holdSince = SystemClock.elapsedRealtime()
         main.postDelayed(holdWatch, CHECK_MS)
       }

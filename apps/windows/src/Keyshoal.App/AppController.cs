@@ -39,7 +39,6 @@ internal sealed class AppController : IDisposable
     public AppController(DispatcherQueue ui)
     {
         this.ui = ui;
-        IdleLimit = IdleLimitFromEnvironment();
         idleTimer = ui.CreateTimer();
         idleTimer.Interval = TimeSpan.FromSeconds(1);
         idleTimer.Tick += (_, _) => CheckIdle();
@@ -68,7 +67,7 @@ internal sealed class AppController : IDisposable
         ? new DateTime(ticks, DateTimeKind.Utc)
         : null;
     public bool BridgeRunning => broker?.IsRunning == true;
-    public TimeSpan IdleLimit { get; }
+    public LockOptions LockSettings { get; private set; } = new();
     public SyncStatus? Status { get; private set; }
     public int Conflicts { get; private set; }
 
@@ -167,6 +166,7 @@ internal sealed class AppController : IDisposable
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
             VaultDirectory.PreparePrivate(DataDir);
             VaultDirectory.CheckVaultFiles(DataDir);
+            LockSettings = LockOptions.Load(DataDir);
             Vault = new Vault(DataDir);
             // Read once at startup, before any KDF can run.
             State = Vault.State();
@@ -540,8 +540,12 @@ internal sealed class AppController : IDisposable
 
     // --- Automatic lock ------------------------------------------------------
 
-    /// <summary>Five minutes, as on Linux.</summary>
-    private static TimeSpan IdleLimitFromEnvironment() => TimeSpan.FromMinutes(5);
+    public void SetLockSettings(LockOptions settings)
+    {
+        settings.Save(DataDir!);
+        LockSettings = settings;
+        Touch();
+    }
 
     /// <summary>Called for input in the window and for each vault action.</summary>
     public void Touch() => lastActivity = DateTime.UtcNow;
@@ -554,7 +558,7 @@ internal sealed class AppController : IDisposable
         {
             ClearClipboardNow();
         }
-        if (State == VaultState.Unlocked && now - lastActivity > IdleLimit)
+        if (State == VaultState.Unlocked && LockSettings.IdleExpired(now - lastActivity))
         {
             Lock();
         }

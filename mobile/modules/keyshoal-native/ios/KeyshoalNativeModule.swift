@@ -11,6 +11,11 @@ public final class KeyshoalNativeModule: Module {
     private let queue = DispatchQueue(label: "app.keyshoal.core", qos: .userInitiated)
     private var keyshoal: Keyshoal?
     private var nearby: NearbySync?
+    private var screenLockObservers: [NSObjectProtocol] = []
+
+    private func lockOption(_ name: String) -> Bool {
+        UserDefaults.standard.object(forKey: "vault-lock." + name) as? Bool ?? (name == "screen")
+    }
 
     private func core() throws -> Keyshoal {
         if let keyshoal { return keyshoal }
@@ -52,22 +57,51 @@ public final class KeyshoalNativeModule: Module {
         // keeps nothing in the Keychain, so remove every item it left.
         OnCreate {
             SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
+            // iOS does not expose a direct screen-lock event. Treat a change
+            // in protected-data availability as a lock cycle, including when
+            // the first notification arrived while the app was suspended.
+            self.screenLockObservers = [
+                UIApplication.protectedDataWillBecomeUnavailableNotification,
+                UIApplication.protectedDataDidBecomeAvailableNotification,
+            ].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    guard let self, self.lockOption("screen") else { return }
+                    self.lockNow()
+                }
+            }
         }
 
         Events("onLock")
 
-        // Share and print sheets stay in the app on iOS, so going to the
-        // background (home, app switch, device lock or sleep) always locks.
+        // Share and print sheets stay in the app on iOS. When the app does
+        // leave the foreground, stop sync even if background lock is off.
         // Not on the serial vault queue: the core locks at once even while a
         // KDF (unlock, create…) runs, and that call then fails with Locked.
         OnAppEntersBackground { [weak self] in
             guard let self else { return }
-            DispatchQueue.global(qos: .userInitiated).async { self.lockNow() }
+            if self.lockOption("background") { self.lockNow() }
+            else { self.nearby?.stop() }
         }
-        OnDestroy { [weak self] in self?.lockNow() }
+        OnDestroy { [weak self] in
+            guard let self else { return }
+            for observer in self.screenLockObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            self.screenLockObservers.removeAll()
+            self.lockNow()
+        }
 
         Function("coreVersion") { coreVersion() }
         Function("allowsScreenshots") { allowsScreenshots() }
+        Function("lockSettings") {
+            ["screen": self.lockOption("screen"),
+             "background": self.lockOption("background"),
+             "inactivity": self.lockOption("inactivity")]
+        }
+        Function("setLockSetting") { (name: String, enabled: Bool) in
+            guard ["screen", "background", "inactivity"].contains(name) else { return }
+            UserDefaults.standard.set(enabled, forKey: "vault-lock." + name)
+        }
 
         AsyncFunction("state") { () throws -> String in
             switch try self.core().state() {

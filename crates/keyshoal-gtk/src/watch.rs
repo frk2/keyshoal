@@ -2,10 +2,9 @@
 //! idle, and after a while without input in Keyshoal.
 //!
 //! - logind on the system bus: `PrepareForSleep(true)` from the manager, and
-//!   `Lock` or `IdleHint = true` on this session. While the vault is open,
-//!   Keyshoal holds a logind *delay* inhibitor for sleep, so the system
-//!   waits (up to logind's InhibitDelayMaxSec) until the vault is locked
-//!   before it suspends or hibernates.
+//!   `Lock`, `LockedHint`, or `IdleHint` on this session. With sleep locking
+//!   enabled and the vault open, Keyshoal holds a logind *delay* inhibitor
+//!   so the system waits (up to InhibitDelayMaxSec) for the vault to lock.
 //! - The screen savers on the session bus: GNOME's and the freedesktop one
 //!   (KDE, Xfce, Cinnamon, MATE) send `ActiveChanged(true)` when the screen
 //!   locks or blanks.
@@ -25,7 +24,7 @@ use gtk::glib;
 use gtk::glib::Variant;
 use gtk::prelude::*;
 
-pub const IDLE_LOCK: Duration = Duration::from_secs(5 * 60);
+pub const IDLE_LOCK: Duration = Duration::from_secs(60 * 60);
 
 /// Why Keyshoal locked by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +58,12 @@ pub fn trigger_for(interface: &str, member: &str, params: &Variant) -> Option<Tr
                 return None;
             }
             let changed = glib::VariantDict::new(Some(&params.child_value(1)));
-            (changed.lookup::<bool>("IdleHint").ok().flatten() == Some(true))
-                .then_some(Trigger::SessionIdle)
+            let enabled = |name| changed.lookup::<bool>(name).ok().flatten() == Some(true);
+            if enabled("LockedHint") {
+                Some(Trigger::SessionLocked)
+            } else {
+                enabled("IdleHint").then_some(Trigger::SessionIdle)
+            }
         }
         ("org.gnome.ScreenSaver" | "org.freedesktop.ScreenSaver", "ActiveChanged") => params
             .get::<(bool,)>()
@@ -74,8 +77,8 @@ pub fn trigger_for(interface: &str, member: &str, params: &Variant) -> Option<Tr
 pub struct Watch {
     subscriptions: Vec<(gio::DBusConnection, gio::SignalSubscriptionId)>,
     logind: Vec<gio::DBusConnection>,
-    /// Sources that report suspend or a locked session were found.
-    pub has_session_sources: bool,
+    /// A logind session that can report an actual lock, not just blanking.
+    pub has_screen_source: bool,
 }
 
 impl Drop for Watch {
@@ -96,7 +99,7 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
     let mut watch = Watch {
         subscriptions: Vec::new(),
         logind: Vec::new(),
-        has_session_sources: false,
+        has_screen_source: false,
     };
     let mut logind_buses: Vec<gio::DBusConnection> = system.iter().cloned().collect();
     if std::env::var("KEYSHOAL_TEST_LOGIND_BUS").is_ok_and(|v| v == "session")
@@ -118,6 +121,7 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
         );
         match session_path(&bus) {
             Some(path) => {
+                watch.has_screen_source = true;
                 watch.subscribe(&bus, LOGIN1, LOGIN1_SESSION, "Lock", Some(&path), &lock);
                 watch.subscribe(
                     &bus,
@@ -133,7 +137,6 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
             ),
         }
         watch.logind.push(bus);
-        watch.has_session_sources = true;
     }
     if let Some(session) = &session {
         for (name, path) in [
@@ -145,7 +148,6 @@ pub fn watch(lock: impl Fn(Trigger) + 'static) -> Watch {
             ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
         ] {
             watch.subscribe(session, name, name, "ActiveChanged", Some(path), &lock);
-            watch.has_session_sources |= has_owner(session, name);
         }
     }
     watch
@@ -312,28 +314,33 @@ fn display_session(display: &Variant) -> Option<String> {
 /// Keyshoal's own inactivity timer, on the boot-time clock.
 pub struct Idle {
     last: Cell<Duration>,
-    limit: Duration,
+    override_limit: Option<Duration>,
 }
 
 impl Idle {
-    pub fn new(limit: Duration) -> Rc<Self> {
+    pub fn new(override_limit: Option<Duration>) -> Rc<Self> {
         Rc::new(Self {
             last: Cell::new(crate::clock::boot_now()),
-            limit,
+            override_limit,
         })
     }
 
-    /// The limit from `KEYSHOAL_IDLE_LOCK_SECONDS`, or 5 minutes. Zero
-    /// turns the inactivity timer off.
+    /// An explicit override, including zero to turn the timer off.
     pub fn limit_from_env() -> Option<Duration> {
-        match std::env::var("KEYSHOAL_IDLE_LOCK_SECONDS") {
-            Ok(value) => match value.trim().parse::<u64>() {
-                Ok(0) => None,
-                Ok(seconds) => Some(Duration::from_secs(seconds)),
-                Err(_) => Some(IDLE_LOCK),
-            },
-            Err(_) => Some(IDLE_LOCK),
-        }
+        std::env::var("KEYSHOAL_IDLE_LOCK_SECONDS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .map(Duration::from_secs)
+    }
+
+    pub fn overridden(&self) -> bool {
+        self.override_limit.is_some()
+    }
+
+    pub fn limit(&self, enabled: bool) -> Option<Duration> {
+        self.override_limit
+            .or_else(|| enabled.then_some(IDLE_LOCK))
+            .filter(|duration| !duration.is_zero())
     }
 
     pub fn touch(&self) {
@@ -341,8 +348,9 @@ impl Idle {
     }
 
     /// `now` is boot time, so a suspend longer than the limit expires it.
-    pub fn expired_at(&self, now: Duration) -> bool {
-        now.saturating_sub(self.last.get()) >= self.limit
+    pub fn expired_at(&self, now: Duration, enabled: bool) -> bool {
+        self.limit(enabled)
+            .is_some_and(|limit| now.saturating_sub(self.last.get()) >= limit)
     }
 }
 
@@ -367,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn session_lock_and_idle_hint() {
+    fn session_lock_and_hints() {
         assert_eq!(
             trigger_for(LOGIN1_SESSION, "Lock", &().to_variant()),
             Some(Trigger::SessionLocked)
@@ -376,9 +384,9 @@ mod tests {
             trigger_for(LOGIN1_SESSION, "Unlock", &().to_variant()),
             None
         );
-        let changed = |interface: &str, idle: bool| {
+        let changed = |interface: &str, name: &str, value: bool| {
             let dict = glib::VariantDict::new(None);
-            dict.insert("IdleHint", idle);
+            dict.insert(name, value);
             Variant::tuple_from_iter([
                 interface.to_variant(),
                 dict.end(),
@@ -389,7 +397,7 @@ mod tests {
             trigger_for(
                 PROPERTIES,
                 "PropertiesChanged",
-                &changed(LOGIN1_SESSION, true)
+                &changed(LOGIN1_SESSION, "IdleHint", true)
             ),
             Some(Trigger::SessionIdle)
         );
@@ -397,12 +405,32 @@ mod tests {
             trigger_for(
                 PROPERTIES,
                 "PropertiesChanged",
-                &changed(LOGIN1_SESSION, false)
+                &changed(LOGIN1_SESSION, "IdleHint", false)
             ),
             None
         );
         assert_eq!(
-            trigger_for(PROPERTIES, "PropertiesChanged", &changed("org.other", true)),
+            trigger_for(
+                PROPERTIES,
+                "PropertiesChanged",
+                &changed("org.other", "IdleHint", true)
+            ),
+            None
+        );
+        assert_eq!(
+            trigger_for(
+                PROPERTIES,
+                "PropertiesChanged",
+                &changed(LOGIN1_SESSION, "LockedHint", true)
+            ),
+            Some(Trigger::SessionLocked)
+        );
+        assert_eq!(
+            trigger_for(
+                PROPERTIES,
+                "PropertiesChanged",
+                &changed(LOGIN1_SESSION, "LockedHint", false)
+            ),
             None
         );
     }
@@ -440,12 +468,22 @@ mod tests {
 
     #[test]
     fn idle_timer_counts_suspended_time() {
-        let idle = Idle::new(Duration::from_secs(60));
+        let idle = Idle::new(Some(Duration::from_secs(60)));
         let start = crate::clock::boot_now();
-        assert!(!idle.expired_at(start));
+        assert!(!idle.expired_at(start, false));
         // A resume after the limit, by the boot-time clock.
-        assert!(idle.expired_at(start + Duration::from_secs(61)));
+        assert!(idle.expired_at(start + Duration::from_secs(61), false));
         idle.touch();
-        assert!(!idle.expired_at(crate::clock::boot_now() + Duration::from_secs(59)));
+        assert!(!idle.expired_at(crate::clock::boot_now() + Duration::from_secs(59), false));
+    }
+
+    #[test]
+    fn inactivity_is_off_unless_enabled_and_expires_at_one_hour() {
+        let idle = Idle::new(None);
+        let start = idle.last.get();
+        assert!(!idle.expired_at(start + Duration::from_secs(3_601), false));
+        assert!(!idle.expired_at(start + Duration::from_secs(3_599), true));
+        assert!(idle.expired_at(start + Duration::from_secs(3_600), true));
+        assert_eq!(Idle::new(Some(Duration::ZERO)).limit(true), None);
     }
 }

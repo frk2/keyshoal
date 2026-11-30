@@ -48,10 +48,13 @@ credentials.
   `xcodebuild … KEYSHOAL_ALLOW_SCREENSHOTS=YES` leaves it off, for UI tests.
 - Copied passwords and setup codes are local to the device and expire after
   30 seconds.
-- The vault locks after 5 minutes idle (counting time the app was
-  suspended) and whenever the app goes to the background, which includes
-  the device locking or sleeping. A lock closes any share or print sheet
-  that may show the Emergency Kit and deletes cached kit PDFs.
+- The default screen-lock trigger follows iOS protected-data notifications.
+  Very brief locks or a device without a passcode may not emit one. In
+  **Settings → Vault locking**, turn on **Lock when you leave Keyshoal** if
+  you want the vault to lock every time iOS backgrounds the app. Locking
+  after an hour without using Keyshoal is also optional and counts time
+  suspended. Nearby sync stops in the background regardless. A lock closes
+  any share or print sheet showing the Emergency Kit and deletes cached kit PDFs.
 
 ## Nearby sync
 
@@ -84,11 +87,11 @@ The **ios-simulator** CI job also builds the app with
 the Maestro CLI: the version in `mobile/tests/ios/maestro.version`, checked
 against `maestro.sha256` and unpacked into the job's `build/` folder
 (`mobile/tests/ios/run-smoke.sh`). The flow creates a vault, reads the
-recovery key while it is shown and hides it again, opens the kit's share
-sheet and sends the app to the background (the sheet closes and the vault
-locks), unlocks to the unchecked kit, passes the save check, adds a login and
-reveals its fixed test password, refuses a wrong passphrase, changes the
-passphrase, recovers with the recovery key, locks on background and deletes
+recovery key while it is shown and hides it again, passes the save check,
+adds a login, reveals its fixed test password, rejects a wrong passphrase,
+changes the passphrase, and recovers with the recovery key. It verifies that
+switching apps does not lock by default, then enables background locking and
+checks that a lock closes the kit's share sheet. It finishes by deleting
 the vault. Screenshots go to the `keyshoal-ios-evidence` artifact; the kit
 appears only with its key hidden, typed text is filtered from the log, and
 Maestro's debug output is not kept.
