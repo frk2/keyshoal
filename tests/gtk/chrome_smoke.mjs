@@ -51,7 +51,6 @@ const start = async (name, env = {}) => {
 };
 const flow = (name, fn, ...args) => gtk('call', name, fn, ...args);
 const app = (name, fn, ...args) => gtk('app', name, fn, ...args);
-const find = (name, ...args) => gtk('find', name, undefined, ...args);
 
 let id = createHash('sha256').update(extension).digest('hex').slice(0, 32)
   .replace(/[0-9a-f]/g, hex => String.fromCharCode(97 + Number.parseInt(hex, 16)));
@@ -107,7 +106,7 @@ try {
   const origin = 'https://127.0.0.1:' + port;
   await flow('run', 'create_vault');
   await flow('run', 'set_paused', true);
-  await flow('run', 'add_login', 'Demo login', origin, 'demo-login');
+  await flow('run', 'add_login', 'Local login', '', 'demo-login');
   const password = 'Fixture-password-1';
 
   browser = await chromium.launchPersistentContext(profile, {
@@ -197,7 +196,14 @@ try {
     if (evidence) await page.screenshot({ path: path.join(evidence, name) });
   };
 
-  let popup = await action(origin + '/', 'Choose a login to fill.');
+  let popup = await action(origin + '/', 'No saved login for this exact website.');
+  assert.equal(await page.getByLabel('Password').inputValue(), '');
+  await popup.screenshot('00-website-less-not-offered');
+  await popup.close();
+  console.log('ok - Chrome does not offer a login saved without a website');
+
+  await flow('run', 'add_login', 'Demo login', origin, 'demo-login');
+  popup = await action(origin + '/', 'Choose a login to fill.');
   await popup.screenshot('01-select-login');
   await popup.fill();
   await popup.waitStatus('Filled. Review');
@@ -256,7 +262,8 @@ try {
   await app('run', 'select_row', 'Edited on peer');
   await app('run', 'click', 'Delete');
   await app('run', 'click', 'Delete login');
-  await find('run', 'label', 'No logins yet');
+  await app('run', 'gone', 'heading', 'Edited on peer');
+  assert.deepEqual(await flow('run', 'row_titles'), ['Local login']);
   popup = await action(origin + '/', 'No saved login for this exact website.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('09-deleted-login-unavailable');

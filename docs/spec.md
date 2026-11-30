@@ -156,9 +156,11 @@ password box    = Seal(K_password,  L("record/password")  ‖ vault ID ‖ recor
 - The record ID is 16 random bytes. Apps see it as 32 lowercase hex digits.
 - The title is trimmed: 1–128 characters. The username has at most 512 and
   the password 1–1024.
-- The origin is the WHATWG origin of an `https://` or `http://` URL with no
-  user name or password, at most 2048 bytes. A path, query or default port is
-  dropped, and a non-ASCII host becomes punycode.
+- A login without a website stores a zero-length origin. Otherwise the origin
+  is the WHATWG origin of an `https://` or `http://` URL with no user name or
+  password, at most 2048 bytes. A path, query or default port is dropped, and a
+  non-ASCII host becomes punycode. Update all synced apps before saving a login
+  without a website. Older apps treat its catalogue as damaged.
 - Each box is at most 16 KiB. A decrypted catalogue must already be in this
   canonical form.
 - Listing, merging and sync never open a password box. Only an explicit reveal
@@ -435,7 +437,8 @@ requests with these rules:
   canonical origin.
 - `list` returns up to 100 `{id, title}` with exactly that origin.
 - `fill` returns `{username, password}` for one of those IDs.
-- A login in conflict is never filled.
+- A login without a website is never listed or filled. A login in conflict
+  is never filled.
 - While locked, the answer is
   `{"error":"Open and unlock the Keyshoal desktop app first."}`, and a
   malformed request gets `{"error":"Keyshoal rejected the request."}`.

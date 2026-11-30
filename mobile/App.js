@@ -639,7 +639,7 @@ function Detail({ login, run, busy, error, notify, onBack, onEdit, onDeleted }) 
     <Page testID="detail-screen">
       <Banner text={error} />
       <Section>
-        <Row title="Website" subtitle={login.origin} />
+        <Row title="Website" subtitle={login.origin || 'No website'} />
         <Row title="Username" subtitle={login.username || 'No username'} trailing={!!login.username &&
           <Button kind="text" label="Copy" testID="copy-username" onPress={() => run('copyUser', async () => { await Keyshoal.copy(login.username); notify('Username copied.'); })} />} />
         <Row last title="Password" subtitle={null} trailing={<View style={{ flexDirection: 'row' }}>
@@ -681,7 +681,7 @@ function Editor({ login, run, busy, error, setError, onBack, onSaved }) {
   return <>
     <AppBar title={login ? 'Edit login' : 'New login'} onBack={onBack} />
     <Page testID="editor-screen" footer={<Button testID="editor-save" label="Save" busy={busy === 'save'}
-      disabled={!form.title.trim() || !form.origin.trim() || !form.password}
+      disabled={!form.title.trim() || !form.password}
       onPress={() => run('save', async live => {
         const id = await Keyshoal.save(form, login?.id ?? null);
         live();
@@ -689,7 +689,7 @@ function Editor({ login, run, busy, error, setError, onBack, onSaved }) {
       })} />}>
       <Banner text={error} />
       <Field testID="editor-title" label="Title" value={form.title} onChangeText={v => set('title', v)} maxLength={128} />
-      <Field testID="editor-origin" label="Website" value={form.origin} onChangeText={v => set('origin', v)} maxLength={2048}
+      <Field testID="editor-origin" label="Website (optional)" value={form.origin} onChangeText={v => set('origin', v)} maxLength={2048}
         placeholder="https://example.com" keyboardType="url" />
       <Field testID="editor-username" label="Username" value={form.username} onChangeText={v => set('username', v)} maxLength={512} />
       <Field testID="editor-password" label="Password" secure value={form.password} onChangeText={v => set('password', v)} maxLength={1024} />

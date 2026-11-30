@@ -76,7 +76,7 @@ export async function addLogin(device, login) {
   await device.tap('tab-logins');
   await device.tap('add-login');
   await device.type('editor-title', login.title);
-  await device.type('editor-origin', login.origin);
+  if (login.origin) await device.type('editor-origin', login.origin);
   await device.type('editor-username', login.username);
   await device.type('editor-password', login.password);
   await device.hideKeyboard();
@@ -181,7 +181,8 @@ async function main() {
   });
 
   await step('Add a login, see its detail and reveal the fixed test password', async () => {
-    await addLogin(d, LOGIN);
+    await addLogin(d, { ...LOGIN, origin: '' });
+    await d.waitForText('No website');
     await d.screenshot('06-detail');
     await d.tap('reveal');
     await d.waitForText(LOGIN.password);

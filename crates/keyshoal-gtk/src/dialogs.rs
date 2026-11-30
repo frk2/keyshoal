@@ -75,7 +75,7 @@ pub fn edit_login(app: &Rc<App>, item: Option<LoginSummary>) {
         list.append(row);
     }
     column.append(&list);
-    column.append(&widgets::note("Website: the address of the sign-in page, such as https://example.com. Chrome fills only that exact HTTPS site."));
+    column.append(&widgets::note("Website is optional. Chrome fills this login only if you save an exact HTTPS site, such as https://example.com."));
     let error = widgets::error_label();
     column.append(&error);
 
