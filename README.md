@@ -19,9 +19,9 @@ Download and extract the `keyshoal-winui-x64` ZIP from the review build, then op
 The package registers Keyshoal's relay with Google Chrome and Chromium for every user, so there is no script to run. **Chrome…** in Keyshoal's main menu shows whether Chrome has connected and the one step left:
 
 1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension`. Do this once per Chrome profile.
-2. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
+2. Open and unlock Keyshoal. On an HTTPS site, the toolbar badge shows how many logins Keyshoal has for that exact origin. Open the extension or press **Alt+Shift+K**, then choose the login: Keyshoal fills it and signs in, or choose **Fill only** to review the form first. On a sign-up page, **Create, save and fill** makes a new password, saves the login and fills the form; you finish signing up. If you typed a login Keyshoal doesn't have yet, **Save to Keyshoal** adds it; if you typed a new password for a saved login, **Update** saves it. On a change-password page, **Change password** makes and saves a new password and fills the form. Each login keeps its last 5 passwords under **Previous passwords** in the app. Turn off **Let Chrome save logins** in the app's main menu to stop Chrome from adding or changing logins.
 
-The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
+The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, or forms that explicitly post to another origin, and it never submits a sign-up form. It remembers each site's sign-in form (synced with the vault) and submits only a form that still matches, or one with a single submit button. A two-step sign-in in one page works; after a full page load, press **Alt+Shift+K** again. Some custom website forms do not fit these rules.
 
 ## iPhone and Android
 

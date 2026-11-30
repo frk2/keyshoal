@@ -113,6 +113,32 @@ public sealed class BindingTests : IDisposable
     }
 
     [Fact]
+    public void ChromeAddsALoginTheAppIsToldAbout()
+    {
+        using var vault = new Vault(TempDir());
+        vault.Create(Pass, "Personal vault");
+        Assert.True(vault.ChromeWritesAllowed());
+        var reply = vault.FillAnswer("{\"action\":\"create\",\"origin\":\"https://example.com\",\"title\":\"Example\",\"username\":\"me\"}");
+        Assert.Contains("\"password\":", reply);
+        var login = Assert.Single(vault.List());
+        Assert.Equal(("Example", "https://example.com", "me"), (login.Title, login.Origin, login.Username));
+        Assert.Equal(28, vault.Reveal(login.Id, null).Length);
+        Assert.Equal(["Chrome added “Example”."], vault.TakeChromeNotices());
+        var first = vault.Reveal(login.Id, null);
+        var changed = vault.FillAnswer("{\"action\":\"update\",\"origin\":\"https://example.com\",\"id\":\"" + login.Id + "\"}");
+        Assert.Contains(first, changed);
+        var history = Assert.Single(vault.PasswordHistory(login.Id, null));
+        Assert.Equal(first, history.Password);
+        Assert.DoesNotContain(first, history.ToString());
+        Assert.Equal(["Chrome changed the password of “Example”."], vault.TakeChromeNotices());
+        Assert.Empty(vault.TakeChromeNotices());
+        vault.SetChromeWritesAllowed(false);
+        Assert.False(vault.ChromeWritesAllowed());
+        Assert.Contains("turned off", vault.FillAnswer("{\"action\":\"create\",\"origin\":\"https://example.com\",\"title\":\"x\",\"username\":\"other\"}"));
+        Assert.Single(vault.List());
+    }
+
+    [Fact]
     public void SyncSessionsMoveLoginsAndMakeConflicts()
     {
         using var a = new Vault(TempDir());

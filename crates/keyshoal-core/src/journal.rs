@@ -7,7 +7,9 @@
 //! one head is a conflict.
 //!
 //! Vault settings (the synced passphrase wrap and the vault's name) are a
-//! second kind of event in the same journal, so they sync the same way.
+//! second kind of event in the same journal, and each login's form memory
+//! (how Chrome fills and submits its sign-in form) a third, so they all sync
+//! the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -32,6 +34,9 @@ pub enum Kind {
     Login = 1,
     /// A new value of a vault setting (one sealed box). The record ID names the setting.
     Setting = 2,
+    /// A new value of a login's form memory (one sealed box). The record ID
+    /// is the login's.
+    Form = 3,
 }
 pub const MIN_EVENT: usize = EVENT_FIXED + 32 + MAC;
 pub const MAX_EVENT: usize = EVENT_FIXED + 32 * MAX_PARENTS + 2 * MAX_BOX + MAC;
@@ -95,6 +100,7 @@ impl Event {
         let kind = match reader.u8(err())? {
             1 => Kind::Login,
             2 => Kind::Setting,
+            3 => Kind::Form,
             _ => return Err(Error::Damaged("Unknown change kind.")),
         };
         let record: RecordId = reader.array(err())?;
@@ -128,7 +134,7 @@ impl Event {
                     return Err(err());
                 }
             }
-            Kind::Setting => {
+            Kind::Setting | Kind::Form => {
                 if cat_len < MIN_SEALED || pass_len != 0 {
                     return Err(err());
                 }
@@ -234,6 +240,7 @@ pub struct Journal {
     events: BTreeMap<EventId, Arc<Event>>,
     heads: Heads,
     settings: Heads,
+    forms: Heads,
     encoded: usize,
 }
 
@@ -266,6 +273,10 @@ impl Journal {
     pub fn settings(&self) -> &BTreeMap<RecordId, BTreeSet<EventId>> {
         &self.settings
     }
+    /// Current values of each login's form memory, by login record ID.
+    pub fn forms(&self) -> &BTreeMap<RecordId, BTreeSet<EventId>> {
+        &self.forms
+    }
     pub fn digest(&self) -> [u8; 32] {
         inventory_digest(self.ids())
     }
@@ -292,36 +303,36 @@ impl Journal {
         if MIN_STORE + encoded > MAX_JOURNAL {
             return Err(Error::Limit("The replica reached its storage limit."));
         }
-        let (heads, settings) = heads_of(&events)?;
+        let [heads, settings, forms] = heads_of(&events)?;
         self.events = events;
         self.heads = heads;
         self.settings = settings;
+        self.forms = forms;
         self.encoded = encoded;
         Ok(added)
     }
 }
 
-fn heads_of(events: &BTreeMap<EventId, Arc<Event>>) -> Result<(Heads, Heads)> {
-    let mut heads = Heads::new();
-    let mut settings = Heads::new();
+/// The current events of each record, for logins, settings and forms.
+fn heads_of(events: &BTreeMap<EventId, Arc<Event>>) -> Result<[Heads; 3]> {
+    let slot = |kind: Kind| match kind {
+        Kind::Login => 0,
+        Kind::Setting => 1,
+        Kind::Form => 2,
+    };
+    let mut all = [Heads::new(), Heads::new(), Heads::new()];
     for (id, event) in events {
-        let into = if event.kind == Kind::Login {
-            &mut heads
-        } else {
-            &mut settings
-        };
-        into.entry(event.record).or_default().insert(*id);
+        all[slot(event.kind)]
+            .entry(event.record)
+            .or_default()
+            .insert(*id);
     }
     for event in events.values() {
         for parent in &event.parents {
             match events.get(parent) {
                 Some(found) if found.record == event.record && found.kind == event.kind => {
-                    let from = if event.kind == Kind::Login {
-                        &mut heads
-                    } else {
-                        &mut settings
-                    };
-                    from.get_mut(&event.record)
+                    all[slot(event.kind)]
+                        .get_mut(&event.record)
                         .expect("record has an entry")
                         .remove(parent);
                 }
@@ -329,14 +340,14 @@ fn heads_of(events: &BTreeMap<EventId, Arc<Event>>) -> Result<(Heads, Heads)> {
             }
         }
     }
-    if heads
-        .values()
-        .chain(settings.values())
+    if all
+        .iter()
+        .flat_map(BTreeMap::values)
         .any(|set| set.is_empty() || set.len() > MAX_PARENTS)
     {
         return Err(Error::Damaged("Invalid or excessive change branches."));
     }
-    Ok((heads, settings))
+    Ok(all)
 }
 
 /// `KSREPL03 ‖ vault ID ‖ event list ‖ HMAC-SHA-256(store key, keyshoal/v3/store ‖ everything before)`.

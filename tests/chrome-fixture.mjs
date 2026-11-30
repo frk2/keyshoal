@@ -1,9 +1,9 @@
-// The Chrome half of the autofill smoke tests: a synthetic HTTPS login page,
-// a disposable Chrome profile with the unpacked extension, a check of the
-// native host registration, and a driver for the real action popup. The
-// WinUI test (chrome-smoke-winui.mjs) uses all of it; the GTK test
-// (gtk/chrome_smoke.mjs) has its own popup driver; both take the extension
-// ID and host manifest from chrome-extension.mjs.
+// The Chrome half of the autofill smoke tests: a synthetic HTTPS site that
+// records form posts, a disposable Chrome profile with the unpacked
+// extension, a check of the native host registration, a driver for the real
+// action popup, and the write flows both apps run. The GTK test
+// (gtk/chrome_smoke.mjs) and the WinUI test (chrome-smoke-winui.mjs) share
+// it; both take the extension ID and host manifest from chrome-extension.mjs.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -26,39 +26,95 @@ export async function poll(check, message, timeout = 5000) {
   throw new Error(message);
 }
 
-/** The HTTPS fixture site on 127.0.0.1 with a self-signed certificate. */
+const fixtureStyle = `<style>
+        body { margin: 0; background: #eef2f7; color: #152036; font: 16px/1.5 system-ui, sans-serif; }
+        main { max-width: 400px; margin: 60px auto; padding: 28px 36px; background: white; border: 1px solid #c7d2e1; border-radius: 12px; }
+        h1 { margin: 4px 0 12px; font-size: 26px; }
+        p { margin: 0 0 12px; color: #465570; }
+        label { display: block; margin: 12px 0; font-weight: 600; }
+        input:not([type=checkbox]) { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; border: 1px solid #8796ad; border-radius: 6px; }
+        button { padding: 8px 14px; font: inherit; color: white; background: #254799; border: 0; border-radius: 6px; }
+        [hidden] { display: none !important; }
+      </style>`;
+const fixturePage = (heading, note, body) => `<!doctype html><meta name="viewport" content="width=device-width"><title>Keyshoal Chrome fixture</title>${fixtureStyle}
+      <main><p>SYNTHETIC TEST SITE</p><h1>${heading}</h1><p>${note}</p>${body}</main>`;
+
+/** The fixture pages, by path. */
+function fixtureHtml(url) {
+  const signin = (action, autocomplete) => fixturePage('Keyshoal Chrome fixture', 'Sign in. Keyshoal fills these fields and, when it knows this form, submits it.',
+    `<form method="post" action="${action}">
+      <label>Username<input name="login" autocomplete="username" type="text"></label>
+      <label>Password<input name="pass" autocomplete="${autocomplete}" type="password"></label>
+      <button type="submit">Sign in</button></form>`);
+  switch (url) {
+    case '/external': return signin('https://localhost:1/collect', 'current-password');
+    case '/register': return signin('/submit', 'new-password');
+    // The same sign-in, rebuilt: other field names and two buttons.
+    case '/changed': return fixturePage('Keyshoal Chrome fixture', 'This sign-in form changed since Keyshoal learned it.',
+      `<form method="post" action="/submit">
+      <label>Username<input name="user_v2" autocomplete="username" type="text"></label>
+      <label>Password<input name="pw_v2" autocomplete="current-password" type="password"></label>
+      <button type="submit">Continue</button> <button type="submit" formaction="/submit?cancel">Cancel</button></form>`);
+    // A two-step sign-in in one page, as many identity providers have.
+    case '/two-step': return fixturePage('Keyshoal Chrome fixture', 'Two-step sign-in: the username first, then the password.',
+      `<form id="first"><label>Username<input name="identifier" autocomplete="username" type="text"></label>
+      <button type="submit">Next</button></form>
+      <form id="second" method="post" action="/submit" hidden><input type="hidden" name="login">
+      <label>Password<input name="pass" autocomplete="current-password" type="password"></label>
+      <button type="submit">Sign in</button></form>
+      <script>
+        document.getElementById('first').addEventListener('submit', event => {
+          event.preventDefault();
+          document.querySelector('#second [name=login]').value = document.querySelector('[name=identifier]').value;
+          setTimeout(() => { document.getElementById('first').hidden = true; document.getElementById('second').hidden = false; }, 300);
+        });
+      </script>`);
+    case '/change-password': return fixturePage('Keyshoal Chrome fixture', 'Change your password. Keyshoal makes the new one and keeps the old one in its history.',
+      `<form method="post" action="/password-changed">
+      <label>Current password<input name="current" autocomplete="current-password" type="password"></label>
+      <label>New password<input name="next" autocomplete="new-password" type="password"></label>
+      <label>Confirm new password<input name="confirm" autocomplete="new-password" type="password"></label>
+      <button type="submit">Change password</button></form>`);
+    case '/signup': return fixturePage('Keyshoal Chrome fixture', 'Create an account. Keyshoal generates the password, saves it, then fills it here.',
+      `<form method="post" action="/signup-done">
+      <label>Email<input name="email" autocomplete="email" type="email"></label>
+      <label>Password<input name="new" autocomplete="new-password" type="password"></label>
+      <label>Confirm password<input name="confirm" autocomplete="new-password" type="password"></label>
+      <label><input type="checkbox" name="terms"> I accept the terms</label>
+      <button type="submit">Create account</button></form>`);
+    default: return signin('/submit', 'current-password');
+  }
+}
+
+/** The HTTPS fixture site on 127.0.0.1 with a self-signed certificate. Form posts land in `submissions`. */
 export async function fixtureServer(folder) {
   const cert = path.join(folder, 'fixture-cert.pem');
   const key = path.join(folder, 'fixture-key.pem');
   execFileSync(process.env.KEYSHOAL_TEST_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
     '-days', '1', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const submissions = [];
   const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }, (req, res) => {
-    const other = req.url === '/external' ? 'https://localhost:1/collect' : '/submit';
-    const autocomplete = req.url === '/register' ? 'new-password' : 'current-password';
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const form = Object.fromEntries(new URLSearchParams(body));
+        submissions.push({ host: req.headers.host, path: req.url, form });
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(fixturePage('Signed in', 'The fixture received the form.', ''));
+      });
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Keyshoal Chrome fixture</title>
-      <style>
-        body { margin: 0; background: #eef2f7; color: #152036; font: 16px/1.5 system-ui, sans-serif; }
-        main { max-width: 400px; margin: 60px auto; padding: 28px 36px; background: white; border: 1px solid #c7d2e1; border-radius: 12px; }
-        h1 { margin: 4px 0 12px; font-size: 26px; }
-        p { margin: 0 0 12px; color: #465570; }
-        label { display: block; margin: 12px 0; font-weight: 600; }
-        input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; border: 1px solid #8796ad; border-radius: 6px; }
-        button { padding: 8px 14px; font: inherit; color: white; background: #254799; border: 0; border-radius: 6px; }
-      </style>
-      <main><p>SYNTHETIC TEST SITE</p><h1>Keyshoal Chrome fixture</h1><p>Autofill puts the login in these fields. It does not submit the form.</p>
-      <form method="post" action="${other}">
-      <label>Username<input autocomplete="username" type="email"></label>
-      <label>Password<input autocomplete="${autocomplete}" type="password"></label>
-      <button type="submit">Sign in</button></form></main>`);
+    res.end(fixtureHtml(req.url));
   });
   await new Promise((resolve, reject) => {
     server.on('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
   const port = server.address().port;
-  return { server, port, origin: 'https://127.0.0.1:' + port, close: () => server.close() };
+  return { server, port, origin: 'https://127.0.0.1:' + port, other: 'https://localhost:' + port, submissions, close: () => server.close() };
 }
 
 /**
@@ -70,12 +126,14 @@ export async function fixtureServer(folder) {
  * On Windows the app registered the relay when it started
  * (Keyshoal.Core/ChromeSetup.cs): this checks that registration and adds none.
  * On Linux it registers the relay in the disposable profile, as a developer
- * would; the GTK test checks the package's system-wide registration.
+ * would, unless `register` is false: the GTK test against the installed
+ * package checks the package's system-wide registration instead. `cdp`
+ * opens the popup through the DevTools protocol instead of Alt+Shift+K.
  */
-export async function openChrome({ folder, env, packagedChrome }) {
+export async function openChrome({ folder, env, packagedChrome, cdp = false, register = true }) {
   const extension = packagedChrome ? path.join(packagedChrome, 'extension') : path.resolve('extension');
   const hostFile = name => packagedChrome ? path.join(packagedChrome, name) : path.resolve('target', 'debug', name);
-  const cdpAction = windows || process.env.KEYSHOAL_TEST_CDP_ACTION === '1';
+  const cdpAction = cdp || windows || process.env.KEYSHOAL_TEST_CDP_ACTION === '1';
   const id = extensionId(extension);
   const profile = path.join(folder, 'browser');
   let uninstall;
@@ -89,7 +147,7 @@ export async function openChrome({ folder, env, packagedChrome }) {
     assert.equal(path.resolve(registered.match(/REG_SZ\s+(.+?)\s*$/m)[1]).toLowerCase(), path.resolve(manifest).toLowerCase(),
       'Keyshoal did not register its own host manifest with Chrome.');
     uninstall = () => execFileSync('reg.exe', ['delete', key, '/f'], { windowsHide: true, stdio: 'ignore' });
-  } else {
+  } else if (register) {
     const dir = path.join(folder, 'packaged-host');
     mkdirSync(dir, { recursive: true });
     const relay = path.join(dir, 'keyshoal-chrome-host');
@@ -120,8 +178,9 @@ export async function openChrome({ folder, env, packagedChrome }) {
     const popupUrl = 'chrome-extension://' + id + '/popup.html';
 
     // Opens the real action popup on `url` and waits until it shows `text`.
+    // `url` null: the page as it is.
     async function action(url, text) {
-      await page.goto(url);
+      if (url) await page.goto(url);
       await page.bringToFront();
       if (browserCDP) {
         const { targetInfos } = await browserCDP.send('Target.getTargets', { filter: [{ type: 'tab', exclude: false }] });
@@ -169,9 +228,22 @@ export async function openChrome({ folder, env, packagedChrome }) {
       const waitStatus = text => poll(async () => (await popupStatus())?.includes(text), 'The popup did not show: ' + text)
         .catch(async error => { throw new Error(error.message + ' (status: ' + await popupStatus() + ')'); });
       await waitStatus(text);
+      const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
       return {
-        waitStatus,
-        fill: () => evaluate('document.querySelector("#entries button").click()'),
+        waitStatus, evaluate, click,
+        // The first login's buttons: fill only, or fill and sign in.
+        fill: () => click('#entries .fillonly'),
+        signIn: (title = null) => title
+          ? evaluate(`[...document.querySelectorAll('#entries .signin')].find(b => b.firstChild.textContent === ${JSON.stringify(title)}).click()`)
+          : click('#entries .signin'),
+        // The add form: its title and username, then its button.
+        add: (title, username) => evaluate(`(() => {
+          document.querySelector('#title').value = ${JSON.stringify(title)};
+          if (${JSON.stringify(username)} !== null) document.querySelector('#username').value = ${JSON.stringify(username)};
+          document.querySelector('#save').click();
+        })()`),
+        addShown: () => evaluate('!document.querySelector("#add").hidden'),
+        detail: () => evaluate('document.querySelector("#detail").textContent'),
         screenshot: async name => {
           if (!process.env.KEYSHOAL_EVIDENCE) return;
           const result = await command('Page.captureScreenshot', { format: 'png' });
@@ -188,9 +260,176 @@ export async function openChrome({ folder, env, packagedChrome }) {
         }
       };
     }
-    return { browser, page, action, uninstall };
+    // The toolbar badge of the active tab, read in the extension's worker.
+    async function badge() {
+      const worker = browser.serviceWorkers().find(w => w.url().startsWith('chrome-extension://' + id + '/')) ??
+        await browser.waitForEvent('serviceworker', { predicate: w => w.url().startsWith('chrome-extension://' + id + '/') });
+      return worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        return chrome.action.getBadgeText({ tabId: tab.id });
+      });
+    }
+    return { browser, page, inspect, action, badge, uninstall };
   } catch (error) {
     try { uninstall?.(); } finally { await browser.close(); }
     throw error;
   }
+}
+
+/**
+ * The flows that add to the vault, remember forms and submit, on the fixture's
+ * second origin (`other`, which has no login yet). `desktop` drives the app:
+ * `titles()` lists its logins, `notice(text)` waits for its notice of a
+ * login Chrome added or changed, `history(title, count)` reveals a login's
+ * previous passwords, `chromeWrites(on)` flips "Let Chrome save logins".
+ * `prefix` names the screenshots.
+ */
+export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' }) {
+  const { page, action, badge } = chrome;
+  const { other, submissions } = server;
+  const shot = async name => {
+    if (process.env.KEYSHOAL_EVIDENCE) await page.screenshot({ path: path.join(process.env.KEYSHOAL_EVIDENCE, 'chrome-' + prefix + name + '.png') });
+  };
+  const posted = async count => poll(() => submissions.length === count, 'The fixture did not receive the form.', 8000);
+  const TYPED = 'Typed-password-on-the-page-1';
+
+  // The badge: no login on this origin yet.
+  await page.goto(other + '/');
+  await poll(async () => (await badge()) === '', 'The badge shows a login for a new origin.');
+
+  // 1. Save a login typed on the page, with its form.
+  await page.getByLabel('Username').fill('typed-user');
+  await page.getByLabel('Password').fill(TYPED);
+  let popup = await action(null, 'No saved login. You’ve typed a password on this page.');
+  await popup.screenshot(prefix + '11-save-typed');
+  await popup.add('Typed login', null);
+  await popup.waitStatus('Saved “Typed login” in Keyshoal.');
+  await popup.screenshot(prefix + '12-saved-typed');
+  await popup.close();
+  await desktop.notice('Chrome added “Typed login”.');
+  assert.ok((await desktop.titles()).includes('Typed login'));
+  console.log('ok - a login typed on a page is saved to the vault from the popup, and the app shows it');
+
+  // 2. The badge knows the site, and Sign in fills and submits the remembered form.
+  await page.goto(other + '/');
+  await poll(async () => (await badge()) === '1', 'The badge does not show the saved login.');
+  const before = submissions.length;
+  popup = await action(other + '/', 'Choose a login. Keyshoal fills it and signs in.');
+  await popup.screenshot(prefix + '13-known-site');
+  await popup.signIn();
+  await popup.waitStatus('Signed in with “Typed login”.');
+  await posted(before + 1);
+  assert.deepEqual(submissions.at(-1).form, { login: 'typed-user', pass: TYPED });
+  assert.equal(submissions.at(-1).path, '/submit');
+  await popup.screenshot(prefix + '14-signed-in');
+  await popup.close();
+  console.log('ok - the toolbar badge counts the logins for the exact origin; Sign in fills the remembered form and submits it');
+
+  // 3. A form that changed: filled, not submitted. Fill only never submits.
+  popup = await action(other + '/changed', 'Choose a login.');
+  await popup.signIn();
+  await popup.waitStatus('Filled. Review the form before submitting.');
+  assert.equal(await page.getByLabel('Password').inputValue(), TYPED);
+  await delay(500);
+  assert.equal(submissions.length, before + 1, 'A changed form was submitted.');
+  await popup.screenshot(prefix + '15-changed-form-not-submitted');
+  await popup.close();
+  popup = await action(other + '/', 'Choose a login.');
+  await popup.fill();
+  await popup.waitStatus('Filled. Review the form before submitting.');
+  assert.equal(await page.getByLabel('Password').inputValue(), TYPED);
+  await delay(500);
+  assert.equal(submissions.length, before + 1, 'Fill only submitted the form.');
+  await popup.close();
+  console.log('ok - a form that no longer matches is filled but not submitted, and Fill only never submits');
+
+  // 4. A two-step sign-in in one page.
+  popup = await action(other + '/two-step', 'Choose a login.');
+  await popup.signIn();
+  await popup.waitStatus('Signed in with “Typed login”.');
+  await posted(before + 2);
+  assert.deepEqual(submissions.at(-1).form, { login: 'typed-user', pass: TYPED });
+  await popup.screenshot(prefix + '16-two-step-signed-in');
+  await popup.close();
+  console.log('ok - a two-step sign-in fills the username, continues, then fills the password and submits');
+
+  // 5. A sign-up form: Keyshoal generates, saves, then fills. It does not submit.
+  popup = await action(other + '/signup', 'This page has a sign-up form.');
+  await popup.screenshot(prefix + '17-signup-offer');
+  await popup.add('New account', 'new-user@example.test');
+  await popup.waitStatus('Saved “New account” and filled the form.');
+  await popup.screenshot(prefix + '18-signup-saved-and-filled');
+  await popup.close();
+  const generated = await page.getByLabel('Password', { exact: true }).inputValue();
+  assert.equal(generated.length, 28);
+  assert.equal(await page.getByLabel('Confirm password').inputValue(), generated);
+  assert.equal(await page.getByLabel('Email').inputValue(), 'new-user@example.test');
+  await delay(500);
+  assert.equal(submissions.length, before + 2, 'A sign-up form was submitted.');
+  await shot('19-signup-filled-masked');
+  await desktop.notice('Chrome added “New account”.');
+  assert.ok((await desktop.titles()).includes('New account'));
+  // The vault holds the same password: fill it on the sign-in page.
+  popup = await action(other + '/', 'Choose a login.');
+  await popup.evaluate(`[...document.querySelectorAll('#entries .login')].find(r => r.querySelector('.signin').firstChild.textContent === 'New account').querySelector('.fillonly').click()`);
+  await popup.waitStatus('Filled.');
+  assert.equal(await page.getByLabel('Password').inputValue(), generated);
+  await popup.close();
+  console.log('ok - on a sign-up form Keyshoal generates a password, saves it in the vault, fills both fields and does not submit');
+
+  // 6. A new password typed on the sign-in form updates the login; the old
+  // one is kept in its history.
+  const CHANGED = 'Typed-password-changed-2';
+  await page.goto(other + '/');
+  await page.getByLabel('Username').fill('typed-user');
+  await page.getByLabel('Password').fill(CHANGED);
+  popup = await action(null, 'Choose a login, or update it with the password you typed.');
+  await popup.screenshot(prefix + '21-update-typed-offer');
+  await popup.click('#changes .change');
+  await popup.waitStatus('Updated “Typed login”.');
+  await popup.close();
+  await desktop.notice('Chrome changed the password of “Typed login”.');
+  assert.deepEqual(await desktop.history('Typed login', 1), [TYPED]);
+  const signedIn = submissions.length;
+  popup = await action(other + '/', 'Choose a login.');
+  await popup.signIn('Typed login');
+  await popup.waitStatus('Signed in with “Typed login”.');
+  await posted(signedIn + 1);
+  assert.deepEqual(submissions.at(-1).form, { login: 'typed-user', pass: CHANGED });
+  await popup.close();
+  console.log('ok - a new password typed on a sign-in form updates the saved login, and the old one is in its history');
+
+  // 7. A change-password page: Keyshoal makes the new password, saves it,
+  // fills the old and new fields, and does not submit.
+  popup = await action(other + '/change-password', 'This page changes a password.');
+  await popup.screenshot(prefix + '22-change-password-offer');
+  await popup.evaluate(`[...document.querySelectorAll('#changes .change')].find(b => b.textContent.includes('Typed login')).click()`);
+  await popup.waitStatus('Saved a new password for “Typed login” and filled the form.');
+  await popup.screenshot(prefix + '23-change-password-filled');
+  await popup.close();
+  assert.equal(await page.getByLabel('Current password').inputValue(), CHANGED);
+  const fresh = await page.getByLabel('New password', { exact: true }).inputValue();
+  assert.equal(fresh.length, 28);
+  assert.equal(await page.getByLabel('Confirm new password').inputValue(), fresh);
+  await delay(500);
+  assert.equal(submissions.length, signedIn + 1, 'A change-password form was submitted.');
+  await shot('24-change-password-filled-masked');
+  await desktop.notice('Chrome changed the password of “Typed login”.');
+  assert.deepEqual(await desktop.history('Typed login', 2), [CHANGED, TYPED]);
+  console.log('ok - on a change-password page Keyshoal saves a new password, fills the old and new fields, does not submit, and keeps the history');
+
+  // 8. No duplicate login, and the setting turns browser writes off.
+  popup = await action(other + '/signup', 'This page has a sign-up form.');
+  await popup.add('Again', 'new-user@example.test');
+  await popup.waitStatus('Keyshoal already has a login with this username for this website.');
+  await popup.close();
+  await desktop.chromeWrites(false);
+  popup = await action(other + '/signup', 'Choose a login. Keyshoal fills it and signs in.');
+  assert.equal(await popup.addShown(), false);
+  await popup.screenshot(prefix + '20-writes-off');
+  await popup.close();
+  await desktop.chromeWrites(true);
+  popup = await action(other + '/signup', 'This page has a sign-up form.');
+  await popup.close();
+  console.log('ok - a second login with the same username is refused, and "Let Chrome save logins" turns saving off and on');
 }

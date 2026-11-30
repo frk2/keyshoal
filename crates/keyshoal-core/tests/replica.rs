@@ -76,17 +76,20 @@ fn website_is_optional_in_the_vault_but_required_for_chrome() {
     let site = "https://fixture.example.test";
     let list = json!({"action": "list", "origin": site});
     let fill = json!({"action": "fill", "origin": site, "id": id});
-    assert_eq!(answer_native(Some(&a), &list), json!({"entries": []}));
+    assert_eq!(
+        answer_native(Some(&a), &list),
+        json!({"entries": [], "canAdd": true})
+    );
 
     login.origin = "https://Fixture.example.test:443/signin".into();
     assert_eq!(a.save(&mut rng, &login, Some(&id)).unwrap(), id);
     assert_eq!(
         answer_native(Some(&a), &list),
-        json!({"entries": [{"id": id, "title": "Fixture"}]})
+        json!({"entries": [{"id": id, "title": "Fixture", "username": login.username}], "canAdd": true})
     );
     assert_eq!(
         answer_native(Some(&a), &fill),
-        json!({"username": login.username, "password": "fixture password"})
+        json!({"username": login.username, "password": "fixture password", "form": null})
     );
 
     // Clearing an existing website must also remove the Chrome match on peers.
@@ -104,7 +107,10 @@ fn website_is_optional_in_the_vault_but_required_for_chrome() {
     assert_eq!(entry.title, "Fixture");
     assert!(entry.origin.is_empty());
     assert_eq!(b.reveal(&id, None).unwrap().as_str(), "fixture password");
-    assert_eq!(answer_native(Some(&b), &list), json!({"entries": []}));
+    assert_eq!(
+        answer_native(Some(&b), &list),
+        json!({"entries": [], "canAdd": true})
+    );
     assert_eq!(
         answer_native(Some(&b), &fill),
         json!({"error": "No login for this site."})
@@ -152,7 +158,10 @@ fn listing_and_sync_never_open_a_password_box() {
         Some(&b),
         &json!({"action": "list", "origin": "https://fixture.example.test"}),
     );
-    assert_eq!(listed, json!({"entries": [{"id": id, "title": "Fixture"}]}));
+    assert_eq!(
+        listed,
+        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true})
+    );
     assert!(b.reveal(&id, None).is_err());
     let mut c = Replica::new(k);
     sync(&mut c, &mut b, &mut rng);
@@ -500,4 +509,143 @@ fn canonical_origins_are_idempotent() {
             "{input}"
         );
     }
+}
+
+#[test]
+fn form_memory_syncs_and_concurrent_values_resolve_without_a_login_conflict() {
+    let mut rng = TestRandom::new(60);
+    let k = keys(60);
+    let mut a = Replica::new(k.clone());
+    let id = a.save(&mut rng, &fields("Site", "pw"), None).unwrap();
+    let mut b = Replica::new(k.clone());
+    sync(&mut a, &mut b, &mut rng);
+    assert!(a.form(&id).is_none());
+    a.put_form(&mut rng, &id, 100, b"from A").unwrap();
+    b.put_form(&mut rng, &id, 200, b"from B").unwrap();
+    sync(&mut a, &mut b, &mut rng);
+    assert_eq!(a.digest(), b.digest());
+    for replica in [&a, &b] {
+        assert_eq!(
+            replica.form(&id).unwrap().as_slice(),
+            b"from B",
+            "latest change wins"
+        );
+        let entry = &replica.catalogue().unwrap()[0];
+        assert!(!entry.conflict, "form memory never conflicts the login");
+        assert_eq!(replica.reveal(&id, None).unwrap().as_str(), "pw");
+    }
+    assert_eq!(
+        a.journal().forms()[&keyshoal_core::replica::parse_record_id(&id).unwrap()].len(),
+        2
+    );
+    // The next value replaces both.
+    a.put_form(&mut rng, &id, 150, b"merged").unwrap();
+    assert_eq!(a.form(&id).unwrap().as_slice(), b"merged");
+    // It survives the store file, and is sealed.
+    let store = a.store_bytes();
+    assert!(!contains(&store, b"merged"));
+    let reopened = Replica::open(k.clone(), &store).unwrap();
+    assert_eq!(reopened.form(&id).unwrap().as_slice(), b"merged");
+    // A form value is not a setting, and the other vault's key cannot read it.
+    assert!(
+        reopened
+            .setting(&keyshoal_core::replica::parse_record_id(&id).unwrap())
+            .is_none()
+    );
+    assert!(a.put_form(&mut rng, &"0".repeat(32), 1, b"x").is_err());
+    a.delete(&id).unwrap();
+    assert!(
+        a.put_form(&mut rng, &id, 1, b"x").is_err(),
+        "no form memory for a deleted login"
+    );
+}
+
+fn past(replica: &Replica, id: &str) -> Vec<String> {
+    replica
+        .history(id, None)
+        .unwrap()
+        .iter()
+        .map(|p| p.password.to_string())
+        .collect()
+}
+
+#[test]
+fn history_keeps_the_five_newest_replaced_passwords() {
+    let mut rng = TestRandom::new(70);
+    let k = keys(70);
+    let mut a = Replica::new(k.clone());
+    let id = a.save(&mut rng, &fields("Site", "p0"), None).unwrap();
+    assert!(past(&a, &id).is_empty());
+    for n in 1..8u64 {
+        a.save_at(
+            &mut rng,
+            &fields("Site", &format!("p{n}")),
+            Some(&id),
+            100 + n,
+        )
+        .unwrap();
+    }
+    assert_eq!(a.reveal(&id, None).unwrap().as_str(), "p7");
+    assert_eq!(past(&a, &id), ["p6", "p5", "p4", "p3", "p2"]);
+    assert_eq!(a.history(&id, None).unwrap()[0].replaced_at_ms, 107);
+    // A title change keeps the history; going back to an old password moves
+    // it out of the history and keeps the replaced one.
+    a.save(&mut rng, &fields("Renamed", "p7"), Some(&id))
+        .unwrap();
+    assert_eq!(past(&a, &id), ["p6", "p5", "p4", "p3", "p2"]);
+    a.save_at(&mut rng, &fields("Renamed", "p4"), Some(&id), 200)
+        .unwrap();
+    assert_eq!(past(&a, &id), ["p7", "p6", "p5", "p3", "p2"]);
+    // It is sealed in the store, survives reopening, and syncs.
+    let store = a.store_bytes();
+    assert!(!contains(&store, b"p6"));
+    let reopened = Replica::open(k.clone(), &store).unwrap();
+    assert_eq!(past(&reopened, &id), ["p7", "p6", "p5", "p3", "p2"]);
+    let mut b = Replica::new(k);
+    sync(&mut a, &mut b, &mut rng);
+    assert_eq!(past(&b, &id), ["p7", "p6", "p5", "p3", "p2"]);
+    // Large passwords: the oldest history is dropped until the box fits.
+    let big = |c: char| "𝄞".repeat(1023) + &c.to_string();
+    for c in ['a', 'b', 'c', 'd', 'e'] {
+        a.save(&mut rng, &fields("Renamed", &big(c)), Some(&id))
+            .unwrap();
+    }
+    let kept = a.history(&id, None).unwrap();
+    assert!(!kept.is_empty() && kept.len() < 5, "{}", kept.len());
+    assert_eq!(kept[0].password.as_str(), big('d'));
+    assert_eq!(a.reveal(&id, None).unwrap().as_str(), big('e'));
+}
+
+#[test]
+fn resolving_a_conflict_keeps_the_other_versions_passwords() {
+    let mut rng = TestRandom::new(71);
+    let k = keys(71);
+    let mut a = Replica::new(k.clone());
+    let id = a.save(&mut rng, &fields("Site", "base"), None).unwrap();
+    let mut b = Replica::new(k);
+    sync(&mut a, &mut b, &mut rng);
+    a.save_at(&mut rng, &fields("Site", "from A"), Some(&id), 10)
+        .unwrap();
+    b.save_at(&mut rng, &fields("Site", "from B"), Some(&id), 20)
+        .unwrap();
+    sync(&mut a, &mut b, &mut rng);
+    assert!(a.history(&id, None).is_err(), "a conflict needs a version");
+    let chosen = a
+        .variants(&id)
+        .unwrap()
+        .into_iter()
+        .find(|v| a.reveal(&id, Some(&v.version)).unwrap().as_str() == "from B")
+        .unwrap();
+    assert_eq!(
+        a.history(&id, Some(&chosen.version)).unwrap()[0]
+            .password
+            .as_str(),
+        "base"
+    );
+    let stamp = a.stamp(&id).unwrap();
+    a.resolve_at(&mut rng, &id, &chosen.version, &stamp, 30)
+        .unwrap();
+    assert_eq!(a.reveal(&id, None).unwrap().as_str(), "from B");
+    assert_eq!(past(&a, &id), ["from A", "base"]);
+    assert_eq!(a.history(&id, None).unwrap()[0].replaced_at_ms, 30);
 }

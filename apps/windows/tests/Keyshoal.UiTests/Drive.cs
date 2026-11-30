@@ -140,6 +140,41 @@ internal static class Drive
             case "lock":
                 Lock(s);
                 return "";
+            case "history":
+                // The previous passwords of a login, revealed, newest first.
+                s.Nav("Logins");
+                s.SelectLogin(a[0]);
+                s.WaitText("DetailTitle", a[0]);
+                s.Find("RevealPrevious" + a[1]);
+                var past = new List<string>();
+                for (var n = 1; s.TryFind("RevealPrevious" + n) is { } toggle; n++)
+                {
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                    s.WaitUntil(() => s.Text("PreviousPassword" + n) != "••••••••••••", $"previous password {n}");
+                    past.Add(s.Text("PreviousPassword" + n));
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                }
+                return System.Text.Json.JsonSerializer.Serialize(past);
+            case "titles":
+                s.Nav("Logins");
+                return System.Text.Json.JsonSerializer.Serialize(s.Logins());
+            case "wait-notice":
+                s.WaitUntil(() => s.TryFind("ChromeNotice") is { } bar && bar.Name.Contains(a[0], StringComparison.Ordinal),
+                    $"the Chrome notice '{a[0]}'", TimeSpan.FromSeconds(10));
+                return "";
+            case "chrome-writes":
+            {
+                var on = a[0] == "on";
+                s.Nav("Settings");
+                var toggle = s.Find("ChromeWrites");
+                if ((toggle.Patterns.Toggle.Pattern.ToggleState.Value == ToggleState.On) != on)
+                {
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                }
+                s.WaitText("ChromeWritesMessage", on ? "Chrome can save logins" : "Chrome can no longer save logins");
+                s.Nav("Logins");
+                return "";
+            }
             case "close":
                 s.Close();
                 return "";

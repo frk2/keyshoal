@@ -12,7 +12,7 @@ use crate::{
     keys::{VaultId, VaultKeys},
     limits::{MAX_LOGINS, MAX_TITLE_CHARS},
     random::array,
-    record::{self, Catalogue, LoginFields, RecordId},
+    record::{self, Catalogue, LoginFields, PastPassword, RecordId},
 };
 
 /// One login as a list shows it. It never holds the password.
@@ -43,6 +43,9 @@ pub struct Variant {
 pub const SETTING_PASSPHRASE: RecordId = setting_id(1);
 /// The vault's name and creation time.
 pub const SETTING_INFO: RecordId = setting_id(2);
+/// Whether Chrome may add logins and form memory: one byte, 0 for no.
+/// Absent means yes.
+pub const SETTING_CHROME_WRITES: RecordId = setting_id(3);
 
 const fn setting_id(n: u8) -> RecordId {
     let mut id = [0u8; 16];
@@ -69,11 +72,19 @@ pub struct Replica {
     journal: Journal,
 }
 
-fn setting_aad(vault: &VaultId, id: &RecordId) -> Vec<u8> {
-    let mut out = crypto::label("setting");
+fn value_aad(kind: &str, vault: &VaultId, id: &RecordId) -> Vec<u8> {
+    let mut out = crypto::label(kind);
     out.extend_from_slice(vault);
     out.extend_from_slice(id);
     out
+}
+
+fn aad_label(kind: Kind) -> &'static str {
+    if kind == Kind::Form {
+        "form"
+    } else {
+        "setting"
+    }
 }
 
 pub fn parse_record_id(id: &str) -> Result<RecordId> {
@@ -224,10 +235,9 @@ impl Replica {
             .collect()
     }
 
-    /// Opens a password. Without `version` the login must have one current version.
-    pub fn reveal(&self, id: &str, version: Option<&str>) -> Result<Zeroizing<String>> {
-        let record = parse_record_id(id)?;
-        let heads = self.heads(&record)?;
+    /// The live event `version` names, or the login's only current version.
+    fn chosen(&self, record: &RecordId, version: Option<&str>) -> Result<&Event> {
+        let heads = self.heads(record)?;
         let chosen = match version {
             Some(version) => {
                 let version = parse_version(version)?;
@@ -251,7 +261,29 @@ impl Replica {
                 Error::NotFound
             });
         }
-        record::open_password(&self.keys, &record, event.password_box())
+        Ok(event)
+    }
+
+    /// Opens a password. Without `version` the login must have one current version.
+    pub fn reveal(&self, id: &str, version: Option<&str>) -> Result<Zeroizing<String>> {
+        let record = parse_record_id(id)?;
+        record::open_password(
+            &self.keys,
+            &record,
+            self.chosen(&record, version)?.password_box(),
+        )
+    }
+
+    /// The passwords a login replaced, newest first (at most five). Opens the
+    /// password box, like [`Self::reveal`].
+    pub fn history(&self, id: &str, version: Option<&str>) -> Result<Vec<PastPassword>> {
+        let record = parse_record_id(id)?;
+        record::open_password_box(
+            &self.keys,
+            &record,
+            self.chosen(&record, version)?.password_box(),
+        )
+        .map(|(_, history)| history)
     }
 
     fn single_live_head(&self, record: &RecordId, verb: &'static str) -> Result<BTreeSet<EventId>> {
@@ -270,20 +302,39 @@ impl Replica {
     }
 
     /// Saves a new login (`id = None`) or a new version of one. Returns its ID.
+    /// A new password moves the old one into the login's history, with an
+    /// unknown time; apps use [`Self::save_at`].
     pub fn save(
         &mut self,
         rng: &mut dyn Random,
         fields: &LoginFields,
         id: Option<&str>,
     ) -> Result<String> {
-        self.save_with(rng, fields, id, true)
+        self.save_at(rng, fields, id, 0)
     }
 
-    /// Saves a new login even past the login limit. Only rotation uses it,
-    /// so that splitting conflicts into separate logins cannot block it.
-    /// The event and storage limits still apply.
-    pub fn save_uncapped(&mut self, rng: &mut dyn Random, fields: &LoginFields) -> Result<String> {
-        self.save_with(rng, fields, None, false)
+    /// [`Self::save`], recording `now_ms` as when a replaced password was
+    /// replaced.
+    pub fn save_at(
+        &mut self,
+        rng: &mut dyn Random,
+        fields: &LoginFields,
+        id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<String> {
+        self.save_with(rng, fields, id, true, now_ms, None)
+    }
+
+    /// Saves a new login with its history even past the login limit. Only
+    /// rotation uses it, so that splitting conflicts into separate logins
+    /// cannot block it. The event and storage limits still apply.
+    pub fn save_uncapped(
+        &mut self,
+        rng: &mut dyn Random,
+        fields: &LoginFields,
+        history: Vec<PastPassword>,
+    ) -> Result<String> {
+        self.save_with(rng, fields, None, false, 0, Some(history))
     }
 
     fn save_with(
@@ -292,6 +343,8 @@ impl Replica {
         fields: &LoginFields,
         id: Option<&str>,
         capped: bool,
+        now_ms: u64,
+        history: Option<Vec<PastPassword>>,
     ) -> Result<String> {
         let (record, parents) = match id {
             Some(id) => {
@@ -315,7 +368,24 @@ impl Replica {
                 (record, BTreeSet::new())
             }
         };
-        let sealed = record::seal(rng, &self.keys, &record, fields)?;
+        let history = match (history, parents.first()) {
+            (Some(history), _) => history,
+            (None, None) => Vec::new(),
+            // A version that does not open passes on no history; it must
+            // not block the edit that replaces it.
+            (None, Some(parent)) => {
+                record::open_password_box(&self.keys, &record, self.event(parent).password_box())
+                    .map(|(old, earlier)| {
+                        let replaced = PastPassword {
+                            password: old,
+                            replaced_at_ms: now_ms,
+                        };
+                        record::next_history(&fields.password, [replaced], earlier)
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        let sealed = self.seal_fitting(rng, &record, fields, history)?;
         self.append(Event::new(
             &self.keys,
             Kind::Login,
@@ -325,6 +395,24 @@ impl Replica {
             &sealed.password,
         )?)?;
         Ok(hex(&record))
+    }
+
+    /// Seals a login, dropping its oldest history until the box fits.
+    fn seal_fitting(
+        &self,
+        rng: &mut dyn Random,
+        record: &RecordId,
+        fields: &LoginFields,
+        mut history: Vec<PastPassword>,
+    ) -> Result<record::SealedLogin> {
+        loop {
+            match record::seal_with_history(rng, &self.keys, record, fields, &history) {
+                Err(Error::Limit(_)) if !history.is_empty() => {
+                    history.pop();
+                }
+                sealed => return sealed,
+            }
+        }
     }
 
     fn catalogue_len(&self) -> usize {
@@ -354,8 +442,32 @@ impl Replica {
 
     /// Keeps one version of a conflicted login, which may be a deletion.
     /// `stamp` must be the stamp the user saw, so a version that arrived
-    /// meanwhile is not dropped unseen.
+    /// meanwhile is not dropped unseen. The chosen version is copied as it is.
     pub fn resolve(&mut self, id: &str, version: &str, stamp: &str) -> Result<()> {
+        self.resolve_with(id, version, stamp, None)
+    }
+
+    /// [`Self::resolve`], keeping the passwords of the versions not chosen:
+    /// they go into the kept version's history (replaced at `now_ms`), ahead
+    /// of the histories of all the versions.
+    pub fn resolve_at(
+        &mut self,
+        rng: &mut dyn Random,
+        id: &str,
+        version: &str,
+        stamp: &str,
+        now_ms: u64,
+    ) -> Result<()> {
+        self.resolve_with(id, version, stamp, Some((rng, now_ms)))
+    }
+
+    fn resolve_with(
+        &mut self,
+        id: &str,
+        version: &str,
+        stamp: &str,
+        reseal: Option<(&mut dyn Random, u64)>,
+    ) -> Result<()> {
         let record = parse_record_id(id)?;
         let stale = Error::Conflict("These versions changed. Review the conflict again.");
         let heads = self.heads(&record)?.clone();
@@ -364,10 +476,16 @@ impl Replica {
             return Err(stale);
         }
         let chosen = self.event(&version);
-        let (catalogue, password) = (
+        let (catalogue, mut password) = (
             chosen.catalogue_box().to_vec(),
             chosen.password_box().to_vec(),
         );
+        if let Some((rng, now_ms)) = reseal
+            && !chosen.is_deletion()
+            && let Some(sealed) = self.merged_password_box(rng, &record, &heads, &version, now_ms)
+        {
+            password = sealed;
+        }
         self.append(Event::new(
             &self.keys,
             Kind::Login,
@@ -378,10 +496,59 @@ impl Replica {
         )?)
     }
 
-    fn open_setting(&self, id: &RecordId, event: &Event) -> Option<(u64, Zeroizing<Vec<u8>>)> {
+    /// The chosen version's password box again, with the other versions'
+    /// passwords in its history. `None` when a box does not open: the chosen
+    /// box is then copied as it is.
+    fn merged_password_box(
+        &self,
+        rng: &mut dyn Random,
+        record: &RecordId,
+        heads: &BTreeSet<EventId>,
+        version: &EventId,
+        now_ms: u64,
+    ) -> Option<Vec<u8>> {
+        let chosen = self.event(version);
+        let meta = record::open_catalogue(&self.keys, record, chosen.catalogue_box()).ok()?;
+        let (current, own) =
+            record::open_password_box(&self.keys, record, chosen.password_box()).ok()?;
+        let mut others = Vec::new();
+        let mut earlier = own;
+        for head in heads.iter().filter(|head| *head != version) {
+            let event = self.event(head);
+            if event.is_deletion() {
+                continue;
+            }
+            let (password, history) =
+                record::open_password_box(&self.keys, record, event.password_box()).ok()?;
+            others.push(PastPassword {
+                password,
+                replaced_at_ms: now_ms,
+            });
+            earlier.extend(history);
+        }
+        earlier.sort_by_key(|past| std::cmp::Reverse(past.replaced_at_ms));
+        let fields = LoginFields {
+            title: meta.title,
+            origin: meta.origin,
+            username: meta.username,
+            password: current,
+        };
+        let history = record::next_history(&fields.password, others, earlier);
+        self.seal_fitting(rng, record, &fields, history)
+            .ok()
+            .map(|sealed| sealed.password)
+    }
+
+    /// Opens a setting or form value: its change time and payload.
+    fn open_value(
+        &self,
+        kind: Kind,
+        id: &RecordId,
+        event: &Event,
+    ) -> Option<(u64, Zeroizing<Vec<u8>>)> {
         let plain = crypto::open(
             &self.keys.setting,
-            &setting_aad(self.keys.vault_id(), id),
+            &value_aad(aad_label(kind), self.keys.vault_id(), id),
             event.catalogue_box(),
         )?;
         if plain.len() < 8 {
@@ -391,19 +558,28 @@ impl Replica {
         Some((changed, Zeroizing::new(plain[8..].to_vec())))
     }
 
-    /// Every current value of a setting that decrypts: event, change time, payload.
-    /// Values that do not decrypt are left out; they never fail the call.
-    pub fn setting_heads(&self, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
-        let Some(heads) = self.journal.settings().get(id) else {
+    fn value_heads(&self, kind: Kind, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
+        let map = if kind == Kind::Form {
+            self.journal.forms()
+        } else {
+            self.journal.settings()
+        };
+        let Some(heads) = map.get(id) else {
             return Vec::new();
         };
         heads
             .iter()
             .filter_map(|head| {
-                self.open_setting(id, self.event(head))
+                self.open_value(kind, id, self.event(head))
                     .map(|(changed, payload)| (*head, changed, payload))
             })
             .collect()
+    }
+
+    /// Every current value of a setting that decrypts: event, change time, payload.
+    /// Values that do not decrypt are left out; they never fail the call.
+    pub fn setting_heads(&self, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
+        self.value_heads(Kind::Setting, id)
     }
 
     /// The current value of a setting among those `valid` accepts. When
@@ -446,26 +622,83 @@ impl Replica {
         changed_at_ms: u64,
         payload: &[u8],
     ) -> Result<()> {
+        self.put_value(rng, Kind::Setting, id, changed_at_ms, payload)
+    }
+
+    fn put_value(
+        &mut self,
+        rng: &mut dyn Random,
+        kind: Kind,
+        id: &RecordId,
+        changed_at_ms: u64,
+        payload: &[u8],
+    ) -> Result<()> {
         let mut plain = Zeroizing::new(changed_at_ms.to_be_bytes().to_vec());
         plain.extend_from_slice(payload);
         let sealed = crypto::seal(
             rng,
             &self.keys.setting,
-            &setting_aad(self.keys.vault_id(), id),
+            &value_aad(aad_label(kind), self.keys.vault_id(), id),
             &plain,
         )?;
         if sealed.len() > crate::limits::MAX_BOX {
             return Err(Error::Limit("This setting is too large."));
         }
-        let parents = self.journal.settings().get(id).cloned().unwrap_or_default();
-        self.append(Event::new(
-            &self.keys,
-            Kind::Setting,
-            *id,
-            &parents,
-            &sealed,
-            &[],
-        )?)
+        let map = if kind == Kind::Form {
+            self.journal.forms()
+        } else {
+            self.journal.settings()
+        };
+        let parents = map.get(id).cloned().unwrap_or_default();
+        self.append(Event::new(&self.keys, kind, *id, &parents, &sealed, &[])?)
+    }
+
+    /// Whether Chrome may add logins and form memory (on unless turned off).
+    pub fn chrome_writes_allowed(&self) -> bool {
+        self.setting_where(&SETTING_CHROME_WRITES, |_, payload| payload.len() == 1)
+            .is_none_or(|value| value.payload[0] != 0)
+    }
+
+    pub fn set_chrome_writes_allowed(
+        &mut self,
+        rng: &mut dyn Random,
+        allowed: bool,
+        changed_at_ms: u64,
+    ) -> Result<()> {
+        self.put_setting(
+            rng,
+            &SETTING_CHROME_WRITES,
+            changed_at_ms,
+            &[u8::from(allowed)],
+        )
+    }
+
+    /// A login's form memory: the payload of its latest value that decrypts.
+    /// Concurrent values resolve like settings: latest change time, then
+    /// greatest event ID.
+    pub fn form(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
+        let record = parse_record_id(id).ok()?;
+        self.value_heads(Kind::Form, &record)
+            .into_iter()
+            .max_by_key(|(event, changed, _)| (*changed, *event))
+            .map(|(_, _, payload)| payload)
+    }
+
+    /// Records a login's form memory, replacing every current value. The
+    /// login must exist and must not be deleted.
+    pub fn put_form(
+        &mut self,
+        rng: &mut dyn Random,
+        id: &str,
+        changed_at_ms: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let record = parse_record_id(id)?;
+        let heads = self.heads(&record)?;
+        if heads.iter().all(|head| self.event(head).is_deletion()) {
+            return Err(Error::NotFound);
+        }
+        self.put_value(rng, Kind::Form, &record, changed_at_ms, payload)
     }
 
     /// Adds events from a peer. Returns how many were new.
@@ -478,6 +711,16 @@ impl Replica {
     /// to its title. A version that does not open is skipped, so one damaged
     /// record cannot block a rotation.
     pub fn current_logins(&self) -> Result<Vec<LoginFields>> {
+        Ok(self
+            .current_logins_by_id()?
+            .into_iter()
+            .map(|(_, login, _)| login)
+            .collect())
+    }
+
+    /// [`Self::current_logins`], each with the ID of the login it came from
+    /// and its history.
+    pub fn current_logins_by_id(&self) -> Result<Vec<(String, LoginFields, Vec<PastPassword>)>> {
         let mut out = Vec::new();
         for (record, heads) in self.journal.heads() {
             let live: Vec<&Event> = heads
@@ -486,9 +729,9 @@ impl Replica {
                 .filter(|event| !event.is_deletion())
                 .collect();
             for (index, event) in live.iter().enumerate() {
-                let (Ok(meta), Ok(password)) = (
+                let (Ok(meta), Ok((password, history))) = (
                     record::open_catalogue(&self.keys, record, event.catalogue_box()),
-                    record::open_password(&self.keys, record, event.password_box()),
+                    record::open_password_box(&self.keys, record, event.password_box()),
                 ) else {
                     continue;
                 };
@@ -506,12 +749,16 @@ impl Replica {
                     .trim_end()
                     .to_owned()
                     + &suffix;
-                out.push(LoginFields {
-                    title,
-                    origin: meta.origin,
-                    username: meta.username,
-                    password,
-                });
+                out.push((
+                    hex(record),
+                    LoginFields {
+                        title,
+                        origin: meta.origin,
+                        username: meta.username,
+                        password,
+                    },
+                    history,
+                ));
             }
         }
         Ok(out)

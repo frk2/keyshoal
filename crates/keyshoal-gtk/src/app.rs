@@ -685,6 +685,20 @@ impl App {
         if status.revision != self.revision.get() {
             self.revision.set(status.revision);
             self.refresh();
+            // `set_state`, not `change_state`: showing the value saves nothing.
+            if let (Some(action), Ok(allowed)) = (
+                self.window
+                    .lookup_action("chrome-writes")
+                    .and_then(|a| a.downcast::<gio::SimpleAction>().ok()),
+                self.ks.chrome_writes_allowed(),
+            ) {
+                action.set_state(&allowed.to_variant());
+            }
+        }
+        // Every login Chrome adds or changes is shown, so none goes unseen.
+        let notices = self.ks.take_chrome_notices();
+        if !notices.is_empty() {
+            self.toast(&notices.join(" "));
         }
         self.vault.show_status(&status, self.paused.get());
         if let Some(devices) = self.devices.borrow().as_ref() {
@@ -818,6 +832,27 @@ impl App {
             }
         });
         self.window.add_action(&pause);
+        // A vault setting that syncs; `tick` shows its current value.
+        let chrome = gio::SimpleAction::new_stateful("chrome-writes", None, &true.to_variant());
+        let weak = self.weak();
+        chrome.connect_change_state(move |action, value| {
+            let (Some(app), Some(allowed)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>()))
+            else {
+                return;
+            };
+            match app.ks.set_chrome_writes_allowed(allowed) {
+                Ok(()) => {
+                    action.set_state(&allowed.to_variant());
+                    app.toast(if allowed {
+                        "Chrome can save logins and remember sign-in forms."
+                    } else {
+                        "Chrome can no longer save logins or remember sign-in forms."
+                    });
+                }
+                Err(e) => app.toast(&e.to_string()),
+            }
+        });
+        self.window.add_action(&chrome);
 
         application.set_accels_for_action("win.lock", &["<Control>l"]);
         application.set_accels_for_action("win.add-login", &["<Control>n"]);

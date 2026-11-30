@@ -21,6 +21,15 @@ public sealed class LabelTests
     }
 
     [Fact]
+    public void ChromeTexts()
+    {
+        Assert.Equal("Chrome can save logins and remember sign-in forms.", Labels.ChromeWrites(true));
+        Assert.Equal("Chrome can no longer save logins or remember sign-in forms.", Labels.ChromeWrites(false));
+        Assert.Equal("Replaced earlier", Labels.Replaced(0));
+        Assert.StartsWith("Replaced ", Labels.Replaced(1_700_000_000_000));
+    }
+
+    [Fact]
     public void KitCheckCountsFromOne() =>
         Assert.Equal("Type groups 4 and 11 from your kit.", Labels.KitCheck([3, 10]));
 

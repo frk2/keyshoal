@@ -1,18 +1,23 @@
 {
   "manifest_version": 3,
   "name": "Keyshoal",
-  "description": "Fill logins from your unlocked local Keyshoal desktop vault.",
-  "version": "0.1.0",
+  "description": "Fill, create and save logins with your unlocked local Keyshoal desktop vault.",
+  "version": "0.2.0",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApQ3wa1cbPfCN+T91BS2v0OnrpfR7TJyYsuZhZ4DLPWUnmkfqKE2h/e/83h34vXI1PhPGSoVt+wcXPvxm0BVmQ9980vcq/89aHWVC01nZP1yqcXWT71wxB/L1G2H0+cx1r9tcPiLf8xEU+xeAFsf7Rxoa+wCw0Ie5YK12Sk0Zk6Gx5D27/rhzvyy2cV9jnqMn1KUkdVXS/GvFPnK5ZMHmfYvMEgdahI9r5n7J1IBaVgJnPIXMC1dtZhmbzgI7jVc70YuDjcEEfHk4KGVYE97NGY6ML90DLJ39Mk7uqr+VPOS5izGEEVLqZ21arpLJFC9QrT8fiy403vumengIzQqwiwIDAQAB",
   "permissions": [
     "activeTab",
     "scripting",
-    "nativeMessaging"
+    "nativeMessaging",
+    "tabs"
   ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Fill with Keyshoal"
+    "default_title": "Keyshoal"
   },
   "commands": {
     "_execute_action": {

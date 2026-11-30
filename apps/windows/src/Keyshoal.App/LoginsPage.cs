@@ -265,7 +265,7 @@ internal sealed class LoginsPage
 
         var origin = Ui.Secondary(login.Origin.Length > 0 ? login.Origin : "No website").Id("DetailOrigin");
         origin.IsTextSelectionEnabled = true;
-        return Ui.Stack(8,
+        var view = Ui.Stack(8,
             Ui.Heading(login.Title).Id("DetailTitle"),
             origin,
             Ui.Card(fields),
@@ -274,6 +274,82 @@ internal sealed class LoginsPage
                 Ui.Button("Copy password", (_, _) => Copy(() => app.Vault!.Reveal(login.Id, null), "Password"), accent: true, id: "CopyPasswordButton"),
                 Ui.Button("Edit", (_, _) => Edit(login), id: "EditLogin"),
                 Ui.Button("Delete", (_, _) => Delete(login), id: "DeleteLogin")));
+        if (HistoryCard(login, note) is { } history)
+        {
+            view.Children.Insert(4, history);
+        }
+        return view;
+    }
+
+    /// <summary>
+    /// The passwords this login replaced, masked, each with Reveal and Copy.
+    /// Each button reads the history again, so no password is kept meanwhile.
+    /// </summary>
+    private UIElement? HistoryCard(LoginSummary login, TextBlock note)
+    {
+        ulong[] dates;
+        try
+        {
+            dates = app.Vault!.PasswordHistory(login.Id, null).Select(p => p.ReplacedAtMs).ToArray();
+        }
+        catch (KeyshoalException)
+        {
+            return null;
+        }
+        if (dates.Length == 0)
+        {
+            return null;
+        }
+        string Fetch(int index) => app.Vault!.PasswordHistory(login.Id, null).ElementAtOrDefault(index)?.Password
+            ?? throw new InvalidOperationException("That password is no longer in the history.");
+        var rows = Ui.Stack(6,
+            Ui.Text("Previous passwords", "BodyStrongTextBlockStyle").Id("PreviousPasswords"),
+            Ui.Secondary("Keyshoal keeps the last 5 passwords this login replaced, newest first."));
+        for (var i = 0; i < dates.Length; i++)
+        {
+            var index = i;
+            var number = i + 1;
+            var value = Ui.Text(Ui.Masked, "BodyTextBlockStyle", wrap: true).Id($"PreviousPassword{number}");
+            value.FontFamily = Ui.Mono;
+            var reveal = new ToggleButton { Content = new FontIcon { Glyph = "\uE7B3", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6) };
+            reveal.Id($"RevealPrevious{number}").Named($"Reveal previous password {number}");
+            reveal.Checked += (_, _) =>
+            {
+                app.Touch();
+                try
+                {
+                    value.Text = Fetch(index);
+                }
+                catch (Exception error) when (error is KeyshoalException or InvalidOperationException)
+                {
+                    note.Text = error.Message;
+                    reveal.IsChecked = false;
+                }
+            };
+            reveal.Unchecked += (_, _) => value.Text = Ui.Masked;
+            var copy = Ui.IconButton("\uE8C8", $"Copy previous password {number}", (_, _) =>
+            {
+                try
+                {
+                    app.CopySecret(Fetch(index));
+                    note.Text = "Previous password copied · clears in 30 s";
+                }
+                catch (Exception error) when (error is KeyshoalException or InvalidOperationException)
+                {
+                    note.Text = error.Message;
+                }
+            }, $"CopyPrevious{number}");
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var text = Ui.Stack(2, Ui.Secondary(Labels.Replaced(dates[i])).Id($"PreviousReplaced{number}"), value);
+            row.Children.Add(text);
+            var actions = Ui.Row(4, reveal, copy);
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+            rows.Children.Add(row);
+        }
+        return Ui.Card(rows);
     }
 
     private StackPanel ConflictView(LoginSummary login)

@@ -539,6 +539,28 @@ def revealed_password(app):
     app.click('Hide password', role='toggle button')
     return secret
 
+def password_history(app, title, count):
+    """Selects a login and reads its `count` previous passwords, newest first."""
+    app.select_row(title)
+    app.find('toggle button', f'Reveal previous password {count}')
+    out = []
+    n = 1
+    while app.has('toggle button', f'Reveal previous password {n}'):
+        app.click(f'Reveal previous password {n}', role='toggle button')
+        def value():
+            rows = [row for row in app.all('list item') if (row.get_name() or '').startswith('Replaced')]
+            if len(rows) < n:
+                return None
+            for node in walk(rows[n - 1]):
+                name = node.get_name() or ''
+                if role_of(node) == 'label' and not name.startswith('Replaced') and name != '••••••••••••':
+                    return name
+            return None
+        out.append(until(value, f'{app.label}: previous password {n} was not revealed'))
+        app.click(f'Reveal previous password {n}', role='toggle button')
+        n += 1
+    return out
+
 SYNC_WAIT = 90
 
 

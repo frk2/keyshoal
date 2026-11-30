@@ -8,6 +8,14 @@ public static class Labels
 {
     public static string Devices(uint count) => count == 1 ? "1 device" : $"{count} devices";
 
+    /// <summary>When a previous password was replaced; 0 means unknown.</summary>
+    public static string Replaced(ulong ms) => ms == 0 ? "Replaced earlier" : "Replaced " + Date(ms) + " at " +
+        DateTimeOffset.FromUnixTimeMilliseconds((long)ms).ToLocalTime().ToString("t", CultureInfo.CurrentCulture);
+
+    public static string ChromeWrites(bool allowed) => allowed
+        ? "Chrome can save logins and remember sign-in forms."
+        : "Chrome can no longer save logins or remember sign-in forms.";
+
     /// <summary>The title bar's sync status, such as "Synced · 2 devices".</summary>
     public static string Sync(SyncStatus status, bool pausedByUser, int conflicts)
     {

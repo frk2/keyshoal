@@ -42,6 +42,7 @@ fn menu() -> gio::Menu {
     menu.append_section(None, &sync);
     let chrome = gio::Menu::new();
     chrome.append(Some("Chrome…"), Some("win.chrome"));
+    chrome.append(Some("Let Chrome save logins"), Some("win.chrome-writes"));
     menu.append_section(None, &chrome);
     let keys = gio::Menu::new();
     keys.append(Some("Show Emergency Kit"), Some("win.show-kit"));
@@ -391,6 +392,9 @@ fn show_login(app: &Rc<App>) {
     group.add(&password);
     group.add(&website);
     column.append(&group);
+    if let Some(history) = history_group(app, &item.id) {
+        column.append(&history);
+    }
 
     let id = item.id.clone();
     let weak = app.weak();
@@ -451,6 +455,100 @@ fn show_login(app: &Rc<App>) {
             )
             .build(),
     ));
+}
+
+/// The passwords this login replaced, masked, each with Reveal and Copy.
+/// Each button opens the history again, so no password is kept meanwhile.
+fn history_group(app: &Rc<App>, id: &str) -> Option<adw::PreferencesGroup> {
+    let dates: Vec<u64> = app
+        .ks
+        .password_history(id.to_owned(), None)
+        .ok()?
+        .into_iter()
+        .map(|past| past.replaced_at_ms)
+        .collect();
+    if dates.is_empty() {
+        return None;
+    }
+    let group = adw::PreferencesGroup::builder()
+        .title("Previous passwords")
+        .description("Keyshoal keeps the last 5 passwords this login replaced, newest first.")
+        .build();
+    for (index, at) in dates.into_iter().enumerate() {
+        let title = if at == 0 {
+            "Replaced earlier".to_owned()
+        } else {
+            format!("Replaced {} at {}", widgets::date(at), widgets::time(at))
+        };
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle("••••••••••••")
+            .use_markup(false)
+            .build();
+        row.add_css_class("property");
+        let number = index + 1;
+        let reveal = gtk::ToggleButton::builder()
+            .icon_name("view-reveal-symbolic")
+            .tooltip_text("Reveal previous password")
+            .valign(gtk::Align::Center)
+            .build();
+        reveal.add_css_class("flat");
+        reveal.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Reveal previous password {number}"
+        ))]);
+        let copy = widgets::row_button(
+            "edit-copy-symbolic",
+            &format!("Copy previous password {number}"),
+        );
+        row.add_suffix(&reveal);
+        row.add_suffix(&copy);
+        group.add(&row);
+        let fetch = {
+            let id = id.to_owned();
+            move |app: &App| {
+                app.ks
+                    .password_history(id.clone(), None)
+                    .map_err(|e| e.to_string())
+                    .and_then(|list| {
+                        list.into_iter()
+                            .nth(index)
+                            .map(|past| past.password)
+                            .ok_or_else(|| "That password is no longer in the history.".to_owned())
+                    })
+            }
+        };
+        let (weak, weak_row, get) = (app.weak(), row.downgrade(), fetch.clone());
+        reveal.connect_toggled(move |button| {
+            let (Some(app), Some(row)) = (weak.upgrade(), weak_row.upgrade()) else {
+                return;
+            };
+            if button.is_active() {
+                match get(&app) {
+                    Ok(secret) => {
+                        row.set_subtitle(&secret);
+                        app.vault.revealed.borrow_mut().push(row.downgrade());
+                        button.set_icon_name("view-conceal-symbolic");
+                    }
+                    Err(message) => app.toast(&message),
+                }
+            } else {
+                row.set_subtitle("••••••••••••");
+                button.set_icon_name("view-reveal-symbolic");
+            }
+        });
+        let weak = app.weak();
+        copy.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            match fetch(&app) {
+                Ok(secret) => {
+                    app.clipboard.copy(&secret);
+                    app.toast("Previous password copied · clears in 30 s");
+                }
+                Err(message) => app.toast(&message),
+            }
+        });
+    }
+    Some(group)
 }
 
 fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {

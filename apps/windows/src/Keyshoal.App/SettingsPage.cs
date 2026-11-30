@@ -1,11 +1,12 @@
 using Keyshoal.Core;
 using Keyshoal.Ffi;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Keyshoal.App;
 
-/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, and the Chrome bridge.</summary>
+/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, and the Chrome bridge and its writes.</summary>
 internal sealed class SettingsPage
 {
     private readonly MainWindow window;
@@ -14,6 +15,9 @@ internal sealed class SettingsPage
     private readonly StackPanel changeForm = Ui.Stack(12);
     private readonly StackPanel rotateForm = Ui.Stack(12);
     private readonly TextBlock bridge = Ui.Secondary("").Id("BridgeStatus");
+    private readonly ToggleSwitch chromeWrites = new() { OnContent = "On", OffContent = "Off" };
+    private readonly InfoBar chromeMessage = Ui.Message("ChromeWritesMessage");
+    private bool showingChromeWrites;
     private readonly TextBlock chromeRegistration = Ui.Text("").Id("ChromeRegistration");
     private readonly TextBlock chromeConnection = Ui.Text("").Id("ChromeConnection");
     private readonly StackPanel chromeSteps = Ui.Stack(8);
@@ -42,13 +46,38 @@ internal sealed class SettingsPage
                 Ui.Button("Rotate recovery key…", (_, _) => ShowRotate(), id: "RotateRecoveryKey"),
                 rotateForm),
             LockSection(),
-            Section("Chrome", ChromeSection()),
+            Section("Chrome",
+                ChromeSection(),
+                Ui.Text("Let Chrome save logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form; on a change-password page it makes and saves the new password. Chrome also saves a login or a new password you typed, and remembers each sign-in form so it can submit it. Every replaced password stays in the login's Previous passwords (the last 5). Chrome never deletes a login. This setting syncs to your other devices."),
+                chromeWrites,
+                chromeMessage),
             Section("About",
                 Ui.Secondary($"Keyshoal for Windows · core {KeyshoalFfiMethods.CoreVersion()}"),
                 Ui.Secondary("Vault folder: " + app.DataDir).Id("DataFolder")));
         page.MaxWidth = 760;
         page.HorizontalAlignment = HorizontalAlignment.Left;
         Root = new ScrollViewer { Content = page.Margin(20, 12, 20, 16), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetAutomationId(chromeWrites, "ChromeWrites");
+        AutomationProperties.SetName(chromeWrites, "Let Chrome save logins");
+        chromeWrites.Header = "Let Chrome save logins";
+        chromeWrites.Toggled += (_, _) =>
+        {
+            if (showingChromeWrites)
+            {
+                return;
+            }
+            app.Touch();
+            try
+            {
+                app.Vault!.SetChromeWritesAllowed(chromeWrites.IsOn);
+                chromeMessage.Show(Labels.ChromeWrites(chromeWrites.IsOn), InfoBarSeverity.Success);
+            }
+            catch (KeyshoalException error)
+            {
+                chromeMessage.Show(error.Message);
+            }
+            Update();
+        };
         Update();
         app.BridgeChanged += Update;
         app.ChromeRequested += UpdateChrome;
@@ -161,6 +190,19 @@ internal sealed class SettingsPage
     public void Update()
     {
         UpdateChrome();
+        try
+        {
+            // Showing the synced value must not save it again.
+            showingChromeWrites = true;
+            chromeWrites.IsOn = app.Vault!.ChromeWritesAllowed();
+        }
+        catch (KeyshoalException)
+        {
+        }
+        finally
+        {
+            showingChromeWrites = false;
+        }
         try
         {
             var status = app.Vault!.PassphraseStatus();

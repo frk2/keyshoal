@@ -4,8 +4,9 @@
 //! blocking; the KDF calls (create, unlock, join, recover, change passphrase,
 //! rotate) take about a second, so call them off the UI thread. Secrets cross
 //! this boundary only through explicit calls: [`Keyshoal::reveal`],
-//! [`Keyshoal::emergency_kit`], [`Keyshoal::fill_answer`] and
-//! [`Keyshoal::setup_code`] (which holds the passphrase-sealed root key).
+//! [`Keyshoal::password_history`], [`Keyshoal::emergency_kit`],
+//! [`Keyshoal::fill_answer`] (which also takes Chrome's new logins and
+//! password changes) and [`Keyshoal::setup_code`] (which holds the passphrase-sealed root key).
 //!
 //! Sync is sans-IO: [`Keyshoal::sync_initiate`] and [`Keyshoal::sync_respond`]
 //! give a [`SyncSession`] that takes and gives packets. Desktop builds with
@@ -141,6 +142,23 @@ pub struct LoginInput {
     pub origin: String,
     pub username: String,
     pub password: String,
+}
+
+/// A password a login replaced.
+#[derive(Clone, uniffi::Record)]
+pub struct PastPassword {
+    pub password: String,
+    /// When it was replaced; 0 when unknown.
+    pub replaced_at_ms: u64,
+}
+
+impl std::fmt::Debug for PastPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PastPassword")
+            .field("password", &"..")
+            .field("replaced_at_ms", &self.replaced_at_ms)
+            .finish()
+    }
 }
 
 /// What an app prints or saves as the Emergency Kit. Each app draws it.
@@ -297,6 +315,10 @@ struct Inner {
     #[cfg(feature = "lan")]
     lan_generation: u64,
     lan_neighbors: u32,
+    /// Recent writes from Chrome, to cap them.
+    chrome_budget: fill::Budget,
+    /// Notices of logins Chrome added or changed that the app has not shown yet.
+    chrome_added: Vec<String>,
 }
 
 impl Inner {
@@ -518,6 +540,8 @@ impl Keyshoal {
                 #[cfg(feature = "lan")]
                 lan_generation: 0,
                 lan_neighbors: 0,
+                chrome_budget: fill::Budget::default(),
+                chrome_added: Vec::new(),
             })),
             #[cfg(test)]
             kdf_pause: Mutex::new(None),
@@ -685,6 +709,7 @@ impl Keyshoal {
             inner.epoch += 1;
             inner.peers.clear();
             inner.revision += 1;
+            inner.chrome_added.clear();
         }
         self.lan_down();
     }
@@ -764,7 +789,7 @@ impl Keyshoal {
         inner.still(epoch)?;
         let moved = inner
             .session()?
-            .move_logins_into(&mut fresh, &mut OsRandom)?;
+            .move_logins_into(&mut fresh, &mut OsRandom, now_ms())?;
         inner
             .files
             .write_new_vault(&fresh.store_bytes(), &fresh.key_file_bytes())?;
@@ -890,12 +915,36 @@ impl Keyshoal {
             .to_string())
     }
 
+    /// The passwords a login replaced, newest first: at most five. Pass
+    /// `version` to read one side of a conflict. Like `reveal`, it returns
+    /// passwords.
+    pub fn password_history(
+        &self,
+        id: String,
+        version: Option<String>,
+    ) -> Result<Vec<PastPassword>> {
+        Ok(self
+            .lock_inner()
+            .session()?
+            .replica
+            .history(&id, version.as_deref())?
+            .into_iter()
+            .map(|past| PastPassword {
+                password: past.password.to_string(),
+                replaced_at_ms: past.replaced_at_ms,
+            })
+            .collect())
+    }
+
     /// Saves a new login (`id` = None) or a new version of one. Returns its ID.
+    /// A changed password goes into the login's history.
     pub fn save(&self, login: LoginInput, id: Option<String>) -> Result<String> {
         let login = fields(login);
         let mut saved = String::new();
         self.lock_inner().commit(|s| {
-            saved = s.replica.save(&mut OsRandom, &login, id.as_deref())?;
+            saved = s
+                .replica
+                .save_at(&mut OsRandom, &login, id.as_deref(), now_ms())?;
             Ok(())
         })?;
         self.changed();
@@ -910,17 +959,70 @@ impl Keyshoal {
 
     /// Keeps one version of a conflicted login, which may be its deletion.
     pub fn resolve_conflict(&self, id: String, version: String, stamp: String) -> Result<()> {
-        self.lock_inner()
-            .commit(|s| Ok(s.replica.resolve(&id, &version, &stamp)?))?;
+        self.lock_inner().commit(|s| {
+            Ok(s.replica
+                .resolve_at(&mut OsRandom, &id, &version, &stamp, now_ms())?)
+        })?;
         self.changed();
         Ok(())
     }
 
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
     /// rules in `docs/spec.md`. Works while locked: it answers with an error.
+    /// A `create`, `update` or `learn` is saved like any change and syncs; a
+    /// login it adds or changes shows up in `take_chrome_notices`.
     pub fn fill_answer(&self, request_json: String) -> String {
-        let inner = self.lock_inner();
-        fill::answer_native_json(inner.session.as_ref().map(|s| &s.replica), &request_json)
+        let now = now_ms();
+        let mut guard = self.lock_inner();
+        let inner = &mut *guard;
+        let write = match fill::answer_json(
+            inner.session.as_ref().map(|s| &s.replica),
+            &request_json,
+            &mut inner.chrome_budget,
+            now,
+        ) {
+            fill::Answer::Reply(reply) => return reply.to_string(),
+            fill::Answer::Write(write) => write,
+        };
+        let mut outcome = None;
+        let saved = inner.commit(|s| {
+            outcome = Some(write.apply(&mut s.replica, &mut OsRandom, now)?);
+            Ok(())
+        });
+        let (reply, written) = match (saved, outcome) {
+            (Ok(()), Some(outcome)) => outcome,
+            (Err(error), _) => return fill::error_json(&error.to_string()),
+            (Ok(()), None) => unreachable!("commit ran the change"),
+        };
+        if let Some(notice) = written.notice() {
+            inner.chrome_added.push(notice);
+        }
+        drop(guard);
+        self.changed();
+        reply.to_string()
+    }
+
+    /// What Chrome added or changed since the last call, oldest first, as
+    /// messages to show as they are ("Chrome added “…”.", "Chrome changed the
+    /// password of “…”."). Show each one, so no change from the browser goes
+    /// unseen.
+    pub fn take_chrome_notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock_inner().chrome_added)
+    }
+
+    /// Whether Chrome may add logins and form memory. A vault setting that
+    /// syncs; on unless turned off.
+    pub fn chrome_writes_allowed(&self) -> Result<bool> {
+        Ok(self.lock_inner().session()?.replica.chrome_writes_allowed())
+    }
+
+    pub fn set_chrome_writes_allowed(&self, allowed: bool) -> Result<()> {
+        self.lock_inner().commit(|s| {
+            Ok(s.replica
+                .set_chrome_writes_allowed(&mut OsRandom, allowed, now_ms())?)
+        })?;
+        self.changed();
+        Ok(())
     }
 
     // --- Sync ---------------------------------------------------------------
