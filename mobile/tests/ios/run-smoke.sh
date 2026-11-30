@@ -96,26 +96,37 @@ diagnose() {
     "$shots" "${TMPDIR:-/tmp}/maestro-debug" || true
 }
 
+# Whether the failed attempt was the tooling's, not the app's: Maestro's
+# XCTest driver died, or the app was never reached. The driver dies when an
+# accessibility query of SpringBoard's status bars races the keyboard closing
+# (Maestro issue 3538, open in 2.13.0): XCTest records a failure that ends
+# the test hosting the driver's server, and Maestro reports the device
+# unreachable. A failed assertion is never retried.
+tooling_failure() {
+  ! grep -q 'Launch app .*COMPLETED' "$out/ios-smoke.log" && return 0
+  grep -rqsE 'DeviceUnreachableException|Transport unreachable|testHttpServer\] : ' \
+    --include='maestro.log' --include='xctest*.log' "$shots" "${TMPDIR:-/tmp}/maestro-debug"
+}
+
 set +e
-since=$(date +%s)
-run_flow
-status=$?
-# Retry once when the app was never reached: the test driver did not start,
-# or the simulator did not launch the app.
-if [ "$status" -ne 0 ] && ! grep -q 'Launch app .*COMPLETED' "$out/ios-smoke.log"; then
-  failure_reason
-  diagnose first-attempt
-  echo "The flow failed before the app launched; trying once more."
-  rm -rf "$shots" && shots=$(mktemp -d)
+attempt=1
+while :; do
   since=$(date +%s)
   run_flow
   status=$?
-fi
-set -e
-if [ "$status" -ne 0 ]; then
+  [ "$status" -eq 0 ] && break
   failure_reason
-  diagnose final
-fi
+  diagnose "attempt-$attempt"
+  if [ "$attempt" -ge 3 ] || ! tooling_failure; then
+    break
+  fi
+  # Each attempt is a fresh install (launchApp clears state and keychain).
+  cp "$out/ios-smoke.log" "$out/ios-smoke-attempt-$attempt.log"
+  echo "Attempt $attempt failed in the test driver, not the app; running the flow again."
+  attempt=$((attempt + 1))
+  rm -rf "$shots" && shots=$(mktemp -d)
+done
+set -e
 find "$shots" -name 'ios-*.png' -exec cp {} "$out/" \;
 rm -rf "$shots"
 
