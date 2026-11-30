@@ -501,7 +501,7 @@ internal static class Scenarios
                     return;
                 }
                 s.Log($"no print dialog on attempt {attempt}: " + (s.TryFind("KitMessage") is { } message ? AppSession.Read(message) : "no message"));
-                File.AppendAllText(tree, $"Attempt {attempt}:" + Environment.NewLine + PrintDialogWindows() + Environment.NewLine);
+                File.AppendAllText(tree, $"Attempt {attempt}:" + Environment.NewLine + PrintDialogWindows(s.Handle) + Environment.NewLine);
                 s.Click("KitDone");
             }
             throw new Skipped("Windows' print dialog never appeared on this runner (PrintDialog.exe starts without a window).");
@@ -511,9 +511,21 @@ internal static class Scenarios
         Open();
         Thread.Sleep(5000);
         SafeCapture.Screen(Path.Combine(context.Evidence, "print-01-dialog.png"));
+        var before = PrintDialogWindows(s.Handle);
+        File.AppendAllText(tree, "Before the lock:" + Environment.NewLine + before + Environment.NewLine);
         PostMessage(s.Handle, 0x02B1 /* WM_WTSSESSION_CHANGE */, 0x7 /* WTS_SESSION_LOCK */, 0);
         s.Find("UnlockPassphrase", TimeSpan.FromSeconds(5));
-        s.WaitUntil(() => Dialog() is null, "the print dialog to close on lock", TimeSpan.FromSeconds(15));
+        try
+        {
+            s.WaitUntil(() => Dialog() is null, "the print dialog to close on lock", TimeSpan.FromSeconds(15));
+        }
+        catch (Exception)
+        {
+            // Window classes, owners and processes only: no titles a user typed.
+            Console.WriteLine("Print dialog windows before the lock:" + Environment.NewLine + before);
+            Console.WriteLine("Print dialog windows after the lock:" + Environment.NewLine + PrintDialogWindows(s.Handle));
+            throw;
+        }
         SafeCapture.Screen(Path.Combine(context.Evidence, "print-02-closed-on-lock.png"));
 
         // Print to Microsoft Print to PDF. The dialog's content is not in the
@@ -534,7 +546,7 @@ internal static class Scenarios
         }
         Keyboard.Press(VirtualKeyShort.RETURN);
         var save = Retry(() => desktop.FindFirstDescendant(cf => cf.ByName("Save Print Output As")), TimeSpan.FromSeconds(20));
-        File.AppendAllText(tree, "Print dialog windows (Win32):" + Environment.NewLine + PrintDialogWindows());
+        File.AppendAllText(tree, "Print dialog windows (Win32):" + Environment.NewLine + PrintDialogWindows(s.Handle));
         if (save is null)
         {
             throw new Skipped("The print dialog opened and closed on lock, but its Print button was not reachable with the keyboard, so no PDF was made.");
@@ -595,22 +607,38 @@ internal static class Scenarios
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out int value, int size);
 
-    /// <summary>Top-level windows of PrintDialog.exe, with visibility and DWM cloaking.</summary>
-    private static string PrintDialogWindows()
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, uint command);
+
+    /// <summary>
+    /// Top-level windows of PrintDialog.exe and ApplicationFrameHost.exe, and
+    /// any window the app owns, with owner, visibility and DWM cloaking.
+    /// </summary>
+    private static string PrintDialogWindows(nint app)
     {
-        var pids = Process.GetProcessesByName("PrintDialog").Select(p => (uint)p.Id).ToHashSet();
-        var lines = new List<string> { "PrintDialog pids: " + string.Join(", ", pids) };
+        var names = new Dictionary<uint, string>();
+        foreach (var name in new[] { "PrintDialog", "ApplicationFrameHost" })
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                names[(uint)process.Id] = name;
+                process.Dispose();
+            }
+        }
+        var lines = new List<string> { $"app window {app}; processes: " + string.Join(", ", names.Select(n => $"{n.Value} {n.Key}")) };
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (pids.Contains(pid))
+            var owner = GetWindow(hwnd, 4 /* GW_OWNER */);
+            if (names.ContainsKey(pid) || owner == app)
             {
                 var title = new System.Text.StringBuilder(256);
                 var cls = new System.Text.StringBuilder(256);
                 GetWindowText(hwnd, title, 256);
                 GetClassName(hwnd, cls, 256);
                 DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out var cloaked, 4);
-                lines.Add($"hwnd {hwnd} '{title}' class {cls} visible {IsWindowVisible(hwnd)} cloaked {cloaked}");
+                var process = names.TryGetValue(pid, out var name) ? name : "pid " + pid;
+                lines.Add($"hwnd {hwnd} '{title}' class {cls} {process} owner {owner} visible {IsWindowVisible(hwnd)} cloaked {cloaked}");
             }
             return true;
         }, 0);

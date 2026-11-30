@@ -22,10 +22,20 @@ internal sealed class KitPrinter
     private Grid? page;
     private bool revoked;
 
+    /// <summary>Print dialog processes started after this moment are this job's.</summary>
+    private readonly DateTime created = DateTime.Now;
+
+    /// <summary>Repeats the dialog's close after a lock; kept here so it lives while it runs.</summary>
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? closer;
+
+    /// <summary>The newest print job; an older job's close loop stops once a new one starts.</summary>
+    private static KitPrinter? latest;
+
     public KitPrinter(nint hwnd, EmergencyKit kit)
     {
         this.hwnd = hwnd;
         this.kit = kit;
+        latest = this;
         ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     }
 
@@ -94,8 +104,105 @@ internal sealed class KitPrinter
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
         }
-        Native.CloseOwnedPrintDialogs(hwnd);
         Unhook();
+        CloseDialog();
+    }
+
+    /// <summary>
+    /// Closes the print dialog. While it is still loading ("Connecting") it
+    /// can ignore a close, so the close is repeated every quarter second; if
+    /// the dialog is still there after 3 seconds, the PrintDialog.exe that
+    /// opened for this job is ended. Stops when no window is left, or after
+    /// 10 seconds.
+    /// </summary>
+    private void CloseDialog()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timer = closer = ui.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(250);
+        timer.Tick += (_, _) =>
+        {
+            if (!CloseDialogOnce(clock.Elapsed))
+            {
+                timer.Stop();
+            }
+        };
+        if (CloseDialogOnce(clock.Elapsed))
+        {
+            timer.Start();
+        }
+    }
+
+    /// <summary>One close attempt; returns whether a dialog window is still there.</summary>
+    private bool CloseDialogOnce(TimeSpan elapsed)
+    {
+        if (latest != this)
+        {
+            return false;
+        }
+        var processes = DialogProcesses();
+        try
+        {
+            var windows = Native.PrintDialogWindows(hwnd, processes.Select(p => (uint)p.Id).ToHashSet());
+            if (windows.Count == 0 || elapsed > TimeSpan.FromSeconds(10))
+            {
+                App.Log($"print: {windows.Count} dialog windows left after {elapsed.TotalSeconds:F1} s");
+                return false;
+            }
+            foreach (var window in windows)
+            {
+                Native.Close(window);
+            }
+            if (elapsed > TimeSpan.FromSeconds(3))
+            {
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        App.Log("print: ending the print dialog process " + process.Id);
+                        process.Kill();
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                    {
+                    }
+                }
+            }
+            return true;
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                process.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The PrintDialog.exe processes started since this print job began.</summary>
+    private List<System.Diagnostics.Process> DialogProcesses()
+    {
+        var mine = new List<System.Diagnostics.Process>();
+        foreach (var process in System.Diagnostics.Process.GetProcessesByName("PrintDialog"))
+        {
+            bool ours;
+            try
+            {
+                ours = process.StartTime >= created;
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                ours = false;
+            }
+            if (ours)
+            {
+                mine.Add(process);
+            }
+            else
+            {
+                process.Dispose();
+            }
+        }
+        return mine;
     }
 
     private static TextBlock LockedText() => new()
