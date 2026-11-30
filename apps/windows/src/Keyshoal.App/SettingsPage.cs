@@ -14,6 +14,9 @@ internal sealed class SettingsPage
     private readonly StackPanel changeForm = Ui.Stack(12);
     private readonly StackPanel rotateForm = Ui.Stack(12);
     private readonly TextBlock bridge = Ui.Secondary("").Id("BridgeStatus");
+    private readonly TextBlock chromeRegistration = Ui.Text("").Id("ChromeRegistration");
+    private readonly TextBlock chromeConnection = Ui.Text("").Id("ChromeConnection");
+    private readonly StackPanel chromeSteps = Ui.Stack(8);
 
     public SettingsPage(MainWindow window, AppController app, string? notice)
     {
@@ -41,7 +44,7 @@ internal sealed class SettingsPage
             Section("Lock",
                 Ui.Text($"Keyshoal locks after {Minutes(app.IdleLimit)} without use, when you lock Windows, and when the PC sleeps."),
                 Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow")),
-            Section("Chrome", bridge),
+            Section("Chrome", ChromeSection()),
             Section("About",
                 Ui.Secondary($"Keyshoal for Windows · core {KeyshoalFfiMethods.CoreVersion()}"),
                 Ui.Secondary("Vault folder: " + app.DataDir).Id("DataFolder")));
@@ -50,6 +53,7 @@ internal sealed class SettingsPage
         Root = new ScrollViewer { Content = page.Margin(20, 12, 20, 16), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Update();
         app.BridgeChanged += Update;
+        app.ChromeRequested += UpdateChrome;
     }
 
     public UIElement Root { get; }
@@ -67,9 +71,67 @@ internal sealed class SettingsPage
         return Ui.Card(stack);
     }
 
-    public void Update()
+    /// <summary>
+    /// The registration Keyshoal makes at each start, whether Chrome has
+    /// connected, and until it has, the one step left: loading the extension.
+    /// </summary>
+    private UIElement ChromeSection()
+    {
+        var extension = app.ChromeDir is { } dir ? ChromeSetup.ExtensionPath(dir) : "";
+        var path = Ui.Text(extension).Id("ExtensionFolder");
+        path.FontFamily = Ui.Mono;
+        path.IsTextSelectionEnabled = true;
+        chromeSteps.Children.Add(Ui.Label("Add the extension, once per Chrome profile"));
+        chromeSteps.Children.Add(Ui.Text("1. In Chrome, open chrome://extensions and turn on Developer mode."));
+        chromeSteps.Children.Add(Ui.Text("2. Choose Load unpacked and select this folder:"));
+        chromeSteps.Children.Add(path);
+        chromeSteps.Children.Add(Ui.Row(8,
+            Ui.Button("Open extension folder", (_, _) => OpenFolder(extension), id: "OpenExtensionFolder"),
+            Ui.Button("Copy folder path", (_, _) => CopyPlain(extension), id: "CopyExtensionFolder")));
+        chromeSteps.Children.Add(Ui.Secondary("Then open the Keyshoal button in Chrome's toolbar, or press Alt+Shift+K, on a sign-in page."));
+        return Ui.Stack(8, chromeRegistration, chromeConnection, bridge, chromeSteps);
+    }
+
+    private static void OpenFolder(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return;
+        }
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var info = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
+        info.ArgumentList.Add(folder);
+        try
+        {
+            System.Diagnostics.Process.Start(info)?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    /// <summary>A folder path is not a secret: the normal clipboard, kept in history like any copy.</summary>
+    private static void CopyPlain(string text)
+    {
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(text);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+    }
+
+    /// <summary>Only app state: Chrome requests come often, and this never asks the core.</summary>
+    private void UpdateChrome()
     {
         bridge.Text = app.BridgeStatus;
+        chromeRegistration.Text = app.ChromeRegistrationError
+            ?? "Registered with Chrome for your account. Keyshoal renews this each time it starts, so you can move its folder.";
+        chromeConnection.Text = ChromeSetup.ConnectionText(app.LastChromeRequest);
+        // Once Chrome has reached Keyshoal, the steps are done.
+        chromeSteps.Visibility = app.LastChromeRequest is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public void Update()
+    {
+        UpdateChrome();
         try
         {
             var status = app.Vault!.PassphraseStatus();
@@ -191,5 +253,9 @@ internal sealed class SettingsPage
         }
     }
 
-    public void Detach() => app.BridgeChanged -= Update;
+    public void Detach()
+    {
+        app.BridgeChanged -= Update;
+        app.ChromeRequested -= UpdateChrome;
+    }
 }

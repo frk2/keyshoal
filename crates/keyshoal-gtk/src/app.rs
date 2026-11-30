@@ -11,7 +11,7 @@ use gtk::{gdk, gio, glib};
 use keyshoal_ffi::{EmergencyKit, Keyshoal, KeyshoalError, VaultState};
 
 use crate::clipboard::{CLEAR_AFTER, SecretClipboard};
-use crate::dialogs::DevicesView;
+use crate::dialogs::{ChromeView, DevicesView};
 use crate::kit::{KitMode, KitPages};
 use crate::vault::VaultView;
 use crate::watch::{self, Idle, Trigger};
@@ -36,6 +36,10 @@ pub struct App {
     pub kit_pages: KitPages,
     pub vault: VaultView,
     pub devices: RefCell<Option<DevicesView>>,
+    /// The bridge's state and Chrome's last request.
+    pub chrome: crate::chrome::Chrome,
+    /// The open Chrome dialog, refreshed each tick.
+    pub chrome_view: RefCell<Option<ChromeView>>,
     watch: RefCell<Option<watch::Watch>>,
     /// Starts (true) and stops (false) the LAN transport in order, off the
     /// main thread: stopping waits for its threads.
@@ -264,6 +268,7 @@ impl App {
         application: &adw::Application,
         ks: Arc<Keyshoal>,
         data_dir: std::path::PathBuf,
+        chrome: crate::chrome::Chrome,
     ) -> Rc<App> {
         let window = adw::ApplicationWindow::builder()
             .application(application)
@@ -334,6 +339,8 @@ impl App {
             kit_pages,
             vault,
             devices: RefCell::new(None),
+            chrome,
+            chrome_view: RefCell::new(None),
             watch: RefCell::new(None),
             lan,
             lan_error,
@@ -607,6 +614,9 @@ impl App {
     /// inactivity timer.
     pub fn tick(self: &Rc<Self>) {
         self.clipboard.poll();
+        if let Some(view) = self.chrome_view.borrow().as_ref() {
+            view.update(self);
+        }
         if self.locking.get() {
             return;
         }
@@ -740,6 +750,7 @@ impl App {
         };
         add("lock", |app| app.lock(None));
         add("devices", crate::dialogs::devices);
+        add("chrome", crate::dialogs::chrome);
         add("show-kit", |app| match app.ks.emergency_kit() {
             Ok(kit) => crate::kit::start(app, KitMode::Show, kit),
             Err(error) => app.toast(&error.to_string()),
