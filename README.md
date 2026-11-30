@@ -12,13 +12,14 @@ Create a vault, use a strong passphrase, and save the Emergency Kit offline. Unl
 
 ## Windows x64
 
-Download and extract the `keyshoal-winui-x64` ZIP from the review build, then open `Keyshoal.exe` as your normal user. The ZIP includes the same Chrome extension, the relay `keyshoal-chrome-host.exe` and its registration script. Follow the [Windows installation and Chrome steps](docs/windows.md).
+Download and extract the `keyshoal-winui-x64` ZIP from the review build, then open `Keyshoal.exe` as your normal user. The ZIP includes the same Chrome extension and the relay `keyshoal-chrome-host.exe`; Keyshoal registers the relay with Chrome each time it starts. Follow the [Windows installation and Chrome steps](docs/windows.md).
 
 ## Chrome extension on Linux
 
-1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension`.
-2. Copy the extension ID from Chrome. Run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
-3. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
+The package registers Keyshoal's relay with Google Chrome and Chromium for every user, so there is no script to run. **Chrome…** in Keyshoal's main menu shows whether Chrome has connected and the one step left:
+
+1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension`. Do this once per Chrome profile.
+2. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
 
 The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
 

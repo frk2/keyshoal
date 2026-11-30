@@ -24,6 +24,8 @@ pangocairo = "0.22"
 # CLOCK_BOOTTIME (counts suspend), SO_PEERCRED and getuid without unsafe code.
 rustix = { version = "1.1", features = ["time", "net", "process"] }
 qrcode = { version = "0.14", default-features = false }
+# Reads old per-user Chrome host manifests (chrome.rs).
+serde_json.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
