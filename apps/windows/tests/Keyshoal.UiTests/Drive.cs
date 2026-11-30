@@ -128,6 +128,26 @@ internal static class Drive
             case "lock":
                 Lock(s);
                 return "";
+            case "titles":
+                s.Nav("Logins");
+                return System.Text.Json.JsonSerializer.Serialize(s.Logins());
+            case "wait-notice":
+                s.WaitUntil(() => s.TryFind("ChromeNotice") is { } bar && bar.Name.Contains(a[0], StringComparison.Ordinal),
+                    $"the Chrome notice '{a[0]}'", TimeSpan.FromSeconds(10));
+                return "";
+            case "chrome-writes":
+            {
+                var on = a[0] == "on";
+                s.Nav("Settings");
+                var toggle = s.Find("ChromeWrites");
+                if ((toggle.Patterns.Toggle.Pattern.ToggleState.Value == ToggleState.On) != on)
+                {
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                }
+                s.WaitText("ChromeWritesMessage", on ? "Chrome can add logins" : "Chrome can no longer add logins");
+                s.Nav("Logins");
+                return "";
+            }
             case "close":
                 s.Close();
                 return "";

@@ -18,9 +18,9 @@ Download and extract the `keyshoal-winui-x64` ZIP from the review build, then op
 
 1. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select `/usr/lib/keyshoal/chrome/extension`.
 2. Copy the extension ID from Chrome. Run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing` for those browser families. If Chrome starts with a custom `--user-data-dir`, pass that absolute path as the third argument. The installer uses Python 3.
-3. Open and unlock Keyshoal. Open the extension on an exact matching HTTPS origin, or press **Alt+Shift+K**, then choose the login. Review the form before manually submitting it.
+3. Open and unlock Keyshoal. On an HTTPS site, the toolbar badge shows how many logins Keyshoal has for that exact origin. Open the extension or press **Alt+Shift+K**, then choose the login: Keyshoal fills it and signs in, or choose **Fill only** to review the form first. On a sign-up page, **Create, save and fill** makes a new password, saves the login and fills the form; you finish signing up. If you typed a login Keyshoal doesn't have yet, **Save to Keyshoal** adds it. Turn off **Let Chrome add logins** in the app's main menu to stop Chrome from adding logins.
 
-The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, registration forms, or forms that explicitly post to another origin. Some custom or multi-step website forms do not fit these rules.
+The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the browser bridge. Keyshoal never fills HTTP, embedded frames, ambiguous forms, or forms that explicitly post to another origin, and it never submits a sign-up form. It remembers each site's sign-in form (synced with the vault) and submits only a form that still matches, or one with a single submit button. A two-step sign-in in one page works; after a full page load, press **Alt+Shift+K** again. Some custom website forms do not fit these rules.
 
 ## iPhone and Android
 

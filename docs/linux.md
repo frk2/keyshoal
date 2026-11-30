@@ -65,7 +65,7 @@ Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which a
 
 1. In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select `/usr/lib/keyshoal/chrome/extension`.
 2. Copy the extension ID and run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing`, and the third is a custom absolute `--user-data-dir`.
-3. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login. Review the form before you submit it.
+3. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login: it fills and signs in, or **Fill only** lets you review the form first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. **Let Chrome add logins** in the main menu turns adding off.
 
 For each message, Chrome starts the relay, which passes it to the app's socket and the reply back; the app answers with the Rust core's fill rules. Without the app, the relay answers that Keyshoal is not running. The relay connects only when the socket's folder is private to you and the app on the other end runs as you.
 

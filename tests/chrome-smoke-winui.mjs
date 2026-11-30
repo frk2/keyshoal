@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { fixtureServer, openChrome } from './chrome-fixture.mjs';
+import { chromeWriteFlows, fixtureServer, openChrome } from './chrome-fixture.mjs';
 
 const executable = path.resolve(process.env.KEYSHOAL_TEST_PACKAGE ?? '');
 const driver = path.resolve(process.env.KEYSHOAL_TEST_DRIVER ?? '');
@@ -52,7 +52,7 @@ try {
   chrome = await openChrome({ folder, env: app.env, packagedChrome: path.join(path.dirname(executable), 'chrome') });
   const { page, action } = chrome;
 
-  let popup = await action(origin + '/', 'Choose a login to fill.');
+  let popup = await action(origin + '/', 'Choose a login. Keyshoal fills it and signs in.');
   await popup.screenshot('winui-01-select-login');
   await popup.fill();
   await popup.waitStatus('Filled. Review');
@@ -68,7 +68,7 @@ try {
   await popup.screenshot('winui-04-wrong-origin');
   await popup.close();
   for (const pathname of ['/external', '/register']) {
-    popup = await action(origin + pathname, 'Choose a login to fill.');
+    popup = await action(origin + pathname, 'Choose a login');
     await popup.fill();
     await popup.waitStatus('Nothing was filled');
     assert.equal(await page.getByLabel('Password').inputValue(), '');
@@ -95,7 +95,7 @@ try {
   await popup.screenshot('winui-07-conflict-blocked');
   await popup.close();
   app.drive('resolve', 'Edited on peer');
-  popup = await action(origin + '/', 'Choose a login to fill.');
+  popup = await action(origin + '/', 'Choose a login');
   await popup.fill();
   await popup.waitStatus('Filled. Review');
   assert.equal(await page.getByLabel('Password').inputValue(), 'fixture-password-peer');
@@ -107,11 +107,20 @@ try {
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('winui-09-deleted-login-unavailable');
   await popup.close();
+
+  await chromeWriteFlows({
+    chrome, server, prefix: 'winui-', desktop: {
+      titles: () => JSON.parse(app.drive('titles')),
+      notice: text => app.drive('wait-notice', text),
+      chromeWrites: on => app.drive('chrome-writes', on ? 'on' : 'off')
+    }
+  });
+
   app.drive('lock');
   popup = await action(origin + '/', 'Open and unlock the Keyshoal desktop app first.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('winui-10-locked-vault');
-  console.log('WinUI Chrome smoke passed: real action popup, native messaging through the WinUI broker, exact-origin fill, no auto-submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict.');
+  console.log('WinUI Chrome smoke passed: real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, the duplicate check and the Chrome writes setting work through the WinUI app.');
 } finally {
   await chrome?.browser.close();
   await server?.close();

@@ -900,6 +900,12 @@ static class _UniFFILib {
     
     
     
+    
+    
+    
+    
+    
+    
 
     static _UniFFILib() {
         _UniFFILib.uniffiCheckContractApiVersion();
@@ -960,6 +966,17 @@ static class _UniFFILib {
     public static extern
 #endif
      sbyte uniffi_keyshoal_ffi_fn_method_keyshoal_check_kit_groups(ulong @ptr,RustBuffer @positions,RustBuffer @typed,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     sbyte uniffi_keyshoal_ffi_fn_method_keyshoal_chrome_writes_allowed(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -1179,6 +1196,17 @@ static class _UniFFILib {
     [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     void uniffi_keyshoal_ffi_fn_method_keyshoal_set_chrome_writes_allowed(ulong @ptr,sbyte @allowed,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_keyshoal_ffi_fn_method_keyshoal_setup_code(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
     );
 
@@ -1224,6 +1252,17 @@ static class _UniFFILib {
     public static extern
 #endif
      RustBuffer uniffi_keyshoal_ffi_fn_method_keyshoal_sync_status(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     RustBuffer uniffi_keyshoal_ffi_fn_method_keyshoal_take_chrome_notices(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -2026,6 +2065,17 @@ static class _UniFFILib {
     [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_chrome_writes_allowed(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_create(
     );
 
@@ -2235,6 +2285,17 @@ static class _UniFFILib {
     [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_setup_code(
     );
 
@@ -2280,6 +2341,17 @@ static class _UniFFILib {
     public static extern
 #endif
      ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_sync_status(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("keyshoal_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("keyshoal_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_keyshoal_ffi_checksum_method_keyshoal_take_chrome_notices(
     );
 
     #if NET8_0_OR_GREATER
@@ -2422,6 +2494,12 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_chrome_writes_allowed();
+            if (checksum != 26142) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_chrome_writes_allowed` checksum `26142`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_create();
             if (checksum != 53918) {
                 throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_create` checksum `53918`, library returned `{checksum}`");
@@ -2447,8 +2525,8 @@ static class _UniFFILib {
         }
         {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer();
-            if (checksum != 24935) {
-                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer` checksum `24935`, library returned `{checksum}`");
+            if (checksum != 15890) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_fill_answer` checksum `15890`, library returned `{checksum}`");
             }
         }
         {
@@ -2536,6 +2614,12 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed();
+            if (checksum != 42305) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_set_chrome_writes_allowed` checksum `42305`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_setup_code();
             if (checksum != 59485) {
                 throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_setup_code` checksum `59485`, library returned `{checksum}`");
@@ -2563,6 +2647,12 @@ static class _UniFFILib {
             var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_sync_status();
             if (checksum != 28938) {
                 throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_sync_status` checksum `28938`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_keyshoal_ffi_checksum_method_keyshoal_take_chrome_notices();
+            if (checksum != 56836) {
+                throw new UniffiContractChecksumException($"Keyshoal.Ffi: uniffi bindings expected function `uniffi_keyshoal_ffi_checksum_method_keyshoal_take_chrome_notices` checksum `56836`, library returned `{checksum}`");
             }
         }
         {
@@ -2788,6 +2878,12 @@ public interface IKeyshoal {
     /// <exception cref="KeyshoalException"></exception>
     bool CheckKitGroups(uint[] @positions, string[] @typed);
     /// <summary>
+    /// Whether Chrome may add logins and form memory. A vault setting that
+    /// syncs; on unless turned off.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    bool ChromeWritesAllowed();
+    /// <summary>
     /// Creates a vault and unlocks it. Show the returned Emergency Kit, then
     /// run the save check (`kit_check_positions`, `check_kit_groups`).
     /// </summary>
@@ -2808,6 +2904,8 @@ public interface IKeyshoal {
     /// <summary>
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
     /// rules in `docs/spec.md`. Works while locked: it answers with an error.
+    /// A `create` or `learn` is saved like any change and syncs; a login it
+    /// adds shows up in `take_chrome_notices`.
     /// </summary>
     string FillAnswer(string @requestJson);
     /// <summary>
@@ -2883,6 +2981,8 @@ public interface IKeyshoal {
     /// </summary>
     /// <exception cref="KeyshoalException"></exception>
     LoginSummary[] Search(string @query);
+    /// <exception cref="KeyshoalException"></exception>
+    void SetChromeWritesAllowed(bool @allowed);
     /// <summary>
     /// A setup code for a new device. It holds the root key sealed under the
     /// passphrase, so treat it as secret; it never holds the recovery key.
@@ -2903,6 +3003,11 @@ public interface IKeyshoal {
     /// <exception cref="KeyshoalException"></exception>
     SyncSession SyncRespond();
     SyncStatus SyncStatus();
+    /// <summary>
+    /// Titles of the logins Chrome added since the last call, oldest first.
+    /// Show each one, so the user sees every login the browser adds.
+    /// </summary>
+    string[] TakeChromeNotices();
     /// <summary>
     /// Unlocks with the passphrase alone. The KDF runs without blocking the
     /// other calls; a `lock()` or `delete_vault()` meanwhile wins, and this
@@ -3046,6 +3151,19 @@ public class Keyshoal : IKeyshoal, IDisposable {
     
     
     /// <summary>
+    /// Whether Chrome may add logins and form memory. A vault setting that
+    /// syncs; on unless turned off.
+    /// </summary>
+    /// <exception cref="KeyshoalException"></exception>
+    public bool ChromeWritesAllowed() {
+        return CallWithPointer(thisPtr => FfiConverterBoolean.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeKeyshoalError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_chrome_writes_allowed(thisPtr,  ref _status)
+)));
+    }
+    
+    
+    /// <summary>
     /// Creates a vault and unlocks it. Show the returned Emergency Kit, then
     /// run the save check (`kit_check_positions`, `check_kit_groups`).
     /// </summary>
@@ -3096,6 +3214,8 @@ public class Keyshoal : IKeyshoal, IDisposable {
     /// <summary>
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
     /// rules in `docs/spec.md`. Works while locked: it answers with an error.
+    /// A `create` or `learn` is saved like any change and syncs; a login it
+    /// adds shows up in `take_chrome_notices`.
     /// </summary>
     public string FillAnswer(string @requestJson) {
         return CallWithPointer(thisPtr => FfiConverterString.INSTANCE.Lift(
@@ -3283,6 +3403,16 @@ public class Keyshoal : IKeyshoal, IDisposable {
     }
     
     
+    /// <exception cref="KeyshoalException"></exception>
+    public void SetChromeWritesAllowed(bool @allowed) {
+        CallWithPointer(thisPtr =>
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeKeyshoalError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_set_chrome_writes_allowed(thisPtr, FfiConverterBoolean.INSTANCE.Lower(@allowed), ref _status)
+));
+    }
+    
+    
+    
     /// <summary>
     /// A setup code for a new device. It holds the root key sealed under the
     /// passphrase, so treat it as secret; it never holds the recovery key.
@@ -3334,6 +3464,18 @@ public class Keyshoal : IKeyshoal, IDisposable {
         return CallWithPointer(thisPtr => FfiConverterTypeSyncStatus.INSTANCE.Lift(
     _UniffiHelpers.RustCall( (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_sync_status(thisPtr,  ref _status)
+)));
+    }
+    
+    
+    /// <summary>
+    /// Titles of the logins Chrome added since the last call, oldest first.
+    /// Show each one, so the user sees every login the browser adds.
+    /// </summary>
+    public string[] TakeChromeNotices() {
+        return CallWithPointer(thisPtr => FfiConverterSequenceString.INSTANCE.Lift(
+    _UniffiHelpers.RustCall( (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_keyshoal_ffi_fn_method_keyshoal_take_chrome_notices(thisPtr,  ref _status)
 )));
     }
     

@@ -93,7 +93,10 @@ fn listing_and_sync_never_open_a_password_box() {
         Some(&b),
         &json!({"action": "list", "origin": "https://fixture.example.test"}),
     );
-    assert_eq!(listed, json!({"entries": [{"id": id, "title": "Fixture"}]}));
+    assert_eq!(
+        listed,
+        json!({"entries": [{"id": id, "title": "Fixture", "username": "fixture"}], "canAdd": true})
+    );
     assert!(b.reveal(&id, None).is_err());
     let mut c = Replica::new(k);
     sync(&mut c, &mut b, &mut rng);
@@ -441,4 +444,53 @@ fn canonical_origins_are_idempotent() {
             "{input}"
         );
     }
+}
+
+#[test]
+fn form_memory_syncs_and_concurrent_values_resolve_without_a_login_conflict() {
+    let mut rng = TestRandom::new(60);
+    let k = keys(60);
+    let mut a = Replica::new(k.clone());
+    let id = a.save(&mut rng, &fields("Site", "pw"), None).unwrap();
+    let mut b = Replica::new(k.clone());
+    sync(&mut a, &mut b, &mut rng);
+    assert!(a.form(&id).is_none());
+    a.put_form(&mut rng, &id, 100, b"from A").unwrap();
+    b.put_form(&mut rng, &id, 200, b"from B").unwrap();
+    sync(&mut a, &mut b, &mut rng);
+    assert_eq!(a.digest(), b.digest());
+    for replica in [&a, &b] {
+        assert_eq!(
+            replica.form(&id).unwrap().as_slice(),
+            b"from B",
+            "latest change wins"
+        );
+        let entry = &replica.catalogue().unwrap()[0];
+        assert!(!entry.conflict, "form memory never conflicts the login");
+        assert_eq!(replica.reveal(&id, None).unwrap().as_str(), "pw");
+    }
+    assert_eq!(
+        a.journal().forms()[&keyshoal_core::replica::parse_record_id(&id).unwrap()].len(),
+        2
+    );
+    // The next value replaces both.
+    a.put_form(&mut rng, &id, 150, b"merged").unwrap();
+    assert_eq!(a.form(&id).unwrap().as_slice(), b"merged");
+    // It survives the store file, and is sealed.
+    let store = a.store_bytes();
+    assert!(!contains(&store, b"merged"));
+    let reopened = Replica::open(k.clone(), &store).unwrap();
+    assert_eq!(reopened.form(&id).unwrap().as_slice(), b"merged");
+    // A form value is not a setting, and the other vault's key cannot read it.
+    assert!(
+        reopened
+            .setting(&keyshoal_core::replica::parse_record_id(&id).unwrap())
+            .is_none()
+    );
+    assert!(a.put_form(&mut rng, &"0".repeat(32), 1, b"x").is_err());
+    a.delete(&id).unwrap();
+    assert!(
+        a.put_form(&mut rng, &id, 1, b"x").is_err(),
+        "no form memory for a deleted login"
+    );
 }

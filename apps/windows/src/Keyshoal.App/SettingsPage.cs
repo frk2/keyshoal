@@ -1,11 +1,12 @@
 using Keyshoal.Core;
 using Keyshoal.Ffi;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Keyshoal.App;
 
-/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, and the Chrome bridge.</summary>
+/// <summary>Change passphrase, rotate the recovery key, show the Emergency Kit, lock, and the Chrome bridge and its writes.</summary>
 internal sealed class SettingsPage
 {
     private readonly MainWindow window;
@@ -14,6 +15,9 @@ internal sealed class SettingsPage
     private readonly StackPanel changeForm = Ui.Stack(12);
     private readonly StackPanel rotateForm = Ui.Stack(12);
     private readonly TextBlock bridge = Ui.Secondary("").Id("BridgeStatus");
+    private readonly ToggleSwitch chromeWrites = new() { OnContent = "On", OffContent = "Off" };
+    private readonly InfoBar chromeMessage = Ui.Message("ChromeWritesMessage");
+    private bool showingChromeWrites;
 
     public SettingsPage(MainWindow window, AppController app, string? notice)
     {
@@ -41,13 +45,38 @@ internal sealed class SettingsPage
             Section("Lock",
                 Ui.Text($"Keyshoal locks after {Minutes(app.IdleLimit)} without use, when you lock Windows, and when the PC sleeps."),
                 Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow")),
-            Section("Chrome", bridge),
+            Section("Chrome",
+                bridge,
+                Ui.Text("Let Chrome add logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form. Chrome also saves a login you typed, and remembers each sign-in form so it can submit it. Chrome never changes or deletes a login. This setting syncs to your other devices."),
+                chromeWrites,
+                chromeMessage),
             Section("About",
                 Ui.Secondary($"Keyshoal for Windows · core {KeyshoalFfiMethods.CoreVersion()}"),
                 Ui.Secondary("Vault folder: " + app.DataDir).Id("DataFolder")));
         page.MaxWidth = 760;
         page.HorizontalAlignment = HorizontalAlignment.Left;
         Root = new ScrollViewer { Content = page.Margin(32, 24, 32, 32), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetAutomationId(chromeWrites, "ChromeWrites");
+        AutomationProperties.SetName(chromeWrites, "Let Chrome add logins");
+        chromeWrites.Header = "Let Chrome add logins";
+        chromeWrites.Toggled += (_, _) =>
+        {
+            if (showingChromeWrites)
+            {
+                return;
+            }
+            app.Touch();
+            try
+            {
+                app.Vault!.SetChromeWritesAllowed(chromeWrites.IsOn);
+                chromeMessage.Show(Labels.ChromeWrites(chromeWrites.IsOn), InfoBarSeverity.Success);
+            }
+            catch (KeyshoalException error)
+            {
+                chromeMessage.Show(error.Message);
+            }
+            Update();
+        };
         Update();
         app.BridgeChanged += Update;
     }
@@ -70,6 +99,19 @@ internal sealed class SettingsPage
     public void Update()
     {
         bridge.Text = app.BridgeStatus;
+        try
+        {
+            // Showing the synced value must not save it again.
+            showingChromeWrites = true;
+            chromeWrites.IsOn = app.Vault!.ChromeWritesAllowed();
+        }
+        catch (KeyshoalException)
+        {
+        }
+        finally
+        {
+            showingChromeWrites = false;
+        }
         try
         {
             var status = app.Vault!.PassphraseStatus();

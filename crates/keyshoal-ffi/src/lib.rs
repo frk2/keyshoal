@@ -4,8 +4,8 @@
 //! blocking; the KDF calls (create, unlock, join, recover, change passphrase,
 //! rotate) take about a second, so call them off the UI thread. Secrets cross
 //! this boundary only through explicit calls: [`Keyshoal::reveal`],
-//! [`Keyshoal::emergency_kit`], [`Keyshoal::fill_answer`] and
-//! [`Keyshoal::setup_code`] (which holds the passphrase-sealed root key).
+//! [`Keyshoal::emergency_kit`], [`Keyshoal::fill_answer`] (which also takes
+//! Chrome's new logins) and [`Keyshoal::setup_code`] (which holds the passphrase-sealed root key).
 //!
 //! Sync is sans-IO: [`Keyshoal::sync_initiate`] and [`Keyshoal::sync_respond`]
 //! give a [`SyncSession`] that takes and gives packets. Desktop builds with
@@ -295,6 +295,10 @@ struct Inner {
     #[cfg(feature = "lan")]
     lan_generation: u64,
     lan_neighbors: u32,
+    /// Recent writes from Chrome, to cap them.
+    chrome_budget: fill::Budget,
+    /// Titles of logins Chrome added that the app has not shown yet.
+    chrome_added: Vec<String>,
 }
 
 impl Inner {
@@ -514,6 +518,8 @@ impl Keyshoal {
                 #[cfg(feature = "lan")]
                 lan_generation: 0,
                 lan_neighbors: 0,
+                chrome_budget: fill::Budget::default(),
+                chrome_added: Vec::new(),
             })),
             #[cfg(feature = "lan")]
             lan: Mutex::new(None),
@@ -675,6 +681,7 @@ impl Keyshoal {
             inner.epoch += 1;
             inner.peers.clear();
             inner.revision += 1;
+            inner.chrome_added.clear();
         }
         self.lan_down();
     }
@@ -752,7 +759,7 @@ impl Keyshoal {
         inner.still(epoch)?;
         let moved = inner
             .session()?
-            .move_logins_into(&mut fresh, &mut OsRandom)?;
+            .move_logins_into(&mut fresh, &mut OsRandom, now_ms())?;
         inner
             .files
             .write_new_vault(&fresh.store_bytes(), &fresh.key_file_bytes())?;
@@ -906,9 +913,58 @@ impl Keyshoal {
 
     /// Answers one Chrome native-host request (JSON in, JSON out), with the
     /// rules in `docs/spec.md`. Works while locked: it answers with an error.
+    /// A `create` or `learn` is saved like any change and syncs; a login it
+    /// adds shows up in `take_chrome_notices`.
     pub fn fill_answer(&self, request_json: String) -> String {
-        let inner = self.lock_inner();
-        fill::answer_native_json(inner.session.as_ref().map(|s| &s.replica), &request_json)
+        let now = now_ms();
+        let mut guard = self.lock_inner();
+        let inner = &mut *guard;
+        let write = match fill::answer_json(
+            inner.session.as_ref().map(|s| &s.replica),
+            &request_json,
+            &mut inner.chrome_budget,
+            now,
+        ) {
+            fill::Answer::Reply(reply) => return reply.to_string(),
+            fill::Answer::Write(write) => write,
+        };
+        let mut outcome = None;
+        let saved = inner.commit(|s| {
+            outcome = Some(write.apply(&mut s.replica, &mut OsRandom, now)?);
+            Ok(())
+        });
+        let (reply, written) = match (saved, outcome) {
+            (Ok(()), Some(outcome)) => outcome,
+            (Err(error), _) => return fill::error_json(&error.to_string()),
+            (Ok(()), None) => unreachable!("commit ran the change"),
+        };
+        if let fill::Written::Login(title) = written {
+            inner.chrome_added.push(title);
+        }
+        drop(guard);
+        self.changed();
+        reply.to_string()
+    }
+
+    /// Titles of the logins Chrome added since the last call, oldest first.
+    /// Show each one, so the user sees every login the browser adds.
+    pub fn take_chrome_notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock_inner().chrome_added)
+    }
+
+    /// Whether Chrome may add logins and form memory. A vault setting that
+    /// syncs; on unless turned off.
+    pub fn chrome_writes_allowed(&self) -> Result<bool> {
+        Ok(self.lock_inner().session()?.replica.chrome_writes_allowed())
+    }
+
+    pub fn set_chrome_writes_allowed(&self, allowed: bool) -> Result<()> {
+        self.lock_inner().commit(|s| {
+            Ok(s.replica
+                .set_chrome_writes_allowed(&mut OsRandom, allowed, now_ms())?)
+        })?;
+        self.changed();
+        Ok(())
     }
 
     // --- Sync ---------------------------------------------------------------

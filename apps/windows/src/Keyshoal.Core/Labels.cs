@@ -8,6 +8,15 @@ public static class Labels
 {
     public static string Devices(uint count) => count == 1 ? "1 device" : $"{count} devices";
 
+    /// <summary>The notice for logins Chrome added, as the GTK app words it.</summary>
+    public static string ChromeAdded(IReadOnlyList<string> titles) => titles.Count == 1
+        ? $"Chrome added “{titles[0]}”."
+        : $"Chrome added {titles.Count} logins: {string.Join(", ", titles.Select(t => $"“{t}”"))}.";
+
+    public static string ChromeWrites(bool allowed) => allowed
+        ? "Chrome can add logins and remember sign-in forms."
+        : "Chrome can no longer add logins or remember sign-in forms.";
+
     /// <summary>The title bar's sync status, such as "Synced · 2 devices".</summary>
     public static string Sync(SyncStatus status, bool pausedByUser, int conflicts)
     {

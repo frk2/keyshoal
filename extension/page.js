@@ -1,0 +1,210 @@
+// Keyshoal's page helpers. The popup injects this file into the top frame of
+// the active tab with chrome.scripting, so it runs in the extension's
+// isolated world: the page cannot read or call it. Every function checks
+// again that it runs in the HTTPS top frame of the expected origin, and works
+// only on visible fields in a form that posts to that origin.
+//
+// Form memory (a "step") describes fields by their id, name, autocomplete
+// and type attributes and buttons also by their label, never by value. The
+// desktop app stores it in the vault; this file never keeps anything.
+'use strict';
+
+globalThis.keyshoalPage ??= (() => {
+  const here = origin => window === window.top && location.protocol === 'https:' && location.origin === origin;
+  const tokens = field => (field.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const has = (field, token) => tokens(field).includes(token);
+  const visible = field => {
+    if (field.matches(':disabled') || field.readOnly || field.hidden || field.closest('[inert]')) return false;
+    const { visibility, display, opacity } = getComputedStyle(field);
+    return visibility === 'visible' && display !== 'none' && opacity !== '0' && field.getClientRects().length > 0;
+  };
+  const passwords = () => [...document.querySelectorAll('input[type="password"]')].filter(visible);
+  const textual = field => field instanceof HTMLInputElement && ['text', 'email', 'tel'].includes(field.type) && visible(field);
+  // A form is usable when it and every submit button post to this origin.
+  const sameOrigin = form => {
+    const external = value => {
+      try { return new URL(value || location.href, document.baseURI).origin !== location.origin; }
+      catch { return true; }
+    };
+    const submitters = [...form.elements].filter(element => element.hasAttribute('formaction') && !element.disabled);
+    return !external(form.getAttribute('action')) && !submitters.some(element => external(element.getAttribute('formaction')));
+  };
+  const submitButtons = form => [...form.elements].filter(element =>
+    ((element instanceof HTMLButtonElement && element.type === 'submit') ||
+     (element instanceof HTMLInputElement && ['submit', 'image'].includes(element.type))) && visible(element));
+  const label = element => (element instanceof HTMLInputElement ? element.value : element.textContent).trim().replace(/\s+/g, ' ');
+  // Long values are left out, so a request stays well under the host's 4 KiB.
+  const clip = value => new TextEncoder().encode(value).length <= 128 ? value : '';
+  const describe = element => element ? {
+    id: clip(element.id), name: clip(element.getAttribute('name') ?? ''),
+    autocomplete: clip(element.getAttribute('autocomplete') ?? ''), type: clip(element.type),
+    text: element instanceof HTMLInputElement && element.type !== 'submit' ? '' : clip(label(element))
+  } : null;
+  // The one candidate a remembered field names, or null.
+  const find = (memory, candidates) => {
+    if (!memory) return null;
+    const one = list => list.length === 1 ? list[0] : null;
+    if (memory.id) { const found = one(candidates.filter(element => element.id === memory.id)); if (found) return found; }
+    if (memory.name) { const found = one(candidates.filter(element => element.getAttribute('name') === memory.name)); if (found) return found; }
+    if (memory.autocomplete) {
+      const found = one(candidates.filter(element => element.getAttribute('autocomplete') === memory.autocomplete && element.type === memory.type));
+      if (found) return found;
+    }
+    if (memory.text) { const found = one(candidates.filter(element => label(element) === memory.text)); if (found) return found; }
+    if (!memory.id && !memory.name && !memory.autocomplete && !memory.text) return one(candidates.filter(element => element.type === memory.type));
+    return null;
+  };
+  const set = (field, value) => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+  // Sets every field first, then sends the events a page handles.
+  const put = pairs => {
+    for (const [field, value] of pairs) set(field, value);
+    for (const [field] of pairs) {
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+  // Clicks the button after the page has handled the input events.
+  const submitSoon = button => setTimeout(() => { if (button.isConnected && visible(button)) button.click(); }, 60);
+
+  // The sign-in step: the password field, the username field and the submit
+  // button. `memory` is the remembered sign-in step, if any. `matched` says
+  // the remembered step found every field it names.
+  function signin(memory) {
+    const all = passwords();
+    // The username field the rules pick: the one marked "username", or the
+    // only text field before the password.
+    const guess = (form, password) => {
+      const fields = [...form.elements].filter(textual);
+      const named = fields.filter(field => has(field, 'username'));
+      const previous = fields.filter(field => field.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return named.length === 1 ? named[0] : named.length === 0 && previous.length === 1 ? previous[0] : null;
+    };
+    if (memory?.password) {
+      const password = find(memory.password, all);
+      const form = password?.form;
+      if (form && sameOrigin(form) && !form.querySelector('input[autocomplete~="new-password" i]')) {
+        const username = memory.username ? find(memory.username, [...form.elements].filter(textual)) : guess(form, password);
+        const submit = memory.submit ? find(memory.submit, submitButtons(form)) : null;
+        if ((!memory.username || username) && (!memory.submit || submit)) return { form, password, username, submit, matched: true };
+      }
+    }
+    const marked = all.filter(field => has(field, 'current-password'));
+    const password = marked.length === 1 ? marked[0] :
+      marked.length === 0 && all.length === 1 && !tokens(all[0]).some(value => ['new-password', 'one-time-code'].includes(value)) ? all[0] : null;
+    const form = password?.form;
+    if (!form || form.querySelector('input[autocomplete~="new-password" i]') || !sameOrigin(form)) return null;
+    const buttons = submitButtons(form);
+    return { form, password, username: guess(form, password), submit: buttons.length === 1 ? buttons[0] : null, matched: false };
+  }
+
+  // The first page of a two-step sign-in: a username field and its button,
+  // with no password field anywhere on the page.
+  function identifier(memory) {
+    if (passwords().length) return null;
+    const fields = [...document.querySelectorAll('input')].filter(field => textual(field) && field.form && sameOrigin(field.form));
+    if (memory?.username) {
+      const username = find(memory.username, fields);
+      const submit = username && memory.submit ? find(memory.submit, submitButtons(username.form)) : null;
+      if (username && (!memory.submit || submit)) return { username, submit, matched: true };
+    }
+    const named = fields.filter(field => has(field, 'username'));
+    if (named.length !== 1) return null;
+    const buttons = submitButtons(named[0].form);
+    return { username: named[0], submit: buttons.length === 1 ? buttons[0] : null, matched: false };
+  }
+
+  // The step to remember: only one found without memory, and only a whole
+  // one, with its single submit button, so a worse guess never replaces it.
+  const learned = step => step.matched || !step.submit ? null :
+    { username: describe(step.username), password: describe(step.password), submit: describe(step.submit) };
+
+  // The sign-up form: one form with one or two new-password fields (the
+  // second is the confirmation) and no current-password field.
+  function signup() {
+    const all = passwords();
+    const fresh = all.filter(field => has(field, 'new-password'));
+    const form = fresh[0]?.form;
+    if (!form || fresh.some(field => field.form !== form) || fresh.length > 2 || !sameOrigin(form)) return null;
+    if (all.some(field => field.form === form && !fresh.includes(field))) return null;
+    const fields = [...form.elements].filter(textual);
+    const pick = list => list.length === 1 ? list[0] : null;
+    const username = pick(fields.filter(field => has(field, 'username'))) ?? pick(fields.filter(field => has(field, 'email'))) ??
+      pick(fields.filter(field => field.type === 'email')) ??
+      pick(fields.filter(field => field.compareDocumentPosition(fresh[0]) & Node.DOCUMENT_POSITION_FOLLOWING));
+    return { form, passwords: fresh, username };
+  }
+
+  return {
+    /** What the popup can offer on this page. Reads no password. */
+    inspect(origin) {
+      if (!here(origin)) return null;
+      const login = signin(null);
+      const fresh = signup();
+      return {
+        signup: fresh ? { username: fresh.username?.value ?? '' } : null,
+        typed: login && login.password.value ? { username: login.username?.value ?? '' } : null
+      };
+    },
+
+    /**
+     * Fills a login. With `submit`, also submits when the remembered form
+     * matched, or when the page has exactly one submit button. A
+     * username-only first step is filled and continued; the popup then calls
+     * `continueSignin`. Returns what it did, and the step to remember when
+     * it was found without memory.
+     */
+    fill(origin, login, submit) {
+      if (!here(origin)) return { filled: null };
+      const step = signin(login.form?.signin);
+      if (step) {
+        put([...(step.username ? [[step.username, login.username]] : []), [step.password, login.password]]);
+        const send = submit && step.submit;
+        if (send) submitSoon(step.submit);
+        return { filled: 'signin', submitted: !!send, learn: learned(step) };
+      }
+      const first = identifier(login.form?.identifier);
+      if (first) {
+        put([[first.username, login.username]]);
+        const send = submit && first.submit;
+        if (send) submitSoon(first.submit);
+        return { filled: 'identifier', submitted: !!send, learn: learned({ ...first, password: null }) };
+      }
+      return { filled: null };
+    },
+
+    /** After a first step in the same page: waits up to 10 s for the password field. */
+    async continueSignin(origin, login, submit) {
+      const until = Date.now() + 10_000;
+      while (Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        if (!here(origin)) return { filled: null };
+        const step = signin(login.form?.signin);
+        if (!step) continue;
+        const pairs = [[step.password, login.password]];
+        if (step.username && !step.username.value) pairs.unshift([step.username, login.username]);
+        put(pairs);
+        const send = submit && step.submit;
+        if (send) submitSoon(step.submit);
+        return { filled: 'signin', submitted: !!send, learn: learned(step) };
+      }
+      return { filled: null };
+    },
+
+    /** Fills a sign-up form with a new login. Never submits. */
+    fillSignup(origin, login) {
+      if (!here(origin)) return false;
+      const form = signup();
+      if (!form) return false;
+      put([...(form.username ? [[form.username, login.username]] : []), ...form.passwords.map(field => [field, login.password])]);
+      return true;
+    },
+
+    /** The login typed into the sign-in form, to save it, and its step. */
+    readTyped(origin) {
+      if (!here(origin)) return null;
+      const step = signin(null);
+      if (!step?.password.value) return null;
+      return { username: step.username?.value ?? '', password: step.password.value, step: learned(step) };
+    }
+  };
+})();

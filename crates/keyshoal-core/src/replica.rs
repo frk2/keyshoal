@@ -43,6 +43,9 @@ pub struct Variant {
 pub const SETTING_PASSPHRASE: RecordId = setting_id(1);
 /// The vault's name and creation time.
 pub const SETTING_INFO: RecordId = setting_id(2);
+/// Whether Chrome may add logins and form memory: one byte, 0 for no.
+/// Absent means yes.
+pub const SETTING_CHROME_WRITES: RecordId = setting_id(3);
 
 const fn setting_id(n: u8) -> RecordId {
     let mut id = [0u8; 16];
@@ -69,11 +72,19 @@ pub struct Replica {
     journal: Journal,
 }
 
-fn setting_aad(vault: &VaultId, id: &RecordId) -> Vec<u8> {
-    let mut out = crypto::label("setting");
+fn value_aad(kind: &str, vault: &VaultId, id: &RecordId) -> Vec<u8> {
+    let mut out = crypto::label(kind);
     out.extend_from_slice(vault);
     out.extend_from_slice(id);
     out
+}
+
+fn aad_label(kind: Kind) -> &'static str {
+    if kind == Kind::Form {
+        "form"
+    } else {
+        "setting"
+    }
 }
 
 pub fn parse_record_id(id: &str) -> Result<RecordId> {
@@ -378,10 +389,16 @@ impl Replica {
         )?)
     }
 
-    fn open_setting(&self, id: &RecordId, event: &Event) -> Option<(u64, Zeroizing<Vec<u8>>)> {
+    /// Opens a setting or form value: its change time and payload.
+    fn open_value(
+        &self,
+        kind: Kind,
+        id: &RecordId,
+        event: &Event,
+    ) -> Option<(u64, Zeroizing<Vec<u8>>)> {
         let plain = crypto::open(
             &self.keys.setting,
-            &setting_aad(self.keys.vault_id(), id),
+            &value_aad(aad_label(kind), self.keys.vault_id(), id),
             event.catalogue_box(),
         )?;
         if plain.len() < 8 {
@@ -391,19 +408,28 @@ impl Replica {
         Some((changed, Zeroizing::new(plain[8..].to_vec())))
     }
 
-    /// Every current value of a setting that decrypts: event, change time, payload.
-    /// Values that do not decrypt are left out; they never fail the call.
-    pub fn setting_heads(&self, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
-        let Some(heads) = self.journal.settings().get(id) else {
+    fn value_heads(&self, kind: Kind, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
+        let map = if kind == Kind::Form {
+            self.journal.forms()
+        } else {
+            self.journal.settings()
+        };
+        let Some(heads) = map.get(id) else {
             return Vec::new();
         };
         heads
             .iter()
             .filter_map(|head| {
-                self.open_setting(id, self.event(head))
+                self.open_value(kind, id, self.event(head))
                     .map(|(changed, payload)| (*head, changed, payload))
             })
             .collect()
+    }
+
+    /// Every current value of a setting that decrypts: event, change time, payload.
+    /// Values that do not decrypt are left out; they never fail the call.
+    pub fn setting_heads(&self, id: &RecordId) -> Vec<(EventId, u64, Zeroizing<Vec<u8>>)> {
+        self.value_heads(Kind::Setting, id)
     }
 
     /// The current value of a setting among those `valid` accepts. When
@@ -446,26 +472,83 @@ impl Replica {
         changed_at_ms: u64,
         payload: &[u8],
     ) -> Result<()> {
+        self.put_value(rng, Kind::Setting, id, changed_at_ms, payload)
+    }
+
+    fn put_value(
+        &mut self,
+        rng: &mut dyn Random,
+        kind: Kind,
+        id: &RecordId,
+        changed_at_ms: u64,
+        payload: &[u8],
+    ) -> Result<()> {
         let mut plain = Zeroizing::new(changed_at_ms.to_be_bytes().to_vec());
         plain.extend_from_slice(payload);
         let sealed = crypto::seal(
             rng,
             &self.keys.setting,
-            &setting_aad(self.keys.vault_id(), id),
+            &value_aad(aad_label(kind), self.keys.vault_id(), id),
             &plain,
         )?;
         if sealed.len() > crate::limits::MAX_BOX {
             return Err(Error::Limit("This setting is too large."));
         }
-        let parents = self.journal.settings().get(id).cloned().unwrap_or_default();
-        self.append(Event::new(
-            &self.keys,
-            Kind::Setting,
-            *id,
-            &parents,
-            &sealed,
-            &[],
-        )?)
+        let map = if kind == Kind::Form {
+            self.journal.forms()
+        } else {
+            self.journal.settings()
+        };
+        let parents = map.get(id).cloned().unwrap_or_default();
+        self.append(Event::new(&self.keys, kind, *id, &parents, &sealed, &[])?)
+    }
+
+    /// Whether Chrome may add logins and form memory (on unless turned off).
+    pub fn chrome_writes_allowed(&self) -> bool {
+        self.setting_where(&SETTING_CHROME_WRITES, |_, payload| payload.len() == 1)
+            .is_none_or(|value| value.payload[0] != 0)
+    }
+
+    pub fn set_chrome_writes_allowed(
+        &mut self,
+        rng: &mut dyn Random,
+        allowed: bool,
+        changed_at_ms: u64,
+    ) -> Result<()> {
+        self.put_setting(
+            rng,
+            &SETTING_CHROME_WRITES,
+            changed_at_ms,
+            &[u8::from(allowed)],
+        )
+    }
+
+    /// A login's form memory: the payload of its latest value that decrypts.
+    /// Concurrent values resolve like settings: latest change time, then
+    /// greatest event ID.
+    pub fn form(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
+        let record = parse_record_id(id).ok()?;
+        self.value_heads(Kind::Form, &record)
+            .into_iter()
+            .max_by_key(|(event, changed, _)| (*changed, *event))
+            .map(|(_, _, payload)| payload)
+    }
+
+    /// Records a login's form memory, replacing every current value. The
+    /// login must exist and must not be deleted.
+    pub fn put_form(
+        &mut self,
+        rng: &mut dyn Random,
+        id: &str,
+        changed_at_ms: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let record = parse_record_id(id)?;
+        let heads = self.heads(&record)?;
+        if heads.iter().all(|head| self.event(head).is_deletion()) {
+            return Err(Error::NotFound);
+        }
+        self.put_value(rng, Kind::Form, &record, changed_at_ms, payload)
     }
 
     /// Adds events from a peer. Returns how many were new.
@@ -478,6 +561,15 @@ impl Replica {
     /// to its title. A version that does not open is skipped, so one damaged
     /// record cannot block a rotation.
     pub fn current_logins(&self) -> Result<Vec<LoginFields>> {
+        Ok(self
+            .current_logins_by_id()?
+            .into_iter()
+            .map(|(_, login)| login)
+            .collect())
+    }
+
+    /// [`Self::current_logins`], each with the ID of the login it came from.
+    pub fn current_logins_by_id(&self) -> Result<Vec<(String, LoginFields)>> {
         let mut out = Vec::new();
         for (record, heads) in self.journal.heads() {
             let live: Vec<&Event> = heads
@@ -506,12 +598,15 @@ impl Replica {
                     .trim_end()
                     .to_owned()
                     + &suffix;
-                out.push(LoginFields {
-                    title,
-                    origin: meta.origin,
-                    username: meta.username,
-                    password,
-                });
+                out.push((
+                    hex(record),
+                    LoginFields {
+                        title,
+                        origin: meta.origin,
+                        username: meta.username,
+                        password,
+                    },
+                ));
             }
         }
         Ok(out)

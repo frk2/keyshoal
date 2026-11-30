@@ -70,6 +70,9 @@ internal sealed class AppController : IDisposable
 
     public event Action? BridgeChanged;
 
+    /// <summary>Chrome added logins: the notice to show. Raised on the UI thread.</summary>
+    public event Action<string>? ChromeAdded;
+
     /// <summary>
     /// The vault's state as this app last set it. The UI thread never asks
     /// the core: <c>State()</c> waits on the core's lock, which a KDF holds
@@ -436,6 +439,8 @@ internal sealed class AppController : IDisposable
         try
         {
             var status = vault.SyncStatus();
+            // Every login Chrome adds is shown, so none is added unseen.
+            var added = vault.TakeChromeNotices();
             var conflicts = -1;
             if (status.Revision != Volatile.Read(ref lastRevision))
             {
@@ -453,6 +458,10 @@ internal sealed class AppController : IDisposable
                 {
                     lastRevision = status.Revision;
                     LoginsChanged?.Invoke();
+                }
+                if (added.Length > 0)
+                {
+                    ChromeAdded?.Invoke(Labels.ChromeAdded(added));
                 }
             });
         }

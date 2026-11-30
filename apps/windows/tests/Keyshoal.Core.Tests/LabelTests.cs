@@ -21,6 +21,15 @@ public sealed class LabelTests
     }
 
     [Fact]
+    public void ChromeTexts()
+    {
+        Assert.Equal("Chrome added “New account”.", Labels.ChromeAdded(["New account"]));
+        Assert.Equal("Chrome added 2 logins: “A”, “B”.", Labels.ChromeAdded(["A", "B"]));
+        Assert.Equal("Chrome can add logins and remember sign-in forms.", Labels.ChromeWrites(true));
+        Assert.Equal("Chrome can no longer add logins or remember sign-in forms.", Labels.ChromeWrites(false));
+    }
+
+    [Fact]
     public void KitCheckCountsFromOne() =>
         Assert.Equal("Type groups 4 and 11 from your kit.", Labels.KitCheck([3, 10]));
 

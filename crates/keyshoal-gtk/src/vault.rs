@@ -40,6 +40,9 @@ fn menu() -> gio::Menu {
     sync.append(Some("Devices"), Some("win.devices"));
     sync.append(Some("Pause sync"), Some("win.pause-sync"));
     menu.append_section(None, &sync);
+    let chrome = gio::Menu::new();
+    chrome.append(Some("Let Chrome add logins"), Some("win.chrome-writes"));
+    menu.append_section(None, &chrome);
     let keys = gio::Menu::new();
     keys.append(Some("Show Emergency Kit"), Some("win.show-kit"));
     keys.append(Some("Change passphrase…"), Some("win.change-passphrase"));

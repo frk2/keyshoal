@@ -522,6 +522,9 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
         .replica
         .save(&mut rng, &fields("Shared login", "base"), None)
         .unwrap();
+    a.replica
+        .put_form(&mut rng, &kept, T0, br#"{"identifier":null,"signin":null}"#)
+        .unwrap();
     sync(&mut b.replica, &mut a.replica, &mut rng);
     a.replica.delete(&removed).unwrap();
     a.replica
@@ -578,6 +581,18 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
     shared_pw.sort();
     assert_eq!(shared_pw, ["edited on A", "edited on B"]);
     assert!(titles.contains(&("Kept login".into(), "kept secret".into())));
+    let kept_now = fresh
+        .replica
+        .catalogue()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.title == "Kept login")
+        .unwrap();
+    assert_eq!(
+        fresh.replica.form(&kept_now.id).unwrap().as_slice(),
+        br#"{"identifier":null,"signin":null}"#,
+        "form memory moves with its login"
+    );
     assert!(
         fresh
             .replica

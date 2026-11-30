@@ -115,6 +115,7 @@ internal sealed class MainWindow : Window
         app.LockRequested += Reset;
         app.StatusChanged += OnStatusChanged;
         app.LoginsChanged += () => shell?.LoginsChanged();
+        app.ChromeAdded += notice => shell?.ChromeAdded(notice);
         Closed += (_, _) => app.Dispose();
         ShowStart();
     }
@@ -289,6 +290,13 @@ internal sealed class Shell
     private readonly MainWindow window;
     private readonly AppController app;
     private readonly NavigationView nav;
+    /// <summary>Above every page: the notice of logins Chrome added.</summary>
+    private readonly InfoBar chromeNotice = Ui.Message("ChromeNotice");
+    private readonly ContentControl body = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch,
+    };
     private LoginsPage? logins;
     private DevicesPage? devices;
     private SettingsPage? settings;
@@ -330,10 +338,21 @@ internal sealed class Shell
                 Navigate(target, null);
             }
         };
+        chromeNotice.IsClosable = true;
+        chromeNotice.Margin = new Thickness(16, 12, 16, 0);
+        var frame = new Grid();
+        frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        frame.Children.Add(chromeNotice);
+        Grid.SetRow(body, 1);
+        frame.Children.Add(body);
+        nav.Content = frame;
         Root = nav;
         Select(page);
         Navigate(page, notice);
     }
+
+    public void ChromeAdded(string notice) => chromeNotice.Show(notice, InfoBarSeverity.Informational);
 
     public FrameworkElement Root { get; }
 
@@ -376,15 +395,15 @@ internal sealed class Shell
         {
             case ShellPage.Devices:
                 devices = new DevicesPage(app);
-                nav.Content = devices.Root;
+                body.Content = devices.Root;
                 break;
             case ShellPage.Settings:
                 settings = new SettingsPage(window, app, notice);
-                nav.Content = settings.Root;
+                body.Content = settings.Root;
                 break;
             default:
                 logins = new LoginsPage(window, app, notice);
-                nav.Content = logins.Root;
+                body.Content = logins.Root;
                 break;
         }
     }
