@@ -114,9 +114,6 @@ env:
     id: editor-title
 - inputText: Fixture Mail
 - tapOn:
-    id: editor-origin
-- inputText: https://mail.example.test/login
-- tapOn:
     id: editor-username
 - inputText: fixture@example.test
 - tapOn:
@@ -128,6 +125,8 @@ env:
     visible:
       id: detail-screen
     timeout: 10000
+- assertVisible:
+    text: No website
 - takeScreenshot: ios-08-detail
 - tapOn:
     id: reveal

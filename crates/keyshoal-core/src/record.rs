@@ -43,7 +43,11 @@ impl Catalogue {
         }
         Ok(Self {
             title: title.to_owned(),
-            origin: allowed_origin(origin)?,
+            origin: if origin.trim().is_empty() {
+                String::new()
+            } else {
+                allowed_origin(origin)?
+            },
             username: username.to_owned(),
         })
     }
