@@ -70,7 +70,24 @@ try {
     New-Item -ItemType Directory -Force -Path $chrome | Out-Null
     Copy-Item -Recurse -Force -LiteralPath (Join-Path $root 'extension') -Destination (Join-Path $chrome 'extension')
     Copy-Item -Force -LiteralPath $relay -Destination $chrome
-    Copy-Item -Force -LiteralPath (Join-Path $root 'scripts\install-chrome-host.ps1') -Destination $chrome
+    # The host manifest Chrome reads. Keyshoal.exe points
+    # HKCU\Software\Google\Chrome\NativeMessagingHosts\com.keyshoal.desktop at it
+    # each time it starts (Keyshoal.Core/ChromeSetup.cs). Its relay path is
+    # relative to this folder, so the folder can move. The extension ID is the
+    # first 32 hex digits of the SHA-256 of the manifest's public key, written
+    # with the letters a to p.
+    $extensionKey = (Get-Content -Raw -LiteralPath (Join-Path $root 'extension\manifest.json') | ConvertFrom-Json).key
+    if (!$extensionKey) { throw 'extension/manifest.json has no "key".' }
+    $digest = [Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($extensionKey))
+    $extensionId = -join ($digest[0..15] | ForEach-Object { [char](97 + ($_ -shr 4)); [char](97 + ($_ -band 15)) })
+    $hostManifest = [ordered]@{
+        name = 'com.keyshoal.desktop'
+        description = 'Keyshoal local vault bridge'
+        path = 'keyshoal-chrome-host.exe'
+        type = 'stdio'
+        allowed_origins = @('chrome-extension://' + $extensionId + '/')
+    } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $chrome 'com.keyshoal.desktop.json'), $hostManifest, [Text.UTF8Encoding]::new($false))
 
     Write-Host '== ZIP'
     $zip = Join-Path $root (Join-Path $Out ($Name + '.zip'))
