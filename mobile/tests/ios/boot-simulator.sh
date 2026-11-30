@@ -16,5 +16,6 @@ for runtime in sorted(devices, reverse=True):
         if d["name"].startswith("iPhone") and d.get("isAvailable"):
             print(d["udid"]); sys.exit()
 sys.exit("no iPhone simulator")')
-xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+# simctl boot blocks for minutes on a cold runner; let it finish in the background.
+nohup xcrun simctl boot "$udid" >/dev/null 2>&1 &
 echo "$udid"
