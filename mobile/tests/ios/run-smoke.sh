@@ -83,21 +83,38 @@ if kinds:
 PY
 }
 
+# The host's free memory every 15 seconds, to show whether memory pressure
+# ends the driver or the app.
+(while :; do
+   printf '%s %s\n' "$(date +%T)" "$(memory_pressure -Q 2>/dev/null | tail -1)"
+   sleep 15
+ done) > "$out/host-memory.log" 2>&1 &
+sampler=$!
+trap 'kill "$sampler" 2>/dev/null || true' EXIT
+diagnose() {
+  bash "$here/driver-diagnostics.sh" "$udid" "$since" "$out/driver-diagnostics-$1.txt" \
+    "$shots" "${TMPDIR:-/tmp}/maestro-debug" || true
+}
+
 set +e
+since=$(date +%s)
 run_flow
 status=$?
 # Retry once when the app was never reached: the test driver did not start,
 # or the simulator did not launch the app.
 if [ "$status" -ne 0 ] && ! grep -q 'Launch app .*COMPLETED' "$out/ios-smoke.log"; then
   failure_reason
+  diagnose first-attempt
   echo "The flow failed before the app launched; trying once more."
   rm -rf "$shots" && shots=$(mktemp -d)
+  since=$(date +%s)
   run_flow
   status=$?
 fi
 set -e
 if [ "$status" -ne 0 ]; then
   failure_reason
+  diagnose final
 fi
 find "$shots" -name 'ios-*.png' -exec cp {} "$out/" \;
 rm -rf "$shots"

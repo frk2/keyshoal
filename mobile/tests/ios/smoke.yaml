@@ -61,9 +61,11 @@ env:
 # --- Save check ---------------------------------------------------------------
 - tapOn:
     id: kit-continue
+# The positions load after the screen shows; until then the prompt is blank.
 - extendedWaitUntil:
     visible:
       id: check-prompt
+      text: 'Type groups \d+ and \d+ .*'
     timeout: 10000
 - copyTextFrom:
     id: check-prompt
