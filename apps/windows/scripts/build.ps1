@@ -7,11 +7,15 @@ check, the Chrome relay, the WinUI app and the ZIP.
 Run from a Visual Studio x64 Developer PowerShell (link.exe and dumpbin.exe on PATH)
 with Rust, the .NET 10 SDK and uniffi-bindgen-cs v0.12.0+v0.32.0 installed.
 See docs/windows.md.
+
+.PARAMETER Quick
+Builds the app folder for tests without publishing the app or creating a ZIP.
 #>
 [CmdletBinding()]
 param(
     [string] $Out = 'dist',
-    [string] $Name = 'keyshoal-winui-x64'
+    [string] $Name = 'keyshoal-winui-x64',
+    [switch] $Quick
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
@@ -24,9 +28,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
     }
 
+    $cargoProfile = if ($Quick) { 'dev' } else { 'release' }
+    $cargoDirectory = if ($Quick) { 'debug' } else { 'release' }
+    $cargoOutput = Join-Path $root "target\x86_64-pc-windows-msvc\$cargoDirectory"
     Write-Host '== Rust core: keyshoal_ffi.dll (x86_64-pc-windows-msvc, --features lan)'
-    Invoke cargo @('build', '--locked', '--release', '-p', 'keyshoal-ffi', '--features', 'lan', '--target', 'x86_64-pc-windows-msvc')
-    $dll = Join-Path $root 'target\x86_64-pc-windows-msvc\release\keyshoal_ffi.dll'
+    Invoke cargo @('build', '--locked', '--profile', $cargoProfile, '-p', 'keyshoal-ffi', '--features', 'lan', '--target', 'x86_64-pc-windows-msvc')
+    $dll = Join-Path $cargoOutput 'keyshoal_ffi.dll'
 
     Write-Host '== C# bindings: regenerate from the DLL and compare with the committed file'
     $generated = Join-Path $root 'build\winui\bindings'
@@ -45,9 +52,9 @@ try {
     # The C runtime is linked in (crt-static): Chrome starts the relay from the
     # chrome folder, and Windows does not always have vcruntime140.dll.
     # Control Flow Guard as well; ASLR, high-entropy ASLR and DEP are the defaults.
-    Invoke cargo @('rustc', '--locked', '--release', '-p', 'keyshoal-chrome-host', '--bin', 'keyshoal-chrome-host',
+    Invoke cargo @('rustc', '--locked', '--profile', $cargoProfile, '-p', 'keyshoal-chrome-host', '--bin', 'keyshoal-chrome-host',
         '--target', 'x86_64-pc-windows-msvc', '--', '-C', 'target-feature=+crt-static', '-C', 'control-flow-guard')
-    $relay = Join-Path $root 'target\x86_64-pc-windows-msvc\release\keyshoal-chrome-host.exe'
+    $relay = Join-Path $cargoOutput 'keyshoal-chrome-host.exe'
     $imports = & dumpbin.exe /nologo /dependents $relay
     if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }
     if ($imports -match '(?i)vcruntime|msvcp|api-ms-win-crt|ucrtbase') {
@@ -58,10 +65,11 @@ try {
         throw "keyshoal-chrome-host.exe lacks CFG, ASLR or DEP:`n$($headers -join "`n")"
     }
 
-    Write-Host '== WinUI app: dotnet publish (self-contained, unpackaged)'
+    $dotnetCommand = if ($Quick) { 'build' } else { 'publish' }
+    Write-Host "== WinUI app: dotnet $dotnetCommand (self-contained, unpackaged)"
     $package = Join-Path $root (Join-Path $Out $Name)
     if (Test-Path -LiteralPath $package) { Remove-Item -Recurse -Force -LiteralPath $package }
-    Invoke dotnet @('publish', (Join-Path $windows 'src\Keyshoal.App\Keyshoal.App.csproj'), '-c', 'Release', '-r', 'win-x64',
+    Invoke dotnet @($dotnetCommand, (Join-Path $windows 'src\Keyshoal.App\Keyshoal.App.csproj'), '-c', 'Release', '-r', 'win-x64',
         '--self-contained', 'true', '-p:Platform=x64', "-p:KeyshoalFfiDll=$dll", '-o', $package, '-nologo')
     if (!(Test-Path -LiteralPath (Join-Path $package 'keyshoal_ffi.dll'))) { throw 'keyshoal_ffi.dll is missing from the app folder.' }
 
@@ -88,6 +96,8 @@ try {
         allowed_origins = @('chrome-extension://' + $extensionId + '/')
     } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText((Join-Path $chrome 'com.keyshoal.desktop.json'), $hostManifest, [Text.UTF8Encoding]::new($false))
+
+    if ($Quick) { return }
 
     Write-Host '== ZIP'
     $zip = Join-Path $root (Join-Path $Out ($Name + '.zip'))

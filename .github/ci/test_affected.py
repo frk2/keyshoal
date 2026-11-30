@@ -13,7 +13,7 @@ class AffectedJobsTests(unittest.TestCase):
             "README.md": (),
             "docs/verification.md": (),
             "docs/spec.md": ("rust", "rust_windows", "vectors"),
-            "mobile/src/kit.js": ("android", "ios_simulator", "ios_bundle"),
+            "mobile/src/kit.js": ("android", "android_bundle", "ios_simulator", "ios_bundle"),
             "mobile/modules/keyshoal-native/android/src/NearbySync.kt": ("android",),
             "mobile/modules/keyshoal-native/ios/NearbySync.swift": ("ios_simulator",),
             "mobile/scripts/build-rust-ios.sh": ("ios_simulator",),
@@ -40,6 +40,8 @@ class AffectedJobsTests(unittest.TestCase):
             "crates/keyshoal-ffi/bindings-test/main.swift": ("rust_apple",),
             "deny.toml": ("rust",),
             "scripts/check-rust-vectors.mjs": ("vectors",),
+            "scripts/keyshoal-dev-update": (),
+            ".github/ci/test_dev_update.py": (),
         }
         for path, jobs in cases.items():
             with self.subTest(path=path):
@@ -52,7 +54,7 @@ class AffectedJobsTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(jobs_for_path(path), cargo_jobs)
 
-        npm_jobs = {"vectors", "ios_bundle", "linux_gtk", "windows_winui", "android", "ios_simulator"}
+        npm_jobs = {"vectors", "ios_bundle", "android_bundle", "linux_gtk", "windows_winui", "android", "ios_simulator"}
         for path in ("package.json", "package-lock.json", "mobile/package.json"):
             with self.subTest(path=path):
                 self.assertEqual(jobs_for_path(path), npm_jobs)
