@@ -1,7 +1,7 @@
 // Android smoke test on one emulator, through the real UI of an installed
 // build made with -PkeyshoalAllowScreenshots=true: create a vault, save the
 // Emergency Kit as a PDF, pass the save check, add a login, lock and unlock,
-// change the passphrase, recover with the recovery key, lock on background,
+// check previous passwords, change the passphrase, recover with the recovery key, lock on background,
 // and delete the vault. Screenshots go to $KEYSHOAL_EVIDENCE.
 //
 //   node mobile/tests/android-smoke.mjs [serial]
@@ -80,6 +80,14 @@ export async function addLogin(device, login) {
   await device.type('editor-username', login.username);
   await device.type('editor-password', login.password);
   await device.hideKeyboard();
+  await device.tap('editor-save');
+  await device.waitFor('detail-screen', { scroll: false });
+}
+
+export async function changePassword(device, password) {
+  await device.tap('detail-edit');
+  await device.clear('editor-password');
+  await device.type('editor-password', password);
   await device.tap('editor-save');
   await device.waitFor('detail-screen', { scroll: false });
 }
@@ -185,6 +193,7 @@ async function main() {
   await step('Add a login, see its detail and reveal the fixed test password', async () => {
     await addLogin(d, { ...LOGIN, origin: '' });
     await d.waitForText('No website');
+    assert(!(await d.findText(/^Previous passwords$/i)), 'a new login has no history section');
     await d.screenshot('06-detail');
     await d.tap('reveal');
     await d.waitForText(LOGIN.password);
@@ -192,6 +201,48 @@ async function main() {
     await d.tap('back');
     await d.waitFor('login-0');
     await d.screenshot('08-list');
+  });
+
+  await step('History is newest first, copies while masked, and hides when leaving the app', async () => {
+    const second = 'Fixture-Password-2';
+    const third = 'Fixture-Password-3';
+    const mask = '••••••••••••';
+    await d.tap('login-0');
+    await changePassword(d, second);
+    await changePassword(d, third);
+    const newest = 'previous-password-0';
+    const oldest = 'previous-password-1';
+    assert(await d.text(newest) === mask && await d.text(oldest) === mask, 'both entries start masked');
+    await d.screenshot('07a-history-masked');
+
+    await d.tap(newest + '-copy');
+    await d.waitForText('Previous password copied');
+    assert(await d.text(newest) === mask, 'copy does not reveal the entry');
+    // Paste into the fixture editor without saving, to check the native clipboard.
+    await d.tap('detail-edit');
+    await d.clear('editor-title');
+    await d.shell('input', 'keyevent', 'KEYCODE_PASTE');
+    await d.waitForText(new RegExp('^' + second + '$'));
+    await d.hideKeyboard();
+    await d.tap('back');
+
+    await d.tap(newest + '-reveal');
+    assert(await d.text(newest) === second, 'the most recently replaced password is first');
+    await d.screenshot('07b-history-revealed');
+    await d.tap(oldest + '-reveal');
+    assert(await d.text(newest) === mask && await d.text(oldest) === LOGIN.password, 'revealing another row hides the first');
+    await d.tap(oldest + '-reveal');
+    assert(await d.text(oldest) === mask, 'Hide masks the previous password');
+
+    await d.tap(newest + '-reveal');
+    assert(await d.text(newest) === second, 'the entry is revealed before backgrounding');
+    await d.shell('input', 'keyevent', 'KEYCODE_HOME');
+    await d.shell('am', 'start', '-W', '-n', 'app.keyshoal.vault/.MainActivity');
+    assert(await d.text(newest) === mask, 'returning to the unlocked app keeps history masked');
+    await d.tap('reveal');
+    assert(await d.text('password') === third, 'the current password remains separate');
+    await d.tap('back');
+    await d.waitFor('login-0');
   });
 
   await step('Lock, refuse a wrong passphrase, unlock', async () => {

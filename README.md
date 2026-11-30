@@ -27,6 +27,8 @@ The app must run in a Linux session with a private `XDG_RUNTIME_DIR` for the bro
 
 The Expo app in `mobile/` runs on the Rust core: [Android](docs/android.md) and [iOS](docs/ios.md). Create a vault and save its Emergency Kit as a PDF or print it; the app then asks for two groups of the recovery key before you finish. Unlock needs only the passphrase. **Forgot passphrase?** takes the recovery key, typed or scanned from the kit's QR, and sets a new passphrase for the same vault. **Delete vault…** removes this device's copy after a typed confirmation. Settings has **Change passphrase**, **Show Emergency Kit** and **Rotate recovery key**.
 
+After changing a login's password, open the login to find up to five **Previous passwords**, newest first. They stay masked by default. You can reveal one briefly or copy it without revealing it. **Let Chrome save logins** stays in the desktop apps.
+
 To add a device, open **Devices** on an unlocked one and choose **Show setup QR** or **Copy setup code**; join on the new device with that code and the passphrase. The code never contains the recovery key. Devices find each other on the local network (`_keyshoal-v3._tcp`) while the app is open and unlocked, and sync encrypted changes; **Pause sync** works offline. If two devices edit the same login offline, both versions are kept until you choose one. The apps don't sync with the retired Electron app or JS-core preview.
 
 See [iOS build and device tests](docs/ios.md), [Android build and tests](docs/android.md), [Windows installation and build](docs/windows.md), and [Security design and limitations](docs/security.md).

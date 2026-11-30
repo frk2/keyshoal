@@ -57,6 +57,8 @@ export const list = () => native.list();
 export const search = query => native.search(query);
 export const versions = id => native.versions(id);
 export const reveal = (id, version = null) => native.reveal(id, version);
+export const passwordHistoryDates = (id, version) => native.passwordHistoryDates(id, version);
+export const previousPassword = (id, version, index) => native.previousPassword(id, version, index);
 export const save = (login, id = null) => native.save(login, id);
 export const deleteLogin = id => native.deleteLogin(id);
 export const resolveConflict = (id, version, stamp) => native.resolveConflict(id, version, stamp);

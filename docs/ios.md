@@ -114,7 +114,8 @@ the Maestro CLI: the version in `mobile/tests/ios/maestro.version`, checked
 against `maestro.sha256` and unpacked into the job's `build/` folder
 (`mobile/tests/ios/run-smoke.sh`). The flow creates a vault, reads the
 recovery key while it is shown and hides it again, passes the save check,
-adds a login, reveals its fixed test password, rejects a wrong passphrase,
+adds a login, edits its password, checks masked Copy and Reveal/Hide in
+Previous passwords, rejects a wrong passphrase,
 changes the passphrase, and recovers with the recovery key. It verifies that
 switching apps does not lock by default, then enables background locking and
 checks that a lock closes the kit's share sheet. It finishes by deleting

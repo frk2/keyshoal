@@ -268,6 +268,14 @@ class KeyshoalNativeModule : Module() {
       }
     }
     AsyncFunction("reveal") { id: String, version: String? -> wrap { core().reveal(id, version) } }
+    // Send only dates on screen load, and only the chosen password on demand.
+    AsyncFunction("passwordHistoryDates") { id: String, version: String ->
+      wrap { core().passwordHistory(id, version) }.map { it.replacedAtMs.toDouble() }
+    }
+    AsyncFunction("previousPassword") { id: String, version: String, index: Int ->
+      wrap { core().passwordHistory(id, version) }.getOrNull(index)?.password
+        ?: throw CoreException("NOT_FOUND", "That password is no longer in the history.")
+    }
     AsyncFunction("save") { login: Map<String, String>, id: String? ->
       val input = LoginInput(
         title = login["title"] ?: "",
