@@ -6,10 +6,12 @@
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -423,28 +425,37 @@ pub fn wait_forever(handle: &Handle) {
     unsafe { WaitForSingleObject(handle.0, INFINITE) };
 }
 
-/// Waits up to `timeout_ms` for an instance of the pipe to be free.
-pub fn wait_pipe(name: &[u16], timeout_ms: u32) -> bool {
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    unsafe { WaitNamedPipeW(name.as_ptr(), timeout_ms) != 0 }
-}
-
 /// Opens the pipe as a client for overlapped I/O. The server may only
-/// identify this process, not impersonate it.
-pub fn open_pipe(name: &[u16]) -> Option<Handle> {
-    // SAFETY: `name` is NUL-terminated and outlives the call; `Handle` owns
-    // the result.
-    Handle::new(unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-            null_mut(),
-        )
-    })
+/// identify this process, not impersonate it. WaitNamedPipe doesn't reserve
+/// an instance: the toolbar badge and popup can race to open the same pipe.
+pub fn open_pipe(name: &[u16], timeout_ms: u32) -> Option<Handle> {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        // SAFETY: `name` is NUL-terminated and outlives the calls. `Handle`
+        // owns a successful result. On failure read the last error at once.
+        unsafe {
+            let raw = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                null_mut(),
+            );
+            if raw != INVALID_HANDLE_VALUE {
+                return Handle::new(raw);
+            }
+            if GetLastError() != ERROR_PIPE_BUSY {
+                return None;
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            // Zero would use the pipe's default timeout, not a short wait.
+            if WaitNamedPipeW(name.as_ptr(), left.as_millis().max(1) as u32) == 0 {
+                return None;
+            }
+        }
+    }
 }
 
 /// The process's standard input or output, as given by its parent. Not

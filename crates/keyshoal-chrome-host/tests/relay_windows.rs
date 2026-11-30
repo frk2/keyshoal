@@ -108,6 +108,9 @@ fn broker_and_relay() {
         if request == b"{\"big\":1}" {
             frame(&vec![b' '; 512 * 1024])
         } else {
+            if request == b"{\"busy\":1}" {
+                thread::sleep(Duration::from_millis(400));
+            }
             frame(br#"{"entries":[]}"#)
         }
     });
@@ -126,6 +129,18 @@ fn broker_and_relay() {
     let out = run(&[ORIGIN], &frame(b"{\"big\":1}"));
     assert_eq!(out.stdout.len(), 4 + 512 * 1024);
     broker.requests.recv().unwrap();
+
+    // Several Chrome requests can wait for the same single-instance pipe.
+    // Hold the first reply so the other relays contend for it on release.
+    let clients: Vec<_> = (0..6)
+        .map(|_| thread::spawn(|| run(&[ORIGIN], &frame(b"{\"busy\":1}"))))
+        .collect();
+    for client in clients {
+        let out = client.join().unwrap();
+        assert!(out.status.success(), "{:?}", out.status);
+        assert_eq!(out.stdout, frame(br#"{"entries":[]}"#));
+        assert_eq!(broker.requests.recv().unwrap(), b"{\"busy\":1}");
+    }
 
     // Bad origins and requests never reach the broker.
     for args in [

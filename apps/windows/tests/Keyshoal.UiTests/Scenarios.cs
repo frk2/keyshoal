@@ -481,9 +481,9 @@ internal static class Scenarios
         using var automation = new UIA3Automation();
         var desktop = automation.GetDesktop();
         var tree = Path.Combine(context.Evidence, "logs", "print-dialog-tree.txt");
-        AutomationElement? Dialog() => desktop.FindFirstChild(cf => cf.ByClassName("ApplicationFrameWindow")
-            .And(cf.ByControlType(ControlType.Window)))?.FindFirstChild(cf => cf.ByName("Windows Print")) is not null
-            ? desktop.FindFirstChild(cf => cf.ByClassName("ApplicationFrameWindow")) : null;
+        AutomationElement? Dialog() => desktop.FindAllChildren(cf => cf.ByClassName("ApplicationFrameWindow")
+            .And(cf.ByControlType(ControlType.Window)))
+            .FirstOrDefault(frame => frame.FindFirstChild(cf => cf.ByName("Windows Print")) is not null);
         // Windows' print dialog does not always appear on the CI runner:
         // try three times, then report the scenario as skipped.
         void Open()
@@ -523,7 +523,9 @@ internal static class Scenarios
         {
             // Window classes, owners and processes only: no titles a user typed.
             Console.WriteLine("Print dialog windows before the lock:" + Environment.NewLine + before);
-            Console.WriteLine("Print dialog windows after the lock:" + Environment.NewLine + PrintDialogWindows(s.Handle));
+            var after = PrintDialogWindows(s.Handle);
+            Console.WriteLine("Print dialog windows after the lock:" + Environment.NewLine + after);
+            File.AppendAllText(tree, "After the lock:" + Environment.NewLine + after + Environment.NewLine);
             throw;
         }
         SafeCapture.Screen(Path.Combine(context.Evidence, "print-02-closed-on-lock.png"));

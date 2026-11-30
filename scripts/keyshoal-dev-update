@@ -1,0 +1,93 @@
+#!/bin/sh
+# Fetch the native Linux build from the newest "Build and verify" run
+# on the requested branch (default: main) with a passing linux-gtk job
+# and an unexpired keyshoal-linux-x64 artifact. Verify and unpack it under
+# ~/.local/opt/keyshoal-dev/<commit>. Then point "current" at it.
+# Usage: keyshoal-dev-update [branch]
+set -eu
+branch=${1:-main}
+repo=frk2/keyshoal
+artifact=keyshoal-linux-x64
+# GitHub lists runs newest first. A green run can skip Linux, and a red
+# (or still running) run can already have a verified Linux package.
+runs=$(gh api --method GET --paginate "repos/$repo/actions/workflows/verify.yml/runs" \
+  -f "branch=$branch" -F per_page=100 \
+  --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+id=
+while read -r candidate head_sha; do
+  [ -n "$candidate" ] || continue
+  available=$(gh api --method GET --paginate "repos/$repo/actions/runs/$candidate/artifacts" \
+    -f "name=$artifact" -F per_page=100 \
+    --jq '.artifacts[] | select(.name == "keyshoal-linux-x64" and .expired == false) | .id')
+  [ -n "$available" ] || continue
+  # filter=latest retains Linux's result when only another job was rerun.
+  linux=$(gh api --method GET --paginate "repos/$repo/actions/runs/$candidate/jobs" \
+    -f filter=latest -F per_page=100 \
+    --jq '.jobs[] | select(.name == "linux-gtk" and .conclusion == "success") | .id')
+  [ -n "$linux" ] || continue
+  id=$candidate
+  sha=$(printf '%s' "$head_sha" | cut -c1-7)
+  break
+done <<RUNS
+$runs
+RUNS
+[ -n "$id" ] || { echo "No Build and verify run on $branch has both a passing linux-gtk job and an unexpired $artifact artifact." >&2; exit 1; }
+base="$HOME/.local/opt/keyshoal-dev"
+dest="$base/$sha"
+if [ ! -x "$dest/usr/bin/keyshoal" ]; then
+  mkdir -p "$HOME/.cache"
+  dl=$(mktemp -d "$HOME/.cache/keyshoal-dev-dl.XXXXXX")
+  trap 'rm -rf "$dl"' 0
+  gh run download "$id" -R "$repo" -n "$artifact" -D "$dl"
+  (
+    cd "$dl"
+    set -- keyshoal_*_amd64.deb
+    [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "Expected one Keyshoal .deb." >&2; exit 1; }
+    # Check that the .deb itself is covered, not just some file in the download.
+    digest=$(sha256sum "$1")
+    grep -Fxq -- "$digest" SHA256SUMS || { echo "SHA-256 mismatch or missing checksum for $1." >&2; exit 1; }
+    echo "$1: OK"
+  )
+  mkdir -p "$dest"
+  dpkg-deb -x "$dl"/keyshoal_*_amd64.deb "$dest"
+fi
+# dpkg-deb -x only unpacks the system registration; Chrome needs a per-user
+# copy that names the dev relay. Check compatibility before switching builds.
+python3 - "$dest" "$HOME/.config/google-chrome/NativeMessagingHosts" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+build, hosts = map(Path, sys.argv[1:])
+name = "com.keyshoal.desktop"
+origin = "chrome-extension://ikoicllklhklhofambnhoemholobnobc/"
+relay = build / "usr/lib/keyshoal/chrome/keyshoal-chrome-host"
+template = build / "etc/opt/chrome/native-messaging-hosts" / (name + ".json")
+if not template.is_file():
+    sys.exit("This build predates the fixed Chrome extension ID. Keeping the current dev build.")
+manifest = json.loads(template.read_text(encoding="utf-8"))
+if manifest.get("name") != name or manifest.get("type") != "stdio" or manifest.get("allowed_origins") != [origin]:
+    sys.exit("Unexpected packaged Chrome host registration. Keeping the current dev build.")
+if not relay.is_file() or not os.access(relay, os.X_OK):
+    sys.exit(f"Dev Chrome relay is missing or not executable: {relay}")
+
+manifest["path"] = str(relay)
+hosts.mkdir(parents=True, exist_ok=True)
+with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=hosts, prefix=".keyshoal-", delete=False) as temp:
+    draft = Path(temp.name)
+    try:
+        json.dump(manifest, temp, indent=2)
+        temp.write("\n")
+        temp.close()
+        draft.replace(hosts / (name + ".json"))
+    finally:
+        draft.unlink(missing_ok=True)
+PYTHON
+ln -sfn "$sha" "$base/current"
+icons="$HOME/.local/share/icons/hicolor"
+mkdir -p "$icons/scalable/apps" "$icons/symbolic/apps"
+cp "$dest/usr/share/icons/hicolor/scalable/apps/app.keyshoal.Vault.svg" "$icons/scalable/apps/"
+cp "$dest/usr/share/icons/hicolor/symbolic/apps/app.keyshoal.Vault-symbolic.svg" "$icons/symbolic/apps/"
+echo "Keyshoal dev build: $branch @ $sha (run $id). Run: keyshoal-dev"

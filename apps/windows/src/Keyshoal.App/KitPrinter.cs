@@ -24,6 +24,7 @@ internal sealed class KitPrinter
 
     /// <summary>Print dialog processes started after this moment are this job's.</summary>
     private readonly DateTime created = DateTime.Now;
+    private readonly int sessionId;
 
     /// <summary>Repeats the dialog's close after a lock; kept here so it lives while it runs.</summary>
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? closer;
@@ -37,6 +38,8 @@ internal sealed class KitPrinter
         this.kit = kit;
         latest = this;
         ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        sessionId = process.SessionId;
     }
 
     /// <summary>
@@ -112,29 +115,30 @@ internal sealed class KitPrinter
     /// Closes the print dialog. While it is still loading ("Connecting") it
     /// can ignore a close, so the close is repeated every quarter second; if
     /// the dialog is still there after 3 seconds, the PrintDialog.exe that
-    /// opened for this job is ended. Stops when no window is left, or after
+    /// opened for this job is ended. Stops when both windows and host are gone, or after
     /// 10 seconds.
     /// </summary>
     private void CloseDialog()
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        var sawDialogWindow = false;
         var timer = closer = ui.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(250);
         timer.Tick += (_, _) =>
         {
-            if (!CloseDialogOnce(clock.Elapsed))
+            if (!CloseDialogOnce(clock.Elapsed, ref sawDialogWindow))
             {
                 timer.Stop();
             }
         };
-        if (CloseDialogOnce(clock.Elapsed))
+        if (CloseDialogOnce(clock.Elapsed, ref sawDialogWindow))
         {
             timer.Start();
         }
     }
 
-    /// <summary>One close attempt; returns whether a dialog window is still there.</summary>
-    private bool CloseDialogOnce(TimeSpan elapsed)
+    /// <summary>One close attempt; returns whether there is still a window or a host to close.</summary>
+    private bool CloseDialogOnce(TimeSpan elapsed, ref bool sawDialogWindow)
     {
         if (latest != this)
         {
@@ -144,7 +148,12 @@ internal sealed class KitPrinter
         try
         {
             var windows = Native.PrintDialogWindows(hwnd, processes.Select(p => (uint)p.Id).ToHashSet());
-            if (windows.Count == 0 || elapsed > TimeSpan.FromSeconds(10))
+            sawDialogWindow |= windows.Count != 0;
+            // Server 2025 may expose only an owned ProxyModalWindow. It
+            // disappears on the first close, but the visible Windows Print
+            // UI can remain stuck on Connecting in a separate host.
+            if (elapsed > TimeSpan.FromSeconds(10) ||
+                windows.Count == 0 && (!sawDialogWindow || processes.Count == 0))
             {
                 App.Log($"print: {windows.Count} dialog windows left after {elapsed.TotalSeconds:F1} s");
                 return false;
@@ -153,18 +162,16 @@ internal sealed class KitPrinter
             {
                 Native.Close(window);
             }
-            if (elapsed > TimeSpan.FromSeconds(3))
+            if (sawDialogWindow && processes.Count == 1 && elapsed > TimeSpan.FromSeconds(3))
             {
-                foreach (var process in processes)
+                var process = processes[0];
+                try
                 {
-                    try
-                    {
-                        App.Log("print: ending the print dialog process " + process.Id);
-                        process.Kill();
-                    }
-                    catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-                    {
-                    }
+                    App.Log("print: ending the print dialog process " + process.Id);
+                    process.Kill();
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
                 }
             }
             return true;
@@ -187,7 +194,7 @@ internal sealed class KitPrinter
             bool ours;
             try
             {
-                ours = process.StartTime >= created;
+                ours = process.SessionId == sessionId && process.StartTime >= created;
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
             {
