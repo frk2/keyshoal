@@ -45,9 +45,7 @@ internal sealed class SettingsPage
                 Ui.Text("If your kit is lost, or someone else may have seen it, rotate the recovery key. Keyshoal makes a new vault with your logins and shows a new kit. Your other devices must then delete their vault and join again."),
                 Ui.Button("Rotate recovery key…", (_, _) => ShowRotate(), id: "RotateRecoveryKey"),
                 rotateForm),
-            Section("Lock",
-                Ui.Text($"Keyshoal locks after {Minutes(app.IdleLimit)} without use, when you lock Windows, and when the PC sleeps."),
-                Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow")),
+            LockSection(),
             Section("Chrome",
                 ChromeSection(),
                 Ui.Text("Let Chrome save logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form; on a change-password page it makes and saves the new password. Chrome also saves a login or a new password you typed, and remembers each sign-in form so it can submit it. Every replaced password stays in the login's Previous passwords (the last 5). Chrome never deletes a login. This setting syncs to your other devices."),
@@ -87,8 +85,39 @@ internal sealed class SettingsPage
 
     public UIElement Root { get; }
 
-    private static string Minutes(TimeSpan span) =>
-        span.TotalMinutes >= 1 ? $"{(int)span.TotalMinutes} minutes" : $"{(int)span.TotalSeconds} seconds";
+    private UIElement LockSection()
+    {
+        var message = Ui.Message("LockSettingsMessage");
+        ToggleSwitch Option(string label, string id, bool value, Func<LockOptions, bool, LockOptions> update)
+        {
+            var toggle = new ToggleSwitch { Header = label, IsOn = value }.Id(id);
+            toggle.Toggled += (_, _) =>
+            {
+                var settings = update(app.LockSettings, toggle.IsOn);
+                if (settings == app.LockSettings)
+                {
+                    return;
+                }
+                try
+                {
+                    app.SetLockSettings(settings);
+                    message.IsOpen = false;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Revert the control without trying to save again.
+                    toggle.IsOn = !toggle.IsOn;
+                    message.Show("Keyshoal couldn’t save the lock settings.");
+                }
+            };
+            return toggle;
+        }
+        return Section("Vault locking", message,
+            Option("Lock when the screen locks", "LockOnScreen", app.LockSettings.ScreenLock, (s, on) => s with { ScreenLock = on }),
+            Option("Lock when the PC sleeps", "LockOnSleep", app.LockSettings.Sleep, (s, on) => s with { Sleep = on }),
+            Option("Lock after 1 hour without using Keyshoal", "LockOnIdle", app.LockSettings.Inactivity, (s, on) => s with { Inactivity = on }),
+            Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow"));
+    }
 
     private static UIElement Section(string title, params UIElement[] children)
     {

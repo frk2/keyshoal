@@ -76,7 +76,7 @@ def start_xvfb(size='1280x860'):
 
 
 # Older AT-SPI (Ubuntu 24.04) names some roles differently.
-ROLE_ALIASES = {'push button': 'button', 'password text': 'text'}
+ROLE_ALIASES = {'push button': 'button', 'password text': 'text', 'switch': 'toggle button'}
 
 
 def role_of(node):
@@ -266,20 +266,21 @@ class App:
     # --- acting ------------------------------------------------------------
 
     def click(self, name, role='button', timeout=WAIT):
+        roles = (role,) if isinstance(role, str) else role
+
         def ready():
-            for node in self.all(role, name):
-                if node.get_state_set().contains(Atspi.StateType.SENSITIVE):
-                    return node
+            for candidate in roles:
+                for node in self.all(candidate, name):
+                    if node.get_state_set().contains(Atspi.StateType.SENSITIVE):
+                        for i in range(node.get_n_actions()):
+                            if node.get_action_name(i) in ('click', 'activate', 'press', 'toggle'):
+                                return node, i
             return None
-        node = until(ready, f'{self.label}: no enabled {role} {name!r}', timeout)
-        for i in range(node.get_n_actions()):
-            if node.get_action_name(i) in ('click', 'activate', 'press', 'toggle'):
-                node.do_action(i)
-                # GTK runs the action from its main loop, after this call
-                # returns; let it run before the next request.
-                time.sleep(SETTLE)
-                return node
-        raise Failure(f'{self.label}: {role} {name!r} has no click action')
+        node, i = until(ready, f'{self.label}: no enabled, clickable {" or ".join(roles)} {name!r}', timeout)
+        node.do_action(i)
+        # GTK runs the action from its main loop, after this call returns.
+        time.sleep(SETTLE)
+        return node
 
     def type(self, name, text, role=None):
         roles = (role,) if role else ('text', 'password text', 'entry')

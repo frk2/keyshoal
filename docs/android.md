@@ -38,12 +38,12 @@ for a store. The CI job **android** publishes the protected build as
   blank.
 - Copying a password or setup code marks the clip sensitive and clears it
   after 30 seconds unless something else was copied since.
-- The vault locks after 5 minutes idle, when the app goes to the background
-  and when the screen turns off. Idle and clipboard times count time the
-  device slept. Print and share sheets the app opens for the Emergency Kit
-  put it in the background but keep the vault unlocked until you return; the
-  screen turning off or 5 minutes in the sheet lock it and close the sheet
-  (the app's task is finished), and cached kit PDFs are deleted.
+- The vault locks when the screen turns off by default. In **Settings → Vault
+  locking**, you can change that or enable locking when you leave Keyshoal or
+  after one hour without using it. Nearby sync still stops in the background.
+  A print or share sheet that Keyshoal opens does not count as leaving the app.
+  If an enabled screen-off or inactivity trigger locks the vault while a sheet
+  is open, it closes the sheet and deletes cached kit PDFs.
 
 ## Nearby sync and permissions
 

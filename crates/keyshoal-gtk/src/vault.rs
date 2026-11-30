@@ -51,6 +51,7 @@ fn menu() -> gio::Menu {
     menu.append_section(None, &keys);
     let rest = gio::Menu::new();
     rest.append(Some("Lock"), Some("win.lock"));
+    rest.append(Some("Vault locking…"), Some("win.lock-settings"));
     rest.append(Some("About Keyshoal"), Some("win.about"));
     menu.append_section(None, &rest);
     menu

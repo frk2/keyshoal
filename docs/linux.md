@@ -51,18 +51,19 @@ The new app uses a new vault format, so create or join a vault in it. The old va
 
 ### Locking
 
-Keyshoal locks:
+By default, Keyshoal locks with your desktop session (logind `Lock` or `LockedHint`). Choose **Vault locking…** in the main menu to change the options for this device:
 
-- when you choose **Lock** (Ctrl+L);
-- before the computer suspends or hibernates (logind `PrepareForSleep`). While the vault is open, Keyshoal holds a logind *delay* inhibitor for sleep. It releases the inhibitor only after the keys are gone, so the system waits (up to logind's `InhibitDelayMaxSec`, 5 s by default) and the keys can't end up in a hibernation image;
-- when the session locks or goes idle (logind `Lock` and `IdleHint` on your session, and the GNOME and freedesktop screen savers' `ActiveChanged`). Keyshoal finds its session with logind's `GetSession("auto")`, which works for apps started from GNOME or KDE in their own `app-*.scope`. Outside a session it falls back to your user's display session;
-- after 5 minutes without input in Keyshoal. `KEYSHOAL_IDLE_LOCK_SECONDS` changes that limit, and `0` turns this timer off; the other triggers stay on.
+- **Lock when the computer sleeps** locks on logind `PrepareForSleep` before suspend or hibernate. When enabled, Keyshoal holds a sleep delay inhibitor until the keys are gone, up to logind's `InhibitDelayMaxSec`.
+- **Lock when the desktop goes idle or blanks** includes logind `IdleHint` and GNOME or freedesktop screen saver activation. Blanking alone is not a session lock.
+- **Lock after 1 hour without using Keyshoal** counts input in Keyshoal, not input in other apps. If set, `KEYSHOAL_IDLE_LOCK_SECONDS` overrides the timer on this device (`0` disables it).
+
+Keyshoal finds the logind session with `GetSession("auto")` or falls back to your user's display session. If it can't find a session for screen locking, it tells you when you unlock. You can always choose **Lock** (Ctrl+L).
 
 Locking closes every dialog, including the print dialog and any open confirmation (whose action then does nothing), stops sync, and clears a password Keyshoal copied if the clipboard still holds it. These events also clear the screens shown before unlocking, so a recovery key, setup code or passphrase typed there doesn't stay on screen.
 
 If a lock, a quit or a crash comes before a new Emergency Kit (after Create or Rotate recovery key) passes its save check, the next unlock shows the kit and the check again. A small marker file in the vault folder, `keyshoal-gtk.kit-unconfirmed`, records this. It holds no secret.
 
-Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which asks clipboard managers that honour it (such as KDE's Klipper) to leave them out of their history. The recovery-key groups on screen can't be selected, so they can't be copied around this path. A copied password is otherwise cleared after 30 seconds unless you copied something else meanwhile. These timers count time spent suspended, so a resume past the deadline locks and clears at once. If the desktop reports neither suspend nor screen lock (no logind and no screen saver on D-Bus), Keyshoal says so once after unlocking.
+Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which asks clipboard managers that honour it (such as KDE's Klipper) to leave them out of their history. The recovery-key groups on screen can't be selected, so they can't be copied around this path. A copied password is otherwise cleared after 30 seconds unless you copied something else meanwhile. The clipboard timer and the optional inactivity timer count time spent suspended.
 
 ### Chrome extension
 

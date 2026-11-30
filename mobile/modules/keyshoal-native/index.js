@@ -26,6 +26,8 @@ const native = new Proxy(module, {
 
 export const coreVersion = () => native.coreVersion();
 export const allowsScreenshots = () => native.allowsScreenshots();
+export const lockSettings = () => native.lockSettings();
+export const setLockSetting = (name, enabled) => native.setLockSetting(name, enabled);
 /** 'noVault' | 'locked' | 'unlocked' */
 export const state = () => native.state();
 
@@ -66,7 +68,7 @@ export const syncNow = () => native.syncNow();
 /** { mode: paused|stopped|offline|synced|pending|unavailable, peers, matched, lastSyncMs, revision, running, neighbors } */
 export const syncStatus = () => native.syncStatus();
 
-/** Called when the native side locks: background, screen off, or an idle print sheet. */
+/** Called when the native side locks, including from enabled device triggers. */
 export const addLockListener = listener => module.addListener('onLock', listener);
 
 export const copy = text => native.copy(text);

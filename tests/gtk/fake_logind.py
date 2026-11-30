@@ -7,7 +7,7 @@ Inhibit("sleep", …, "delay").
 Test control, on /test as app.keyshoal.FakeLogind:
     SetAutoSession(b)  make GetSession("auto") fail (false) or work (true)
     Emit(s, b)         "sleep" -> PrepareForSleep(b), "lock" -> Session.Lock,
-                       "idle" -> PropertiesChanged IdleHint=b
+                       "idle"/"locked" -> PropertiesChanged IdleHint/LockedHint=b
     Held() -> i        open sleep delay inhibitors (fds the app still holds)
 
 Prints "ready" once it owns org.freedesktop.login1.
@@ -101,10 +101,11 @@ def control(conn, sender, path, iface, method, params, invocation):
                                    'PrepareForSleep', GLib.Variant('(b)', (value,)))
         elif what == 'lock':
             connection.emit_signal(None, SESSION, 'org.freedesktop.login1.Session', 'Lock', None)
-        elif what == 'idle':
+        elif what in ('idle', 'locked'):
+            hint = 'IdleHint' if what == 'idle' else 'LockedHint'
             connection.emit_signal(None, SESSION, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
                                    GLib.Variant('(sa{sv}as)', ('org.freedesktop.login1.Session',
-                                                               {'IdleHint': GLib.Variant('b', value)}, [])))
+                                                               {hint: GLib.Variant('b', value)}, [])))
         invocation.return_value(None)
 
 
