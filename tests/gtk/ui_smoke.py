@@ -207,6 +207,12 @@ def run(apps):
     d.unlock(a)
     step('screen and sleep preferences are saved on this device and take effect immediately')
 
+    a.menu('Vault locking…')
+    a.click('Lock now')
+    a.find('label', 'Unlock Keyshoal')
+    d.unlock(a)
+    step('Lock now in Vault locking immediately locks the vault')
+
     # --- Change passphrase -------------------------------------------------------
     a.menu('Change passphrase…')
     a.find('label', 'Change passphrase')

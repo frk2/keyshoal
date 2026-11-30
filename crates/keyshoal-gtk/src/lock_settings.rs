@@ -121,13 +121,20 @@ pub fn show(app: &Rc<App>) {
         |s, on| s.inactivity = on,
         app.inactivity_overridden(),
     );
-    let lock = adw::ActionRow::builder()
-        .title("Lock now")
-        .activatable(true)
-        .action_name("win.lock")
+    let lock = gtk::Button::builder()
+        .label("Lock now")
+        .halign(gtk::Align::Start)
         .build();
-    group.add(&lock);
+    let weak = app.weak();
+    lock.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            app.lock(None);
+        }
+    });
+    let actions = adw::PreferencesGroup::new();
+    actions.add(&lock);
     page.add(&group);
+    page.add(&actions);
     dialog.add(&page);
     dialog.present(Some(&app.window));
 }
