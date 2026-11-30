@@ -7,8 +7,9 @@ import { android, mono, shape } from './theme';
 
 export const Theme = createContext(null);
 export const useTheme = () => useContext(Theme);
+const touchTarget = android ? 48 : 44;
 
-export function AppBar({ title, subtitle, onBack, actions, large }) {
+export function AppBar({ title, subtitle, onBack, actions }) {
   const c = useTheme();
   const insets = useSafeAreaInsets();
   return <View style={[{ paddingTop: insets.top, backgroundColor: android ? c.surface : c.groupedBackground }]}>
@@ -17,15 +18,11 @@ export function AppBar({ title, subtitle, onBack, actions, large }) {
         style={s.appBarIcon}><Text style={{ fontSize: 24, color: android ? c.onSurface : c.primary }}>{android ? '←' : '‹'}</Text></Pressable>
         : <View style={{ width: 8 }} />}
       <View style={{ flex: 1 }}>
-        {!large && <Text numberOfLines={1} style={[s.appBarTitle, { color: c.onSurface }, !android && { textAlign: onBack ? 'left' : 'left' }]}>{title}</Text>}
-        {!large && !!subtitle && <Text numberOfLines={1} style={{ color: c.onSurfaceVariant, fontSize: 12 }}>{subtitle}</Text>}
+        <Text numberOfLines={1} style={[s.appBarTitle, { color: c.onSurface }]}>{title}</Text>
+        {!!subtitle && <Text numberOfLines={1} style={{ color: c.onSurfaceVariant, fontSize: 12 }}>{subtitle}</Text>}
       </View>
       <View style={{ flexDirection: 'row', gap: 4 }}>{actions}</View>
     </View>
-    {large && <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
-      <Text style={[s.largeTitle, { color: c.onSurface }]}>{title}</Text>
-      {!!subtitle && <Text style={{ color: c.onSurfaceVariant, fontSize: 14, marginTop: 2 }}>{subtitle}</Text>}
-    </View>}
   </View>;
 }
 
@@ -37,15 +34,15 @@ export function IconButton({ label, glyph, onPress, testID }) {
   </Pressable>;
 }
 
-export function Page({ children, testID, footer }) {
+export function Page({ children, testID, footer, inTabs }) {
   const c = useTheme();
   const insets = useSafeAreaInsets();
   return <View style={{ flex: 1, backgroundColor: android ? c.surface : c.groupedBackground }}>
     <ScrollView testID={testID} keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[s.page, { paddingBottom: (footer ? 16 : 24) + (footer ? 0 : insets.bottom) }]}>
+      contentContainerStyle={[s.page, { paddingBottom: 12 + (footer || inTabs ? 0 : insets.bottom) }]}>
       {children}
     </ScrollView>
-    {footer && <View style={[s.footer, { paddingBottom: 12 + insets.bottom, backgroundColor: android ? c.surface : c.groupedBackground }]}>{footer}</View>}
+    {footer && <View style={[s.footer, { paddingBottom: 8 + insets.bottom, backgroundColor: android ? c.surface : c.groupedBackground }]}>{footer}</View>}
   </View>;
 }
 
@@ -156,21 +153,11 @@ export function Secret({ value, shown, testID }) {
   </Text>;
 }
 
-export function Fab({ label, onPress, testID }) {
-  const c = useTheme();
-  const insets = useSafeAreaInsets();
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-    style={({ pressed }) => [s.fab, { backgroundColor: c.primaryContainer, borderRadius: shape.fab, bottom: 16 + (android ? 0 : insets.bottom * 0) }, pressed && { opacity: 0.85 }]}>
-    <Text style={{ color: c.onPrimaryContainer, fontSize: 22, lineHeight: 24 }}>＋</Text>
-    <Text style={{ color: c.onPrimaryContainer, fontSize: 14, fontWeight: '600' }}>{label}</Text>
-  </Pressable>;
-}
-
 export function NavBar({ tabs, current, onChange }) {
   const c = useTheme();
   const insets = useSafeAreaInsets();
   return <View accessibilityRole="tablist" style={[s.nav, {
-    paddingBottom: insets.bottom + (android ? 12 : 2),
+    paddingBottom: insets.bottom + 2,
     backgroundColor: android ? c.surfaceContainer : c.groupedCell,
     borderTopWidth: android ? 0 : StyleSheet.hairlineWidth, borderColor: c.separator,
   }]}>
@@ -180,7 +167,7 @@ export function NavBar({ tabs, current, onChange }) {
         accessibilityLabel={tab.label} onPress={() => onChange(tab.key)} style={s.navItem}>
         <View style={s.navIndicator}>
           {/* A layer mounted with its colour: Android drops the radius when a colour is added later. */}
-          {android && on && <View style={[StyleSheet.absoluteFill, { borderRadius: 16, backgroundColor: c.secondaryContainer }]} />}
+          {android && on && <View style={[StyleSheet.absoluteFill, { borderRadius: 13, backgroundColor: c.secondaryContainer }]} />}
           <Text style={{ fontSize: 18, color: on ? (android ? c.onSecondaryContainer : c.primary) : c.onSurfaceVariant }}>{tab.glyph}</Text>
           {!!tab.badge && <View style={[s.badge, { backgroundColor: c.error }]}><Text style={{ color: c.onError, fontSize: 10, fontWeight: '700' }}>{tab.badge}</Text></View>}
         </View>
@@ -206,29 +193,27 @@ export function Chip({ text, tone = 'neutral', testID }) {
 }
 
 const s = StyleSheet.create({
-  appBar: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 4, gap: 4 },
-  appBarIcon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  appBar: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 4, gap: 4 },
+  appBarIcon: { width: touchTarget, minHeight: touchTarget, alignItems: 'center', justifyContent: 'center' },
   appBarTitle: { fontSize: 20, fontWeight: android ? '400' : '600' },
-  largeTitle: { fontSize: android ? 28 : 34, fontWeight: android ? '400' : '700', letterSpacing: android ? 0 : 0.3 },
-  textAction: { minWidth: 44, height: 44, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
-  page: { padding: 16, gap: 16, width: '100%', maxWidth: 640, alignSelf: 'center' },
-  footer: { paddingHorizontal: 16, paddingTop: 8, gap: 8, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  textAction: { minWidth: touchTarget, minHeight: touchTarget, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
+  page: { padding: 12, gap: 10, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  footer: { paddingHorizontal: 12, paddingTop: 6, gap: 8, width: '100%', maxWidth: 640, alignSelf: 'center' },
   title: { fontSize: android ? 24 : 28, fontWeight: android ? '400' : '700' },
   body: { fontSize: android ? 14 : 15, lineHeight: android ? 20 : 21 },
   button: { justifyContent: 'center', alignItems: 'center', paddingVertical: 8 },
   buttonText: { letterSpacing: android ? 0.1 : 0 },
-  field: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: android ? 16 : 14, paddingVertical: 6, minHeight: 56 },
+  field: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 2, minHeight: touchTarget + 2 },
   fieldLabel: { fontSize: 12 },
   input: { fontSize: 16, paddingVertical: 4, paddingHorizontal: 0, minHeight: 30 },
-  banner: { padding: 14, borderRadius: 12 },
-  sectionTitle: { fontSize: android ? 14 : 13, fontWeight: android ? '600' : '400', paddingHorizontal: 16 },
+  banner: { padding: 10, borderRadius: 12 },
+  sectionTitle: { fontSize: android ? 14 : 13, fontWeight: android ? '600' : '400', paddingHorizontal: 12 },
   section: { overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, minHeight: 56, gap: 12 },
-  fab: { position: 'absolute', right: 16, height: 56, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 8, elevation: 3, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
-  nav: { flexDirection: 'row', paddingTop: 10 },
-  navItem: { flex: 1, alignItems: 'center', gap: 4 },
-  navIndicator: { width: 64, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  badge: { position: 'absolute', top: 0, right: 12, minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 5, minHeight: touchTarget, gap: 8 },
+  nav: { flexDirection: 'row', paddingTop: 2 },
+  navItem: { flex: 1, minHeight: touchTarget, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  navIndicator: { width: 56, minHeight: 26, alignItems: 'center', justifyContent: 'center' },
+  badge: { position: 'absolute', top: 0, right: 4, minWidth: 16, minHeight: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   toast: { position: 'absolute', left: 16, right: 16, bottom: 180, padding: 14, borderRadius: android ? 4 : 12, alignItems: 'flex-start' },
-  chip: { alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
+  chip: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
 });

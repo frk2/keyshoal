@@ -77,13 +77,14 @@ impl VaultView {
             .placeholder_text("Search logins")
             .margin_start(12)
             .margin_end(12)
-            .margin_bottom(6)
+            .margin_bottom(2)
             .build();
         search.update_property(&[gtk::accessible::Property::Label("Search logins")]);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .build();
         list.add_css_class("navigation-sidebar");
+        list.add_css_class("keyshoal-login-list");
         list.update_property(&[gtk::accessible::Property::Label("Logins")]);
         let empty_add = widgets::pill("Add login", true);
         let empty = adw::StatusPage::builder()
@@ -134,8 +135,8 @@ impl VaultView {
         let root = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
             .content(&content_page)
-            .min_sidebar_width(300.0)
-            .max_sidebar_width(360.0)
+            .min_sidebar_width(260.0)
+            .max_sidebar_width(300.0)
             .build();
         let breakpoint = adw::Breakpoint::new(
             adw::BreakpointCondition::parse("max-width: 640sp").expect("breakpoint"),
@@ -323,9 +324,9 @@ fn show_login(app: &Rc<App>) {
     view.edit.set_visible(true);
     view.delete.set_visible(true);
 
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    column.set_margin_top(24);
-    column.set_margin_bottom(24);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
     column.set_margin_start(12);
     column.set_margin_end(12);
     let heading = gtk::Label::builder()
@@ -338,6 +339,8 @@ fn show_login(app: &Rc<App>) {
     let origin = gtk::Label::builder()
         .label(&item.origin)
         .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         .build();
     origin.add_css_class("dim-label");
@@ -549,9 +552,9 @@ fn history_group(app: &Rc<App>, id: &str) -> Option<adw::PreferencesGroup> {
 }
 
 fn conflict_view(app: &Rc<App>, item: &LoginSummary) -> gtk::Widget {
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    column.set_margin_top(24);
-    column.set_margin_bottom(24);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
     column.set_margin_start(12);
     column.set_margin_end(12);
     let heading = gtk::Label::builder()

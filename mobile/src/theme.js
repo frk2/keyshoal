@@ -34,7 +34,7 @@ export function palette(scheme) {
 }
 
 export const shape = android
-  ? { button: 20, buttonHeight: 40, field: 4, card: 12, sheet: 28, fab: 16 }
-  : { button: 12, buttonHeight: 50, field: 10, card: 12, sheet: 14, fab: 28 };
+  ? { button: 20, buttonHeight: 40, field: 4, card: 12, sheet: 28 }
+  : { button: 12, buttonHeight: 50, field: 10, card: 12, sheet: 14 };
 
 export const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });

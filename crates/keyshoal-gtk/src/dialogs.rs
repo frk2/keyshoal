@@ -22,11 +22,11 @@ fn dialog(title: &str, width: i32) -> (adw::Dialog, adw::HeaderBar, gtk::Box) {
         .content_width(width)
         .build();
     let header = adw::HeaderBar::new();
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    column.set_margin_top(12);
-    column.set_margin_bottom(24);
-    column.set_margin_start(18);
-    column.set_margin_end(18);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    column.set_margin_top(8);
+    column.set_margin_bottom(16);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(

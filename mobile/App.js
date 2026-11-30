@@ -6,7 +6,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { enableAppSwitcherProtectionAsync, usePreventScreenCapture } from 'expo-screen-capture';
 import * as Keyshoal from './modules/keyshoal-native';
 import {
-  AppBar, Banner, Body, Button, Chip, Fab, Field, IconButton, NavBar, Page, Row, Secret, Section, Theme, Title, Toast, useTheme,
+  AppBar, Banner, Body, Button, Chip, Field, IconButton, NavBar, Page, Row, Secret, Section, Theme, Title, Toast, useTheme,
 } from './src/components';
 import { android, mono, palette } from './src/theme';
 import { Qr } from './src/qr';
@@ -621,8 +621,11 @@ function Logins({ logins, sync, conflicts, onOpen, onNew, onLock }) {
     return logins.filter(item => !q || [item.title, item.origin, item.username].some(v => v.toLowerCase().includes(q)));
   }, [logins, query]);
   return <View style={{ flex: 1 }}>
-    <AppBar title="Logins" large actions={<IconButton testID="lock" label="Lock" onPress={onLock} />} />
-    <Page testID="logins-screen">
+    <AppBar title="Logins" actions={<>
+      <IconButton testID="add-login" label="New login" onPress={onNew} />
+      <IconButton testID="lock" label="Lock" onPress={onLock} />
+    </>} />
+    <Page testID="logins-screen" inTabs>
       <SyncChip sync={sync} conflicts={conflicts} />
       <SearchBar value={query} onChangeText={setQuery} />
       {!logins.length && <Body muted testID="logins-empty">No logins yet. Add one, or sync with your other devices.</Body>}
@@ -632,10 +635,7 @@ function Logins({ logins, sync, conflicts, onOpen, onNew, onLock }) {
           subtitle={item.conflict ? '⚠ 2 versions · choose one' : [item.username, host(item.origin)].filter(Boolean).join(' · ')}
           badge={item.conflict} onPress={() => onOpen(item)} />)}
       </Section>}
-      <View style={{ height: 72 }} />
     </Page>
-    {android ? <Fab testID="add-login" label="New login" onPress={onNew} />
-      : <View style={[st.iosAdd]}><Button testID="add-login" label="New login" onPress={onNew} /></View>}
   </View>;
 }
 
@@ -784,8 +784,8 @@ function Devices({ sync, paused, run, busy, error, notify, onPause, onResume, on
   }, []);
   const last = sync?.lastSyncMs ? new Date(sync.lastSyncMs).toLocaleTimeString() : null;
   return <>
-    <AppBar title="Devices" large actions={<IconButton testID="lock" label="Lock" onPress={onLock} />} />
-    <Page testID="devices-screen">
+    <AppBar title="Devices" actions={<IconButton testID="lock" label="Lock" onPress={onLock} />} />
+    <Page testID="devices-screen" inTabs>
       <Banner text={error} />
       <Section title="Sync" footer="Keyshoal finds your other devices on this Wi-Fi while it’s open and unlocked, and swaps encrypted changes with them. It stops when the app is locked or in the background.">
         <Row title="Status" trailing={<SyncChip sync={sync} />} />
@@ -833,8 +833,8 @@ function Settings({ run, busy, error, onLock, setRoute, onShowKit, lockSettings,
     testID={'lock-on-' + name} accessibilityLabel={title} value={lockSettings[name]}
     onValueChange={enabled => updateLockSetting(name, enabled)} />} />;
   return <>
-    <AppBar title="Settings" large />
-    <Page testID="settings-screen">
+    <AppBar title="Settings" />
+    <Page testID="settings-screen" inTabs>
       <Banner text={error} />
       {status?.updatedFromSync && <Banner tone="info" testID="passphrase-synced" text="Your passphrase was changed on another device. Use the new one to unlock." />}
       {status?.invalidChanges > 0 && <Body muted testID="passphrase-invalid">{status.invalidChanges === 1
@@ -918,6 +918,5 @@ const st = StyleSheet.create({
   keyBox: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#8a948f', borderRadius: 4, paddingVertical: 10, paddingHorizontal: 6, columnGap: 10, rowGap: 6 },
   group: { fontFamily: mono, fontSize: 17, fontWeight: '600', letterSpacing: 1, width: 56, textAlign: 'center' },
   input4: { fontFamily: mono, fontSize: 20, letterSpacing: 3 },
-  iosAdd: { position: 'absolute', left: 16, right: 16, bottom: 12 },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, height: android ? 56 : 44 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, minHeight: android ? 48 : 44 },
 });
