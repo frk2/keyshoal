@@ -74,7 +74,6 @@ function Vault() {
   const [route, setRoute] = useState(null);       // a screen over the phase's main screen
   const [tab, setTab] = useState('logins');
   const [kit, setKit] = useState(null);           // { kit, flow: 'setup' | 'view', note }
-  const [scan, setScan] = useState(null);         // { purpose, back, onCode }
   const [toast, setToast] = useState('');
   const [logins, setLogins] = useState([]);
   const [sync, setSync] = useState(null);
@@ -112,7 +111,6 @@ function Vault() {
     lastActive.current = 0;
     setRoute(null);
     setKit(null);
-    setScan(null);
     setSelected(null);
     setLogins([]);
     setSync(null);
@@ -244,22 +242,16 @@ function Vault() {
   }, [phase, refresh]);
 
   const showKit = (value, flow, note) => { setKit({ kit: value, flow, note }); setRoute('kit'); };
-  const openScan = (purpose, onCode) => { setScan({ purpose, back: route, onCode }); setRoute('scan'); };
 
   let screen;
   if (phase === 'loading') {
     screen = <Page><Body muted>Opening Keyshoal…</Body></Page>;
-  } else if (route === 'scan' && scan) {
-    screen = <ScanScreen purpose={scan.purpose} onCancel={() => setRoute(scan.back)}
-      onCode={code => { scan.onCode(code); setRoute(scan.back); }} />;
   } else if (phase === 'noVault') {
     screen = <Welcome key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
-      openScan={openScan}
       onCreated={value => { setPhase('unlocked'); showKit(value, 'setup'); refresh().catch(() => {}); touch(); if (!paused) Keyshoal.syncStart().catch(() => {}); }}
       onJoined={async () => { await opened(); notify('Joined. Your logins arrive with the first sync.'); }} />;
   } else if (phase === 'locked') {
     screen = <Locked key={epoch} route={route} setRoute={setRoute} run={run} busy={busy} error={error} setError={setError}
-      openScan={openScan}
       onUnlocked={opened}
       onRecovered={async () => { await opened(); notify('Passphrase reset. Your other devices get it when they sync.'); }}
       onDeleted={() => { reset(); setPhase('noVault'); notify('This device’s vault was deleted.'); }} />;
@@ -324,13 +316,21 @@ function Vault() {
 // ---------------------------------------------------------------------------
 // No vault: create or join
 
-function Welcome({ route, setRoute, run, busy, error, setError, openScan, onCreated, onJoined }) {
+function Welcome({ route, setRoute, run, busy, error, setError, onCreated, onJoined }) {
   const [name, setName] = useState('Personal vault');
   const [pass, setPass] = useState('');
   const [confirm, setConfirm] = useState('');
   const [code, setCode] = useState('');
+  const [scanning, setScanning] = useState(false);
   const back = () => { setError(''); setPass(''); setConfirm(''); setRoute(null); };
   const edit = set => value => { setError(''); set(value); };
+
+  // The camera shows in place of the join form, and this component stays
+  // mounted, so the scanned code lands in the form's state.
+  if (route === 'join' && scanning) {
+    return <ScanScreen purpose="setup" onCancel={() => setScanning(false)}
+      onCode={value => { setScanning(false); edit(setCode)(value); }} />;
+  }
 
   if (route === 'create') {
     const mismatch = confirm.length > 0 && confirm !== pass;
@@ -369,7 +369,7 @@ function Welcome({ route, setRoute, run, busy, error, setError, openScan, onCrea
         <Body muted>On a device that has your vault, open Devices and choose Show setup QR or Copy setup code. Then enter that vault’s passphrase here.</Body>
         <Banner text={error} />
         <Field testID="join-code" label="Setup code" secure value={code} onChangeText={edit(setCode)} maxLength={600} />
-        <Button testID="join-scan" kind="tonal" label="Scan setup QR" onPress={() => openScan('setup', setCode)} />
+        <Button testID="join-scan" kind="tonal" label="Scan setup QR" onPress={() => setScanning(true)} />
         <Field testID="join-pass" label="Vault passphrase" secure value={pass} onChangeText={edit(setPass)} maxLength={1024} />
       </Page>
     </>;
@@ -400,16 +400,23 @@ function Hero({ title, subtitle }) {
 // ---------------------------------------------------------------------------
 // Locked: unlock, forgot passphrase, delete
 
-function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnlocked, onRecovered, onDeleted }) {
+function Locked({ route, setRoute, run, busy, error, setError, onUnlocked, onRecovered, onDeleted }) {
   const c = useTheme();
   const [pass, setPass] = useState('');
   const [key, setKey] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
   const [typed, setTyped] = useState('');
+  const [scanning, setScanning] = useState(false);
   const back = () => { setError(''); setKey(''); setNext(''); setConfirm(''); setTyped(''); setRoute(null); };
   // An error describes the last attempt; editing starts a new one.
   const edit = set => value => { setError(''); set(value); };
+
+  // As in Welcome: the camera replaces the form without unmounting it.
+  if (route === 'forgot' && scanning) {
+    return <ScanScreen purpose="recovery" onCancel={() => setScanning(false)}
+      onCode={value => { setScanning(false); edit(setKey)(value); }} />;
+  }
 
   if (route === 'forgot') {
     const mismatch = confirm.length > 0 && confirm !== next;
@@ -428,7 +435,7 @@ function Locked({ route, setRoute, run, busy, error, setError, openScan, onUnloc
         <Banner text={error} />
         <Field testID="forgot-key" label="Recovery key" secure value={key} onChangeText={edit(setKey)} maxLength={200}
           autoCapitalize="characters" help="14 groups of 4 letters and digits. Dashes and spaces don’t matter." />
-        <Button testID="forgot-scan" kind="tonal" label="Scan Emergency Kit QR" onPress={() => openScan('recovery', setKey)} />
+        <Button testID="forgot-scan" kind="tonal" label="Scan Emergency Kit QR" onPress={() => setScanning(true)} />
         <Field testID="forgot-pass" label="New passphrase" secure value={next} onChangeText={edit(setNext)} maxLength={1024}
           help={`At least ${MIN_PASSPHRASE} characters.`} />
         <Field testID="forgot-confirm" label="Confirm new passphrase" secure value={confirm} onChangeText={edit(setConfirm)} maxLength={1024}

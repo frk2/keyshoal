@@ -99,12 +99,24 @@ runs only while the app is open and unlocked.
 - Forgot passphrase with the kit's QR scanned by the camera, then the same
   logins. Delete the vault from the unlock screen.
 - Show a setup QR on the phone and join an Android or desktop v3 replica with
-  it and the passphrase, then the reverse. A wrong passphrase must fail.
+  it and the passphrase, then the reverse: scan a desktop's setup QR with the
+  camera and check that the Setup code field is filled. A wrong passphrase must fail.
   Check the local network permission prompt and that sync stops in the
   background.
 - Edit the same login on two devices with sync paused, resume, and resolve
   the conflict on one; the other converges. Change the passphrase on one
   device and unlock another with the new one after it syncs.
+
+## Scanning
+
+The simulator has no camera, so the scan path is tested in parts. The GTK
+tests check that `tests/fixtures/linux-setup-qr.png` is what the Linux app
+draws for the spec's test vault and that its code joins a new device. The
+**ios-simulator** job reads that image with Apple's Vision barcode reader
+(`mobile/tests/ios/read-qr.swift`) and requires the exact setup code. The
+**js** job's Jest test (`npm -w @keyshoal/mobile test`) feeds the scanned
+code to the app's camera callback and checks that it fills the Join form and
+reaches `join`, and that a scanned kit QR fills the recovery key.
 
 ## Simulator UI test
 

@@ -9,10 +9,10 @@ Artifacts are listed on the run that produced them. The newest passing run may n
 | `rust` | Ubuntu 24.04 | `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` (core, net, FFI, GTK glue, Chrome relay), DNS-SD between two instances, `cargo deny`, Android and Linux builds, the Kotlin bindings | `rust-evidence-linux` |
 | `rust-windows` | Windows Server 2025 | `cargo test --workspace`, including the Chrome relay's broker, pipe and ACL tests on real Windows; the MSVC build of the core | `rust-evidence-windows` |
 | `rust-apple` | macOS 26 | iOS builds and the Swift bindings | `rust-evidence-apple` |
-| `js` | Ubuntu 24.04 | `scripts/check-rust-vectors.mjs` recomputes `docs/spec.md`'s test vectors with `@noble/hashes` and `@noble/ciphers`, independently of the Rust code; the Expo app's JS bundle | `js-evidence` |
+| `js` | Ubuntu 24.04 | `scripts/check-rust-vectors.mjs` recomputes `docs/spec.md`'s test vectors with `@noble/hashes` and `@noble/ciphers`, independently of the Rust code; the Expo app's JS bundle; the Jest test that a scanned setup or Emergency Kit QR fills its form (`mobile/tests/scan.test.js`) | `js-evidence` |
 | `linux-gtk` | Ubuntu 24.04 | Builds the `.deb`, checks its contents, installs it as an upgrade from the old Electron `keyshoal` package, runs the UI, three-replica sync and Chrome autofill tests against the installed app, purges it, then installs it in place of `keyshoal-electron` | `keyshoal-gtk-evidence`, `keyshoal-linux-x64` |
 | `windows-winui` | Windows Server 2025 | Builds the ZIP, the C# core and binding tests, the UI Automation tests (`main`, `lock`, `acl`, `sync`, `print`) and Chrome autofill against the packaged app | `keyshoal-winui-evidence`, `keyshoal-winui-x64` |
-| `ios-simulator` | macOS 26 | The simulator app and its Maestro smoke test | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
+| `ios-simulator` | macOS 26 | Apple's Vision QR reader reads the exact setup code from the Linux app's setup QR (`tests/fixtures/linux-setup-qr.png`); the simulator app and its Maestro smoke test | `keyshoal-ios-evidence`, `keyshoal-ios-simulator-arm64` |
 | `android` | Ubuntu 24.04 | Builds the release APK and the screenshot-enabled APK used only by the test runners | `keyshoal-android` |
 | `android-ui (smoke)` | Ubuntu 24.04 | The smoke test on one emulator and that the shipped APK keeps `FLAG_SECURE` | `keyshoal-android-smoke-evidence` |
 | `android-ui (sync)` | Ubuntu 24.04 | The sync test between two emulators, running in parallel with smoke | `keyshoal-android-sync-evidence` |

@@ -1102,6 +1102,7 @@ dependencies = [
 name = "keyshoal-gtk"
 version = "0.3.0"
 dependencies = [
+ "cairo-rs",
  "gtk4",
  "keyshoal-chrome-host",
  "keyshoal-ffi",

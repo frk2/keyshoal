@@ -32,6 +32,8 @@ zeroize.workspace = true
 keyshoal-chrome-host = { path = "../keyshoal-chrome-host" }
 tempfile = "3"
 rqrr = "0.11"
+# Reads and writes the setup QR fixture the phone tests share (qr.rs).
+cairo-rs = { version = "0.22", features = ["png"] }
 
 [lints]
 workspace = true

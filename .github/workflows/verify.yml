@@ -78,6 +78,9 @@ jobs:
           npm run --silent check:vectors | tee build/js-evidence/js-vectors.log
       - run: npm run export:ios
         if: needs.changes.outputs.ios_bundle == 'true'
+      - name: Scanned QR codes fill the Join and Forgot passphrase forms (Jest)
+        if: needs.changes.outputs.ios_bundle == 'true'
+        run: npm -w @keyshoal/mobile test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() && needs.changes.outputs.vectors == 'true' }}
         with:
@@ -235,6 +238,18 @@ jobs:
       # Its first-boot data migration takes minutes; it runs during the build.
       - name: Start booting the iOS Simulator for the smoke test
         run: bash mobile/tests/ios/boot-simulator.sh
+      - name: Apple's QR reader gets the exact setup code from the Linux app's QR
+        run: |
+          # The fixture is the spec's public test vault, so its code can be logged.
+          swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png "$RUNNER_TEMP/qr.txt"
+          read=$(cat "$RUNNER_TEMP/qr.txt")
+          expected=$(cat tests/fixtures/linux-setup-qr.txt)
+          if [ "$read" != "$expected" ]; then
+            printf 'Vision read (%s characters):\n%s\nExpected (%s characters):\n%s\n' \
+              "${#read}" "$read" "${#expected}" "$expected" >&2
+            exit 1
+          fi
+          echo "Read ${#read} characters, identical to the setup code."
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22.22.1'
