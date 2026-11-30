@@ -80,6 +80,40 @@ For development, register your own relay per user: write a host manifest naming 
 
 For each message, Chrome starts the relay, which passes it to the app's socket and the reply back; the app answers with the Rust core's fill rules. Without the app, the relay answers that Keyshoal is not running. The relay connects only when the socket's folder is private to you and the app on the other end runs as you.
 
+### Try a Linux CI build without replacing the installed package
+
+With `gh` authenticated to GitHub, install the updater from a checkout:
+
+```sh
+install -Dm755 scripts/keyshoal-dev-update ~/.local/bin/keyshoal-dev-update
+keyshoal-dev-update                     # or: keyshoal-dev-update BRANCH
+```
+
+It verifies the CI artifact's `.deb` against its SHA-256 checksum, unpacks it
+without sudo under `~/.local/opt/keyshoal-dev/`, and switches the `current`
+symlink. It doesn't install or remove the system package.
+
+- **Use the dev build.** Quit the installed Keyshoal. Run `keyshoal-dev` if you
+  have the launcher wrapper, or run
+  `~/.local/opt/keyshoal-dev/current/usr/bin/keyshoal`. The updater writes a
+  Google Chrome per-user manifest at
+  `~/.config/google-chrome/NativeMessagingHosts/com.keyshoal.desktop.json`
+  that points to the dev relay. It takes precedence over the installed relay.
+  To test the matching extension too, load it from
+  `~/.local/opt/keyshoal-dev/current/usr/lib/keyshoal/chrome/extension`
+  and reload it after updating builds.
+- **Return to the installed `.deb`.** Quit the dev app, remove the per-user
+  manifest above so Chrome falls back to the system registration, and open
+  `/usr/bin/keyshoal`. If you loaded the dev extension, replace it in
+  `chrome://extensions` with the packaged one at
+  `/usr/lib/keyshoal/chrome/extension`. Both copies have the same extension
+  ID, so load only the one you mean to use. See below for switching a
+  dev app-grid launcher back to the package.
+
+The manifest selects the relay binary, not the vault. The two apps normally
+use the same vault location and Chrome socket, so quit one before starting
+the other. Running the updater again restores the dev manifest.
+
 ### Building and testing
 
 You need Rust (see `rust-toolchain.toml`), `dpkg-dev`, and `libgtk-4-dev` and `libadwaita-1-dev`.

@@ -31,6 +31,7 @@ function launch(folder, name) {
   };
   return {
     pid: child.pid, env, drive,
+    get exitCode() { return child.exitCode; },
     close: async () => {
       if (child.exitCode !== null) return;
       try { drive('close'); } catch { child.kill(); }
@@ -133,6 +134,13 @@ try {
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('winui-10-locked-vault');
   console.log('WinUI Chrome smoke passed: the app registers itself with Chrome and Settings shows the connection, real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting work through the WinUI app, and so do the owner\'s identity in Settings, its email as a new login\'s username, Fill name and email, and a sign-up form filled with it.');
+} catch (error) {
+  // Correlate WinUI's event-log crashes with the app under test, and
+  // distinguish exits during the smoke from exits during cleanup.
+  for (const instance of [app, peer].filter(Boolean)) {
+    console.error(`Keyshoal PID ${instance.pid}: ${instance.exitCode === null ? 'still running' : 'exited with code ' + instance.exitCode}`);
+  }
+  throw error;
 } finally {
   await chrome?.browser.close();
   await server?.close();

@@ -6,7 +6,7 @@ The **Build and verify** workflow (`.github/workflows/verify.yml`) selects jobs 
 
 To run the paused jobs, select **Actions → Build and verify → Run workflow** with target `all`, or run `gh workflow run verify.yml --ref BRANCH -f target=all`. To restore automatic runs, set `changes.outputs.run_mobile_ui` to `${{ true }}` in `verify.yml`.
 
-Artifacts are listed on the run that produced them. The newest passing run may not have rebuilt Linux, so for `keyshoal-dev-update` the correct lookup is the newest passing run **on that branch with an unexpired `keyshoal-linux-x64` artifact**. The PC-local updater may still assume every passing run has it. To get a fresh package without building the other apps, use **Run workflow** with target `linux-gtk` or run `gh workflow run verify.yml --ref BRANCH -f target=linux-gtk`. The default manual target `all` runs every check.
+Artifacts are listed on the run that produced them. The Linux dev updater takes the newest run on the requested branch with a successful **`linux-gtk` job** and an unexpired **`keyshoal-linux-x64` artifact**. A failed or still-running job on another platform doesn't disqualify it. To get a fresh package without building the other apps, use **Run workflow** with target `linux-gtk` or run `gh workflow run verify.yml --ref BRANCH -f target=linux-gtk`. The default manual target `all` runs every check.
 
 | Job | Runner | What it checks | Evidence artifact |
 | --- | --- | --- | --- |

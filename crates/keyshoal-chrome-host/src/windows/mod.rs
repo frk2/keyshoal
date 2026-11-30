@@ -162,10 +162,7 @@ fn relay(name: &[u16], user: &str, session: u32) -> i32 {
     let Some(request) = read_frame(&input, MAX_REQUEST, STD) else {
         return 1;
     };
-    if !sys::wait_pipe(name, IO_TIMEOUT_MS) {
-        return unavailable();
-    }
-    let Some(pipe) = sys::open_pipe(name) else {
+    let Some(pipe) = sys::open_pipe(name, IO_TIMEOUT_MS) else {
         return unavailable();
     };
     if !expected_broker(&pipe, user, session) || !write_frame(&pipe, &request, PIPE) {
