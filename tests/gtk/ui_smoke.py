@@ -56,7 +56,7 @@ def run(apps):
     # GetSession("auto") lookup they use against the real logind.
     logind = d.FakeLogind()
     apps.append(logind)
-    a = App('main', folder=folder / 'main', env={'KEYSHOAL_IDLE_LOCK_SECONDS': '0'})
+    a = App('main', folder=folder / 'main')
     apps.append(a)
 
     # --- Create, kit, save check -----------------------------------------
@@ -193,6 +193,21 @@ def run(apps):
     a.find('label', 'Unlock Keyshoal')
     d.unlock(a)
     step('Session.Lock on the session found by GetSession("auto") locks the vault')
+
+    a.menu('Vault locking…')
+    a.click('Lock when the screen locks', role='toggle button')
+    a.restart()
+    d.unlock(a)
+    logind.wait_held(1)
+    logind.emit('locked', True)
+    time.sleep(0.5)
+    assert not a.has('label', 'Unlock Keyshoal'), 'screen-lock preference did not persist'
+    a.menu('Vault locking…')
+    a.click('Lock when the screen locks', role='toggle button')
+    logind.emit('locked', True)
+    a.find('label', 'Unlock Keyshoal')
+    d.unlock(a)
+    step('screen and sleep preferences survive restart and changes apply immediately')
 
     # --- Change passphrase -------------------------------------------------------
     a.menu('Change passphrase…')
