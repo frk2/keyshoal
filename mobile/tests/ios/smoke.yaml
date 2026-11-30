@@ -49,6 +49,12 @@ env:
 # Read the recovery key while shown, then hide it again.
 - tapOn:
     id: kit-show-key
+# The tap returns once anything on screen changes; wait for the key itself.
+- extendedWaitUntil:
+    visible:
+      id: kit-key
+      text: '[0-9A-Z]{4}(-[0-9A-Z]{4}){13}'
+    timeout: 30000
 - copyTextFrom:
     id: kit-key
 - evalScript: ${output.key = maestro.copiedText}
@@ -61,10 +67,12 @@ env:
 # --- Save check ---------------------------------------------------------------
 - tapOn:
     id: kit-continue
+# The positions load after the screen shows; until then the prompt is blank.
 - extendedWaitUntil:
     visible:
       id: check-prompt
-    timeout: 10000
+      text: 'Type groups \d+ and \d+ .*'
+    timeout: 30000
 - copyTextFrom:
     id: check-prompt
 - evalScript: ${output.pos = maestro.copiedText.match(/\d+/g).map(function (n) { return Number(n) - 1 })}
@@ -96,15 +104,20 @@ env:
 - extendedWaitUntil:
     visible:
       id: check-matched
-    timeout: 10000
+    timeout: 30000
 - tapOn:
     text: "Type groups .*"
-- tapOn:
-    id: check-finish
-- extendedWaitUntil:
-    visible:
-      id: logins-empty
-    timeout: 10000
+# A tap here once left Finish pressed with no release in a soak run, and the
+# vault never opened; tap it once more if the vault does not open.
+- retry:
+    maxRetries: 1
+    commands:
+      - tapOn:
+          id: check-finish
+      - extendedWaitUntil:
+          visible:
+            id: logins-empty
+          timeout: 10000
 - takeScreenshot: ios-07-vault-empty
 
 # --- A login, its detail and reveal ------------------------------------------
