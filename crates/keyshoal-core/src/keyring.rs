@@ -889,7 +889,8 @@ impl Session {
     /// Saves this vault's current logins into a rotated vault. Each side of a
     /// conflict becomes its own login, even past the login limit, so rotation
     /// always succeeds. Returns how many were moved.
-    /// Form memory moves with each login, with a new change time.
+    /// Each login's password history moves with it, and its form memory with
+    /// a new change time.
     pub fn move_logins_into(
         &self,
         fresh: &mut Session,
@@ -897,8 +898,8 @@ impl Session {
         now_ms: u64,
     ) -> Result<usize> {
         let logins = self.replica.current_logins_by_id()?;
-        for (old, login) in &logins {
-            let id = fresh.replica.save_uncapped(rng, login)?;
+        for (old, login, history) in &logins {
+            let id = fresh.replica.save_uncapped(rng, login, history.clone())?;
             if let Some(form) = self.replica.form(old) {
                 fresh.replica.put_form(rng, &id, now_ms, &form)?;
             }

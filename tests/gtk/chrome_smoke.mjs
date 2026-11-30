@@ -149,13 +149,14 @@ try {
     chrome, server, prefix: 'gtk-', desktop: {
       titles: () => flow('run', 'row_titles'),
       notice: text => find('run', 'label', text),
+      history: (title, count) => flow('run', 'password_history', title, count),
       chromeWrites: async on => {
-        await app('run', 'menu', 'Let Chrome add logins');
-        await find('run', 'label', on ? 'Chrome can add logins and remember sign-in forms.' : 'Chrome can no longer add logins or remember sign-in forms.');
+        await app('run', 'menu', 'Let Chrome save logins');
+        await find('run', 'label', on ? 'Chrome can save logins and remember sign-in forms.' : 'Chrome can no longer save logins or remember sign-in forms.');
       }
     }
   });
-  console.log('GTK Chrome smoke passed: real action popup, native messaging through the Rust relay (keyshoal-chrome-host), exact-origin fill, Fill only without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault; then saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, the duplicate check and the Chrome writes setting.');
+  console.log('GTK Chrome smoke passed: real action popup, native messaging through the Rust relay (keyshoal-chrome-host), exact-origin fill, Fill only without submit, and refusal for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault; then saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting.');
 } finally {
   await chrome?.browser.close();
   await server?.close();

@@ -7,6 +7,7 @@ import { native } from './native.js';
 const status = document.getElementById('status');
 const detail = document.getElementById('detail');
 const entries = document.getElementById('entries');
+const changes = document.getElementById('changes');
 const add = document.getElementById('add');
 function message(text, more = '', done = false) {
   status.textContent = text;
@@ -124,6 +125,48 @@ function showAdd(kind, username) {
   });
 }
 
+// Changes a login's password: generated for a change-password form, or the
+// one typed on a sign-in form. The old password stays in the login's history.
+async function change(entry, typed) {
+  busy(true);
+  try {
+    if (typed) {
+      const read = await page('readTyped', origin);
+      if (!read) throw new Error('The password on the page is gone. Type it again, then reopen Keyshoal.');
+      try {
+        const saved = await native({ action: 'update', origin, id: entry.id, password: read.password });
+        if (saved.unchanged) return message(`Keyshoal already has this password for “${entry.title}”.`);
+        saved.password = saved.previous = '';
+        message(`Updated “${saved.title}”.`, 'The old password is under Previous passwords in Keyshoal.', true);
+      } finally { read.password = ''; }
+    } else {
+      const saved = await native({ action: 'update', origin, id: entry.id });
+      try {
+        if (await page('fillChange', origin, saved)) {
+          message(`Saved a new password for “${saved.title}” and filled the form.`, 'Submit it on the page. If the site doesn’t take it, the old password is under Previous passwords in Keyshoal.', true);
+        } else {
+          message(`Saved a new password for “${saved.title}”, but the form changed.`, 'Copy it from Keyshoal. The old password is under Previous passwords.');
+        }
+      } finally { saved.password = saved.previous = ''; }
+    }
+    entries.replaceChildren();
+    changes.replaceChildren();
+  } catch (error) {
+    message(error.message);
+    busy(false);
+  }
+}
+
+function showChanges(list, typed) {
+  for (const entry of list) {
+    const button = document.createElement('button');
+    button.className = 'change';
+    button.textContent = typed ? `Update “${entry.title}” with the typed password` : `Change password of “${entry.title}”`;
+    button.addEventListener('click', () => change(entry, typed));
+    changes.append(button);
+  }
+}
+
 async function start() {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const url = new URL(tab?.url ?? 'about:blank');
@@ -137,12 +180,20 @@ async function start() {
   if (!found?.documentId || found.result?.origin !== url.origin || !found.result.page) return message('The tab changed. Reopen Keyshoal.');
   ({ documentId } = found);
   origin = url.origin;
-  const { signup, typed } = found.result.page;
+  const { signup, change: changeForm, typed } = found.result.page;
   document.getElementById('site').textContent = origin;
   const { entries: logins, canAdd } = await native({ action: 'list', origin });
   showEntries(logins);
   const known = new Set(logins.map(entry => entry.username));
-  if (signup && canAdd) {
+  const typedLogin = typed && logins.find(entry => entry.username === typed.username);
+  if (changeForm && canAdd && logins.length) {
+    message('This page changes a password. Keyshoal makes the new one and keeps the old one.');
+    entries.replaceChildren();
+    showChanges(logins, false);
+  } else if (typedLogin && canAdd) {
+    message('Choose a login, or update it with the password you typed.');
+    showChanges([typedLogin], true);
+  } else if (signup && canAdd) {
     message(logins.length ? 'This page has a sign-up form. Choose a login, or create a new one.' : 'No saved login. This page has a sign-up form.');
     showAdd('signup', signup.username);
   } else if (typed && canAdd && !known.has(typed.username)) {
@@ -151,7 +202,7 @@ async function start() {
   } else if (logins.length) {
     message('Choose a login. Keyshoal fills it and signs in.');
   } else {
-    message('No saved login for this exact website.', (signup || typed) && !canAdd ? 'Adding logins from Chrome is turned off in Keyshoal’s settings.' : '');
+    message('No saved login for this exact website.', (signup || typed) && !canAdd ? 'Saving logins from Chrome is turned off in Keyshoal’s settings.' : '');
   }
 }
 start().catch(error => message(error.message));

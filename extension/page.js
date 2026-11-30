@@ -134,6 +134,18 @@ globalThis.keyshoalPage ??= (() => {
     return { form, passwords: fresh, username };
   }
 
+  // The change-password form: one form with exactly one other password field
+  // (the current password) and one or two new-password fields.
+  function change() {
+    const all = passwords();
+    const fresh = all.filter(field => has(field, 'new-password'));
+    const form = fresh[0]?.form;
+    if (!form || fresh.some(field => field.form !== form) || fresh.length > 2 || !sameOrigin(form)) return null;
+    const current = all.filter(field => field.form === form && !fresh.includes(field));
+    if (current.length !== 1 || tokens(current[0]).includes('one-time-code')) return null;
+    return { form, current: current[0], passwords: fresh };
+  }
+
   return {
     /** What the popup can offer on this page. Reads no password. */
     inspect(origin) {
@@ -142,8 +154,18 @@ globalThis.keyshoalPage ??= (() => {
       const fresh = signup();
       return {
         signup: fresh ? { username: fresh.username?.value ?? '' } : null,
+        change: !!change(),
         typed: login && login.password.value ? { username: login.username?.value ?? '' } : null
       };
+    },
+
+    /** Fills a change-password form: the old password, then the new one twice. Never submits. */
+    fillChange(origin, login) {
+      if (!here(origin)) return false;
+      const form = change();
+      if (!form) return false;
+      put([[form.current, login.previous], ...form.passwords.map(field => [field, login.password])]);
+      return true;
     },
 
     /**

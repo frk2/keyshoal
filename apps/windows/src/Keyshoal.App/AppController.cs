@@ -70,7 +70,7 @@ internal sealed class AppController : IDisposable
 
     public event Action? BridgeChanged;
 
-    /// <summary>Chrome added logins: the notice to show. Raised on the UI thread.</summary>
+    /// <summary>Chrome added or changed logins: the notice to show. Raised on the UI thread.</summary>
     public event Action<string>? ChromeAdded;
 
     /// <summary>
@@ -439,7 +439,7 @@ internal sealed class AppController : IDisposable
         try
         {
             var status = vault.SyncStatus();
-            // Every login Chrome adds is shown, so none is added unseen.
+            // Every login Chrome adds or changes is shown, so none goes unseen.
             var added = vault.TakeChromeNotices();
             var conflicts = -1;
             if (status.Revision != Volatile.Read(ref lastRevision))
@@ -461,7 +461,7 @@ internal sealed class AppController : IDisposable
                 }
                 if (added.Length > 0)
                 {
-                    ChromeAdded?.Invoke(Labels.ChromeAdded(added));
+                    ChromeAdded?.Invoke(string.Join(" ", added));
                 }
             });
         }

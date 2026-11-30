@@ -33,3 +33,12 @@ public partial record RotationResult
         return true;
     }
 }
+
+public partial record PastPassword
+{
+    protected virtual bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Password = <hidden>, ReplacedAtMs = ").Append(ReplacedAtMs);
+        return true;
+    }
+}

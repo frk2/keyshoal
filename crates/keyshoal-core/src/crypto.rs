@@ -187,6 +187,9 @@ impl<'a> Reader<'a> {
     pub fn u32(&mut self, err: Error) -> Result<u32> {
         Ok(u32::from_be_bytes(self.array(err)?))
     }
+    pub fn u64(&mut self, err: Error) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.array(err)?))
+    }
     pub fn rest(&mut self) -> &'a [u8] {
         let out = &self.data[self.at..];
         self.at = self.data.len();

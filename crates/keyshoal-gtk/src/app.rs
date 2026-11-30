@@ -646,20 +646,10 @@ impl App {
                 action.set_state(&allowed.to_variant());
             }
         }
-        // Every login Chrome adds is shown, so none is added unseen.
-        let added = self.ks.take_chrome_notices();
-        match added.as_slice() {
-            [] => {}
-            [title] => self.toast(&format!("Chrome added “{title}”.")),
-            titles => self.toast(&format!(
-                "Chrome added {} logins: {}.",
-                titles.len(),
-                titles
-                    .iter()
-                    .map(|title| format!("“{title}”"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+        // Every login Chrome adds or changes is shown, so none goes unseen.
+        let notices = self.ks.take_chrome_notices();
+        if !notices.is_empty() {
+            self.toast(&notices.join(" "));
         }
         self.vault.show_status(&status, self.paused.get());
         if let Some(devices) = self.devices.borrow().as_ref() {
@@ -801,9 +791,9 @@ impl App {
                 Ok(()) => {
                     action.set_state(&allowed.to_variant());
                     app.toast(if allowed {
-                        "Chrome can add logins and remember sign-in forms."
+                        "Chrome can save logins and remember sign-in forms."
                     } else {
-                        "Chrome can no longer add logins or remember sign-in forms."
+                        "Chrome can no longer save logins or remember sign-in forms."
                     });
                 }
                 Err(e) => app.toast(&e.to_string()),

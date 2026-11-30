@@ -148,7 +148,9 @@ passphrase offline at Argon2id cost.
 
 ```
 catalogue plain = 0x01 ‖ (u16 len ‖ UTF-8) for title, origin, username
-password plain  = 0x01 ‖ UTF-8 password
+password plain  = 0x01 ‖ UTF-8 password                                   (no history)
+                | 0x02 ‖ u16 len ‖ UTF-8 password ‖ u8 count (1–5)
+                       ‖ (u64 replaced_at_ms ‖ u16 len ‖ UTF-8 password)*  (with history)
 catalogue box   = Seal(K_catalogue, L("record/catalogue") ‖ vault ID ‖ record ID, catalogue plain)
 password box    = Seal(K_password,  L("record/password")  ‖ vault ID ‖ record ID, password plain)
 ```
@@ -161,8 +163,17 @@ password box    = Seal(K_password,  L("record/password")  ‖ vault ID ‖ recor
   dropped, and a non-ASCII host becomes punycode.
 - Each box is at most 16 KiB. A decrypted catalogue must already be in this
   canonical form.
-- Listing, merging and sync never open a password box. Only an explicit reveal
-  or fill opens one.
+- Listing, merging and sync never open a password box. Only an explicit reveal,
+  fill, history read or edit opens one.
+- **Password history.** A login keeps the last 5 passwords it replaced,
+  newest first, each with the time it was replaced (0 when unknown).
+  When an edit changes the password, the old one goes first and the oldest
+  falls off. A password equal to the new one, or to one already kept, is left
+  out, so going back to an old password moves it out of the history. An edit
+  that keeps the password keeps the history. If the box would pass 16 KiB,
+  the oldest entries are dropped until it fits. A login with no history
+  uses `0x01`, so its box is the same as before history existed. History
+  travels inside the version, so it syncs and survives rotation.
 - A record whose catalogue box does not open is listed as "Damaged login",
   with an empty origin, so it can be deleted and never fills. Rotation skips
   a version that does not open.
@@ -257,7 +268,8 @@ every current login into the new vault. Each side of an unresolved conflict
 becomes its own login, with " (version N)" added to its title, cut to fit 128
 characters. The 4096-login limit does not apply to these saves, so splitting
 conflicts can never block rotation; the event and storage limits still do.
-History and deletions are not carried over. The device writes
+Each login's password history and form memory come with it; the journal's
+older versions and deletions are not carried over. The device writes
 the new key file and store (see Files) and shows the new kit. Other devices
 keep the old vault. Their packets no longer authenticate with the new vault,
 so they must delete their vault and join with a new setup code.
@@ -320,8 +332,12 @@ event ID = SHA256(event)
   parent. More than one login head is a conflict.
 - An edit or deletion needs exactly one head that is not a deletion, and
   names it. Resolving a conflict names every head and copies the chosen
-  head's boxes (empty boxes when the deletion is chosen). Two devices that
-  delete the same version make byte-identical events.
+  head's catalogue box (empty boxes when the deletion is chosen). The apps
+  seal its password box again: the other versions' passwords, replaced at
+  the time of the resolution, go first in its history, then all the
+  versions' histories by replacement time, newest first, under the history
+  rules. If a box does not open, the chosen box is copied as it is. Two
+  devices that delete the same version make byte-identical events.
 - A login whose only head is a deletion is hidden. When a deletion competes
   with an edit, the list shows the edit as a conflict.
 - A conflict's **stamp** is the hex `SHA256(head IDs, ascending, concatenated)`.
@@ -473,13 +489,16 @@ requests. Every request has an `action` and an `origin`, which must start with
 | `list` | the logins to choose from | `{entries: [{id, title, username}], canAdd}`: up to 100, conflicted logins left out; `canAdd` is the Chrome writes setting |
 | `fill` | one login, with `id` | `{username, password, form}`; `form` is its form memory or `null` |
 | `create` | a new login: `title`, `username`, optional `password` and `form` (a sign-in step) | `{id, title, username, password}` |
+| `update` | a new password for login `id`: optional `password` | `{id, title, username, password, previous}`, or `{id, unchanged: true}` |
 | `learn` | the form memory of login `id`: `form` is one step | `{ok: true}` |
 
 - A login in conflict is never filled. When every login of the origin is in
   conflict, `list` and `fill` answer
   `{"error":"Resolve this login’s conflict in Keyshoal before filling it."}`.
-- **The browser can only add.** `create` makes a new login and `learn`
-  writes a login's form memory. No request changes or deletes a login.
+- **The browser never deletes.** `create` makes a new login, `update`
+  changes a login's password (keeping the old one in its history), and
+  `learn` writes a login's form memory. No request deletes a login or
+  changes its title, username or website.
 - `create` without a password generates one with the password generator
   (28 characters) and saves the login before it answers, so the page gets the
   password only once the vault holds it. With a password, it saves that one
@@ -487,14 +506,22 @@ requests. Every request has an `action` and an `origin`, which must start with
   `create` for an origin that already has a login with the same username is
   refused. The step in `form`, if any, becomes the new login's `signin`
   memory.
+- `update` without a password generates one (a change-password page); with
+  one, it saves that one (a new password typed on a sign-in form). The
+  login must be one of the origin's logins that can fill. A password equal
+  to the current one writes nothing and answers `unchanged`. The answer's
+  `previous` is the replaced password, for the page's current-password
+  field.
 - `learn` puts the step in `signin` when it has a password field and in
   `identifier` otherwise, keeping the other step. The login must be one of
   the origin's logins that can fill. A value equal to the current form memory
   writes nothing.
 - Writes are refused while the Chrome writes setting is off. Each checked
-  `create`, and each `learn` that would change the form memory, counts toward
-  a limit of 10 and 30 in 10 minutes; past it, writes are refused. The
-  running app keeps the count in memory.
+  `create`, each `update` that changes a password, and each `learn` that
+  would change the form memory counts toward a limit of 10, 10 and 30 in 10
+  minutes; `update` also has a limit of 3 per login, so a loop cannot push
+  every earlier password out of the history. Past a limit, writes are
+  refused. The running app keeps the counts in memory.
 - Unknown keys in a form, a value of the wrong type or a value over 256 bytes
   reject the request.
 - While locked, the answer is
@@ -502,7 +529,8 @@ requests. Every request has an `action` and an `origin`, which must start with
   request gets `{"error":"Keyshoal rejected the request."}`, and an unknown
   action gets `{"error":"No login for this site."}`. Other refusals and
   failed saves come back as `{"error":"…"}` with a message the popup shows.
-- The app shows every login Chrome adds (`take_chrome_notices` in the FFI).
+- The app shows every login Chrome adds or changes (`take_chrome_notices` in
+  the FFI).
 
 ### What the extension does with the answers
 
@@ -536,7 +564,14 @@ on that origin.
   fields. It never submits a sign-up form.
 - **Typed login.** When the origin has no login with that username and the
   sign-in form holds a typed password, the popup offers *Save to Keyshoal*
-  (`create` with the password and the step).
+  (`create` with the password and the step). When it has one, the popup
+  offers *Update “title” with the typed password* (`update` with the
+  password).
+- **Change-password form.** One form with exactly one other password field
+  (the current password) and one or two `new-password` fields. The popup
+  offers *Change password of “title”* for each login of the origin, sends
+  `update` without a password, then fills the current password with
+  `previous` and both new fields. It never submits.
 - **Badge.** On each finished load and tab switch, the background worker asks
   `known` for the active tab's HTTPS origin and shows the count on the
   toolbar icon. It keeps nothing.

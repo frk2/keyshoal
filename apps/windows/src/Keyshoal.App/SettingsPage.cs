@@ -47,7 +47,7 @@ internal sealed class SettingsPage
                 Ui.Button("Lock now", (_, _) => app.Lock(), id: "LockNow")),
             Section("Chrome",
                 bridge,
-                Ui.Text("Let Chrome add logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form. Chrome also saves a login you typed, and remembers each sign-in form so it can submit it. Chrome never changes or deletes a login. This setting syncs to your other devices."),
+                Ui.Text("Let Chrome save logins: on a sign-up page Keyshoal makes the password, saves the login, then fills the form; on a change-password page it makes and saves the new password. Chrome also saves a login or a new password you typed, and remembers each sign-in form so it can submit it. Every replaced password stays in the login's Previous passwords (the last 5). Chrome never deletes a login. This setting syncs to your other devices."),
                 chromeWrites,
                 chromeMessage),
             Section("About",
@@ -57,8 +57,8 @@ internal sealed class SettingsPage
         page.HorizontalAlignment = HorizontalAlignment.Left;
         Root = new ScrollViewer { Content = page.Margin(32, 24, 32, 32), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         AutomationProperties.SetAutomationId(chromeWrites, "ChromeWrites");
-        AutomationProperties.SetName(chromeWrites, "Let Chrome add logins");
-        chromeWrites.Header = "Let Chrome add logins";
+        AutomationProperties.SetName(chromeWrites, "Let Chrome save logins");
+        chromeWrites.Header = "Let Chrome save logins";
         chromeWrites.Toggled += (_, _) =>
         {
             if (showingChromeWrites)

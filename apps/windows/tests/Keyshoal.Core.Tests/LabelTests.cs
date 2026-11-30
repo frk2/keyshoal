@@ -23,10 +23,10 @@ public sealed class LabelTests
     [Fact]
     public void ChromeTexts()
     {
-        Assert.Equal("Chrome added “New account”.", Labels.ChromeAdded(["New account"]));
-        Assert.Equal("Chrome added 2 logins: “A”, “B”.", Labels.ChromeAdded(["A", "B"]));
-        Assert.Equal("Chrome can add logins and remember sign-in forms.", Labels.ChromeWrites(true));
-        Assert.Equal("Chrome can no longer add logins or remember sign-in forms.", Labels.ChromeWrites(false));
+        Assert.Equal("Chrome can save logins and remember sign-in forms.", Labels.ChromeWrites(true));
+        Assert.Equal("Chrome can no longer save logins or remember sign-in forms.", Labels.ChromeWrites(false));
+        Assert.Equal("Replaced earlier", Labels.Replaced(0));
+        Assert.StartsWith("Replaced ", Labels.Replaced(1_700_000_000_000));
     }
 
     [Fact]

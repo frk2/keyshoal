@@ -67,6 +67,12 @@ function fixtureHtml(url) {
           setTimeout(() => { document.getElementById('first').hidden = true; document.getElementById('second').hidden = false; }, 300);
         });
       </script>`);
+    case '/change-password': return fixturePage('Keyshoal Chrome fixture', 'Change your password. Keyshoal makes the new one and keeps the old one in its history.',
+      `<form method="post" action="/password-changed">
+      <label>Current password<input name="current" autocomplete="current-password" type="password"></label>
+      <label>New password<input name="next" autocomplete="new-password" type="password"></label>
+      <label>Confirm new password<input name="confirm" autocomplete="new-password" type="password"></label>
+      <button type="submit">Change password</button></form>`);
     case '/signup': return fixturePage('Keyshoal Chrome fixture', 'Create an account. Keyshoal generates the password, saves it, then fills it here.',
       `<form method="post" action="/signup-done">
       <label>Email<input name="email" autocomplete="email" type="email"></label>
@@ -264,7 +270,8 @@ export async function openChrome({ folder, env, packagedChrome, cdp = false }) {
  * The flows that add to the vault, remember forms and submit, on the fixture's
  * second origin (`other`, which has no login yet). `desktop` drives the app:
  * `titles()` lists its logins, `notice(text)` waits for its notice of a
- * login Chrome added, `chromeWrites(on)` flips "Let Chrome add logins".
+ * login Chrome added or changed, `history(title, count)` reveals a login's
+ * previous passwords, `chromeWrites(on)` flips "Let Chrome save logins".
  * `prefix` names the screenshots.
  */
 export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' }) {
@@ -360,7 +367,48 @@ export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' })
   await popup.close();
   console.log('ok - on a sign-up form Keyshoal generates a password, saves it in the vault, fills both fields and does not submit');
 
-  // 6. No duplicate login, and the setting turns browser writes off.
+  // 6. A new password typed on the sign-in form updates the login; the old
+  // one is kept in its history.
+  const CHANGED = 'Typed-password-changed-2';
+  await page.goto(other + '/');
+  await page.getByLabel('Username').fill('typed-user');
+  await page.getByLabel('Password').fill(CHANGED);
+  popup = await action(null, 'Choose a login, or update it with the password you typed.');
+  await popup.screenshot(prefix + '21-update-typed-offer');
+  await popup.click('#changes .change');
+  await popup.waitStatus('Updated “Typed login”.');
+  await popup.close();
+  await desktop.notice('Chrome changed the password of “Typed login”.');
+  assert.deepEqual(await desktop.history('Typed login', 1), [TYPED]);
+  const signedIn = submissions.length;
+  popup = await action(other + '/', 'Choose a login.');
+  await popup.signIn('Typed login');
+  await popup.waitStatus('Signed in with “Typed login”.');
+  await posted(signedIn + 1);
+  assert.deepEqual(submissions.at(-1).form, { login: 'typed-user', pass: CHANGED });
+  await popup.close();
+  console.log('ok - a new password typed on a sign-in form updates the saved login, and the old one is in its history');
+
+  // 7. A change-password page: Keyshoal makes the new password, saves it,
+  // fills the old and new fields, and does not submit.
+  popup = await action(other + '/change-password', 'This page changes a password.');
+  await popup.screenshot(prefix + '22-change-password-offer');
+  await popup.evaluate(`[...document.querySelectorAll('#changes .change')].find(b => b.textContent.includes('Typed login')).click()`);
+  await popup.waitStatus('Saved a new password for “Typed login” and filled the form.');
+  await popup.screenshot(prefix + '23-change-password-filled');
+  await popup.close();
+  assert.equal(await page.getByLabel('Current password').inputValue(), CHANGED);
+  const fresh = await page.getByLabel('New password', { exact: true }).inputValue();
+  assert.equal(fresh.length, 28);
+  assert.equal(await page.getByLabel('Confirm new password').inputValue(), fresh);
+  await delay(500);
+  assert.equal(submissions.length, signedIn + 1, 'A change-password form was submitted.');
+  await shot('24-change-password-filled-masked');
+  await desktop.notice('Chrome changed the password of “Typed login”.');
+  assert.deepEqual(await desktop.history('Typed login', 2), [CHANGED, TYPED]);
+  console.log('ok - on a change-password page Keyshoal saves a new password, fills the old and new fields, does not submit, and keeps the history');
+
+  // 8. No duplicate login, and the setting turns browser writes off.
   popup = await action(other + '/signup', 'This page has a sign-up form.');
   await popup.add('Again', 'new-user@example.test');
   await popup.waitStatus('Keyshoal already has a login with this username for this website.');
@@ -373,5 +421,5 @@ export async function chromeWriteFlows({ chrome, server, desktop, prefix = '' })
   await desktop.chromeWrites(true);
   popup = await action(other + '/signup', 'This page has a sign-up form.');
   await popup.close();
-  console.log('ok - a second login with the same username is refused, and "Let Chrome add logins" turns adding off and on');
+  console.log('ok - a second login with the same username is refused, and "Let Chrome save logins" turns saving off and on');
 }

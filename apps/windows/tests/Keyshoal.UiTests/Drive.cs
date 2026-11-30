@@ -128,6 +128,21 @@ internal static class Drive
             case "lock":
                 Lock(s);
                 return "";
+            case "history":
+                // The previous passwords of a login, revealed, newest first.
+                s.Nav("Logins");
+                s.SelectLogin(a[0]);
+                s.WaitText("DetailTitle", a[0]);
+                s.Find("RevealPrevious" + a[1]);
+                var past = new List<string>();
+                for (var n = 1; s.TryFind("RevealPrevious" + n) is { } toggle; n++)
+                {
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                    s.WaitUntil(() => s.Text("PreviousPassword" + n) != "••••••••••••", $"previous password {n}");
+                    past.Add(s.Text("PreviousPassword" + n));
+                    toggle.Patterns.Toggle.Pattern.Toggle();
+                }
+                return System.Text.Json.JsonSerializer.Serialize(past);
             case "titles":
                 s.Nav("Logins");
                 return System.Text.Json.JsonSerializer.Serialize(s.Logins());
@@ -144,7 +159,7 @@ internal static class Drive
                 {
                     toggle.Patterns.Toggle.Pattern.Toggle();
                 }
-                s.WaitText("ChromeWritesMessage", on ? "Chrome can add logins" : "Chrome can no longer add logins");
+                s.WaitText("ChromeWritesMessage", on ? "Chrome can save logins" : "Chrome can no longer save logins");
                 s.Nav("Logins");
                 return "";
             }

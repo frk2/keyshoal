@@ -512,7 +512,7 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
     let mut b = keyring::join(&mut rng, &a.setup_code(), PASS).unwrap();
     let kept = a
         .replica
-        .save(&mut rng, &fields("Kept login", "kept secret"), None)
+        .save(&mut rng, &fields("Kept login", "old kept secret"), None)
         .unwrap();
     let removed = a
         .replica
@@ -524,6 +524,9 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
         .unwrap();
     a.replica
         .put_form(&mut rng, &kept, T0, br#"{"identifier":null,"signin":null}"#)
+        .unwrap();
+    a.replica
+        .save(&mut rng, &fields("Kept login", "kept secret"), Some(&kept))
         .unwrap();
     sync(&mut b.replica, &mut a.replica, &mut rng);
     a.replica.delete(&removed).unwrap();
@@ -592,6 +595,13 @@ fn rotation_makes_a_new_vault_moves_logins_and_old_devices_must_rejoin() {
         fresh.replica.form(&kept_now.id).unwrap().as_slice(),
         br#"{"identifier":null,"signin":null}"#,
         "form memory moves with its login"
+    );
+    assert_eq!(
+        fresh.replica.history(&kept_now.id, None).unwrap()[0]
+            .password
+            .as_str(),
+        "old kept secret",
+        "password history moves with its login"
     );
     assert!(
         fresh

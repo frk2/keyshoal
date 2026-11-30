@@ -34,7 +34,7 @@ What the app does on Windows:
    ```
 
    This registers `chrome\keyshoal-chrome-host.exe` for that extension ID under your user's Chrome native messaging registry key. It does not need elevation. Run it with `-Uninstall` to remove the registration, and again with the current ID if you move the folder.
-3. Open and unlock Keyshoal, visit the HTTPS site, and open the Keyshoal popup or press **Alt+Shift+K**. Pick the login: it fills and signs in, or **Fill only** lets you review the fields first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. **Settings > Chrome > Let Chrome add logins** turns adding off.
+3. Open and unlock Keyshoal, visit the HTTPS site, and open the Keyshoal popup or press **Alt+Shift+K**. Pick the login: it fills and signs in, or **Fill only** lets you review the fields first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. On a change-password page, **Change password** saves a new password and fills the form; the login keeps its last 5 passwords under **Previous passwords**. **Settings > Chrome > Let Chrome save logins** turns this off.
 
 While Keyshoal runs it starts `keyshoal-chrome-host.exe --broker <pid>`, which owns a named pipe only your account can open, in your session only, and answers Chrome's requests with the core's `fill_answer`. Chrome starts the same program as the relay for each message; it checks that the pipe's owner runs as you in your session before it sends anything. Only one Keyshoal window per Windows session can own the Chrome pipe. The relay is a Rust program (`crates/keyshoal-chrome-host`) built with the C runtime linked in, so it needs no Visual C++ redistributable.
 

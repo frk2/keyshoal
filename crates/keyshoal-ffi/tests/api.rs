@@ -102,7 +102,7 @@ fn lifecycle_kit_logins_and_files() {
     let generated = app.reveal(created_id.clone(), None).unwrap();
     assert_eq!(generated.len(), 28);
     assert!(created.contains(&generated));
-    assert_eq!(app.take_chrome_notices(), ["New site"]);
+    assert_eq!(app.take_chrome_notices(), ["Chrome added “New site”."]);
     assert!(app.take_chrome_notices().is_empty());
     let learn = format!(
         r#"{{"action":"learn","origin":"https://new.example.test","id":"{created_id}","form":{{"password":{{"id":"pw","type":"password"}}}}}}"#

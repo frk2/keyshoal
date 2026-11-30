@@ -150,7 +150,8 @@ fn bridge_fills_only_the_exact_https_origin() {
 // --- Chrome writes: create and learn -----------------------------------------
 
 use keyshoal_core::fill::{
-    Answer, Budget, Form, MAX_CREATES, MAX_LEARNS, Written, answer, stored_form,
+    Answer, Budget, Form, MAX_CREATES, MAX_LEARNS, MAX_UPDATES_PER_LOGIN, Written, answer,
+    stored_form,
 };
 use serde_json::Value;
 
@@ -395,7 +396,7 @@ fn chrome_writes_are_capped_and_can_be_turned_off() {
         reply["error"]
             .as_str()
             .unwrap()
-            .starts_with("Chrome added several logins")
+            .starts_with("Chrome saved several logins")
     );
     // The window is ten minutes.
     let later = answer(
@@ -417,13 +418,13 @@ fn chrome_writes_are_capped_and_can_be_turned_off() {
         ask(&mut vault, &mut budget, request).0["error"]
             .as_str()
             .unwrap()
-            .starts_with("Chrome added several")
+            .starts_with("Chrome saved several")
     );
 
     vault.set_chrome_writes_allowed(&mut rng, false, 5).unwrap();
     assert!(!vault.chrome_writes_allowed());
     let mut fresh = Budget::default();
-    let off = "Adding logins from Chrome is turned off in Keyshoal’s settings.";
+    let off = "Saving logins from Chrome is turned off in Keyshoal’s settings.";
     assert_eq!(ask(&mut vault, &mut fresh, create(200)).0["error"], off);
     let learn = json!({"action": "learn", "origin": SITE, "id": id, "form": signin_step("off")});
     assert_eq!(ask(&mut vault, &mut fresh, learn).0["error"], off);
@@ -442,4 +443,120 @@ fn chrome_writes_are_capped_and_can_be_turned_off() {
     assert!(fill["password"].is_string());
     vault.set_chrome_writes_allowed(&mut rng, true, 6).unwrap();
     assert!(vault.chrome_writes_allowed());
+}
+
+#[test]
+fn update_changes_the_password_and_keeps_the_old_one_in_history() {
+    let mut vault = Replica::new(keys(35));
+    let mut rng = TestRandom::new(35);
+    let mut login = fields("Site", "first password");
+    login.origin = SITE.into();
+    let id = vault.save(&mut rng, &login, None).unwrap();
+    let mut budget = Budget::default();
+
+    // Generated, as on a change-password page.
+    let (reply, written) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "update", "origin": SITE, "id": id}),
+    );
+    assert_eq!(written, Some(Written::Password("Site".into())));
+    assert_eq!(
+        written.unwrap().notice().unwrap(),
+        "Chrome changed the password of “Site”."
+    );
+    assert_eq!(reply["previous"], "first password");
+    let generated = reply["password"].as_str().unwrap().to_owned();
+    assert_eq!(generated.len(), 28);
+    assert_eq!(vault.reveal(&id, None).unwrap().as_str(), generated);
+    let history = vault.history(&id, None).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].password.as_str(), "first password");
+    assert_eq!(history[0].replaced_at_ms, 1_000);
+    let entry = &vault.catalogue().unwrap()[0];
+    assert_eq!(
+        (
+            entry.title.as_str(),
+            entry.username.as_str(),
+            entry.origin.as_str()
+        ),
+        ("Site", "fixture", SITE)
+    );
+
+    // Typed on a sign-in form: the same password writes nothing.
+    let before = vault.journal().len();
+    let (reply, written) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "update", "origin": SITE, "id": id, "password": generated}),
+    );
+    assert_eq!(
+        (reply, written),
+        (json!({"id": id, "unchanged": true}), None)
+    );
+    assert_eq!(vault.journal().len(), before);
+    let (reply, _) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "update", "origin": SITE, "id": id, "password": "typed new"}),
+    );
+    assert_eq!(reply["previous"], generated);
+    let history: Vec<String> = vault
+        .history(&id, None)
+        .unwrap()
+        .iter()
+        .map(|p| p.password.to_string())
+        .collect();
+    assert_eq!(history, [generated.as_str(), "first password"]);
+
+    // At most three changes per login in ten minutes.
+    let (_, written) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "update", "origin": SITE, "id": id}),
+    );
+    assert!(written.is_some());
+    assert_eq!(MAX_UPDATES_PER_LOGIN, 3);
+    let (reply, written) = ask(
+        &mut vault,
+        &mut budget,
+        json!({"action": "update", "origin": SITE, "id": id}),
+    );
+    assert!(written.is_none());
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Chrome changed this password several times")
+    );
+    assert_eq!(vault.history(&id, None).unwrap().len(), 3);
+
+    // Another origin, an unknown login, a bad password and writes off are refused.
+    let mut fresh = Budget::default();
+    let other = json!({"action": "update", "origin": "https://other.example.test", "id": id});
+    assert_eq!(
+        ask(&mut vault, &mut fresh, other).0["error"],
+        "No login for this site."
+    );
+    let unknown = json!({"action": "update", "origin": SITE, "id": "0".repeat(32)});
+    assert_eq!(
+        ask(&mut vault, &mut fresh, unknown).0["error"],
+        "No login for this site."
+    );
+    let bad = json!({"action": "update", "origin": SITE, "id": id, "password": 5});
+    assert_eq!(
+        ask(&mut vault, &mut fresh, bad).0["error"],
+        "Keyshoal rejected the request."
+    );
+    let empty = json!({"action": "update", "origin": SITE, "id": id, "password": ""});
+    assert_eq!(
+        ask(&mut vault, &mut fresh, empty).0["error"],
+        "Enter a password of 1–1024 characters."
+    );
+    vault.set_chrome_writes_allowed(&mut rng, false, 5).unwrap();
+    let off = json!({"action": "update", "origin": SITE, "id": id});
+    assert_eq!(
+        ask(&mut vault, &mut fresh, off).0["error"],
+        "Saving logins from Chrome is turned off in Keyshoal’s settings."
+    );
 }

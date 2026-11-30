@@ -2,10 +2,11 @@
 //! `docs/spec.md` ("Chrome fill rules") sets them.
 //!
 //! Reads (`known`, `list`, `fill`) are answered from the open replica.
-//! Writes (`create`, `learn`) are checked here and come back as a
+//! Writes (`create`, `update`, `learn`) are checked here and come back as a
 //! [`PendingWrite`], which the app applies to a copy of its session and
-//! saves; the browser can add a login or a login's form memory, and never
-//! change or delete a login.
+//! saves. The browser can add a login, change a login's password (the old one
+//! goes into the login's history) and write a login's form memory. It never
+//! deletes a login.
 
 use std::collections::VecDeque;
 
@@ -48,6 +49,10 @@ const MAX_LIST: usize = 100;
 /// Most logins Chrome may add, and form memories it may write, per window.
 pub const MAX_CREATES: usize = 10;
 pub const MAX_LEARNS: usize = 30;
+/// Most password changes Chrome may make per window, in all and per login.
+/// Five changes would push every earlier password out of the history.
+pub const MAX_UPDATES: usize = 10;
+pub const MAX_UPDATES_PER_LOGIN: usize = 3;
 pub const WRITE_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Longest value of one form memory field, in bytes.
 pub const MAX_FORM_TEXT: usize = 256;
@@ -57,9 +62,10 @@ const REJECTED: &str = "Keyshoal rejected the request.";
 const NOT_HTTPS: &str = "Keyshoal can only fill an exact HTTPS origin.";
 const NO_LOGIN: &str = "No login for this site.";
 const CONFLICT: &str = "Resolve this login’s conflict in Keyshoal before filling it.";
-const WRITES_OFF: &str = "Adding logins from Chrome is turned off in Keyshoal’s settings.";
+const WRITES_OFF: &str = "Saving logins from Chrome is turned off in Keyshoal’s settings.";
 const DUPLICATE: &str = "Keyshoal already has a login with this username for this website.";
-const TOO_MANY: &str = "Chrome added several logins in the last few minutes. Wait a few minutes, or add this login in Keyshoal.";
+const TOO_MANY: &str = "Chrome saved several logins in the last few minutes. Wait a few minutes, or save this login in Keyshoal.";
+const TOO_MANY_CHANGES: &str = "Chrome changed this password several times in the last few minutes. Wait a few minutes, or change it in Keyshoal.";
 
 fn error(message: &str) -> Value {
     json!({ "error": message })
@@ -253,6 +259,11 @@ enum Action {
         id: String,
         step: Step,
     },
+    Update {
+        id: String,
+        /// `None`: Keyshoal generates one.
+        password: Option<Zeroizing<String>>,
+    },
 }
 
 struct Request {
@@ -296,6 +307,14 @@ fn parse(request: &Value) -> std::result::Result<Request, Value> {
             form: match request.get("form") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(Step::parse(value).map_err(|_| rejected())?),
+            },
+        },
+        Some("update") => Action::Update {
+            id: text(request, "id").ok_or_else(rejected)?,
+            password: match request.get("password") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(password)) => Some(Zeroizing::new(password.clone())),
+                Some(_) => return Err(rejected()),
             },
         },
         Some("learn") => Action::Learn {
@@ -344,6 +363,8 @@ pub fn answer_native_json(replica: Option<&Replica>, request: &str) -> String {
 pub struct Budget {
     creates: VecDeque<u64>,
     learns: VecDeque<u64>,
+    /// Each password change: when, and which login.
+    updates: VecDeque<(u64, String)>,
 }
 
 impl Budget {
@@ -360,6 +381,19 @@ impl Budget {
         times.push_back(now_ms);
         true
     }
+
+    fn take_update(&mut self, id: &str, now_ms: u64) -> std::result::Result<(), &'static str> {
+        let updates = &mut self.updates;
+        updates.retain(|(at, _)| now_ms.saturating_sub(*at) < WRITE_WINDOW_MS && *at <= now_ms);
+        if updates.iter().filter(|(_, login)| login == id).count() >= MAX_UPDATES_PER_LOGIN {
+            return Err(TOO_MANY_CHANGES);
+        }
+        if updates.len() >= MAX_UPDATES {
+            return Err(TOO_MANY);
+        }
+        updates.push_back((now_ms, id.to_owned()));
+        Ok(())
+    }
 }
 
 /// What [`answer`] decided.
@@ -370,7 +404,7 @@ pub enum Answer {
     Write(Box<PendingWrite>),
 }
 
-/// A checked `create` or `learn`.
+/// A checked `create`, `update` or `learn`.
 pub struct PendingWrite {
     origin: String,
     kind: WriteKind,
@@ -387,6 +421,10 @@ enum WriteKind {
         id: String,
         form: Box<Form>,
     },
+    Update {
+        id: String,
+        password: Option<Zeroizing<String>>,
+    },
 }
 
 /// What a write changed, for the app to tell the user.
@@ -394,8 +432,21 @@ enum WriteKind {
 pub enum Written {
     /// A new login, with its title.
     Login(String),
+    /// A login's new password, with the login's title.
+    Password(String),
     /// A login's form memory.
     Form,
+}
+
+impl Written {
+    /// What the app shows, so no login is added or changed unseen.
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            Self::Login(title) => Some(format!("Chrome added “{title}”.")),
+            Self::Password(title) => Some(format!("Chrome changed the password of “{title}”.")),
+            Self::Form => None,
+        }
+    }
 }
 
 /// Answers one request from the Chrome extension, with the rules in
@@ -482,6 +533,27 @@ fn decide(replica: &Replica, request: Request, budget: &mut Budget, now_ms: u64)
                 },
             })))
         }
+        Action::Update { id, password } => {
+            if !replica.chrome_writes_allowed() {
+                return reply(error(WRITES_OFF));
+            }
+            if !matching.iter().any(|item| item.id == id) {
+                return reply(error(NO_LOGIN));
+            }
+            if let Some(password) = &password {
+                let current = replica.reveal(&id, None)?;
+                if current.as_str() == password.as_str() {
+                    return reply(json!({ "id": id, "unchanged": true }));
+                }
+            }
+            if let Err(message) = budget.take_update(&id, now_ms) {
+                return reply(error(message));
+            }
+            Ok(Answer::Write(Box::new(PendingWrite {
+                origin: request.origin,
+                kind: WriteKind::Update { id, password },
+            })))
+        }
         Action::Learn { id, step } => {
             if !replica.chrome_writes_allowed() {
                 return reply(error(WRITES_OFF));
@@ -539,7 +611,7 @@ impl PendingWrite {
                     username: username.clone(),
                     password,
                 };
-                let id = replica.save(rng, &login, None)?;
+                let id = replica.save_at(rng, &login, None, now_ms)?;
                 if let Some(step) = form {
                     replica.put_form(
                         rng,
@@ -557,6 +629,30 @@ impl PendingWrite {
             WriteKind::Learn { id, form } => {
                 replica.put_form(rng, id, now_ms, &form.encode())?;
                 Ok((json!({ "ok": true }), Written::Form))
+            }
+            WriteKind::Update { id, password } => {
+                let entry = replica
+                    .catalogue()?
+                    .into_iter()
+                    .find(|item| &item.id == id && item.origin == self.origin && !item.conflict)
+                    .ok_or(crate::Error::NotFound)?;
+                let previous = replica.reveal(id, None)?;
+                let password = match password {
+                    Some(password) => password.clone(),
+                    None => password::generate(rng, DEFAULT_GENERATED)?,
+                };
+                let login = LoginFields {
+                    title: entry.title,
+                    origin: entry.origin,
+                    username: entry.username,
+                    password,
+                };
+                replica.save_at(rng, &login, Some(id), now_ms)?;
+                let reply = json!({
+                    "id": id, "title": login.title, "username": login.username,
+                    "password": login.password.as_str(), "previous": previous.as_str(),
+                });
+                Ok((reply, Written::Password(login.title.clone())))
             }
         }
     }
