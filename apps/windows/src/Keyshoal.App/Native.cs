@@ -78,34 +78,58 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     private static partial nint GetWindow(nint hwnd, uint command);
 
-    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)]
-    private static unsafe partial int GetClassName(nint hwnd, char* name, int max);
-
     [LibraryImport("user32.dll", EntryPoint = "PostMessageW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
 
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowVisible(nint hwnd);
+
     /// <summary>
-    /// Closes the Windows print dialog this window opened: the top-level
-    /// ApplicationFrameWindow that this window owns.
+    /// The windows of Windows' print dialog for this window: top-level windows
+    /// of other processes that <paramref name="owner"/> owns, directly or
+    /// through another owned window, and the visible top-level windows of the
+    /// given print dialog processes.
     /// </summary>
-    public static void CloseOwnedPrintDialogs(nint owner)
+    public static List<nint> PrintDialogWindows(nint owner, IReadOnlySet<uint> dialogProcesses)
     {
+        var self = (uint)Environment.ProcessId;
+        var found = new List<nint>();
         EnumWindows((hwnd, _) =>
         {
-            if (GetWindow(hwnd, 4 /* GW_OWNER */) == owner && ClassName(hwnd) == "ApplicationFrameWindow")
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid != self && (OwnedBy(hwnd, owner) || dialogProcesses.Contains(pid) && IsWindowVisible(hwnd)))
             {
-                PostMessage(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
+                found.Add(hwnd);
             }
             return true;
         }, 0);
+        return found;
     }
 
-    private static unsafe string ClassName(nint hwnd)
+    private static bool OwnedBy(nint hwnd, nint owner)
     {
-        var buffer = stackalloc char[256];
-        var length = GetClassName(hwnd, buffer, 256);
-        return new string(buffer, 0, Math.Max(length, 0));
+        var current = GetWindow(hwnd, 4 /* GW_OWNER */);
+        for (var depth = 0; current != 0 && depth < 8; depth++)
+        {
+            if (current == owner)
+            {
+                return true;
+            }
+            current = GetWindow(current, 4 /* GW_OWNER */);
+        }
+        return false;
+    }
+
+    /// <summary>Asks a window to close, as its title bar's close button does.</summary>
+    public static void Close(nint hwnd)
+    {
+        PostMessage(hwnd, 0x0112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
+        PostMessage(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
     }
 
     /// <summary>Replaces the window procedure; returns the previous one for <see cref="CallPrevious"/>.</summary>

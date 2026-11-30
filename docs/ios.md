@@ -120,4 +120,12 @@ switching apps does not lock by default, then enables background locking and
 checks that a lock closes the kit's share sheet. It finishes by deleting
 the vault. Screenshots go to the `keyshoal-ios-evidence` artifact; the kit
 appears only with its key hidden, typed text is filtered from the log, and
-Maestro's debug output is not kept.
+Maestro's debug output is not kept. On a failure the log ends with the failed
+command's type and error message (withheld for commands that type or copy
+text) and the exception types in Maestro's own log.
+
+The job starts booting the simulator (`mobile/tests/ios/boot-simulator.sh`)
+before it builds anything: a hosted runner's simulator spends 2 to 7 minutes
+on its first-boot data migration, and the build covers that time. When the
+flow fails before the app launched (the XCTest driver did not start, or the
+launch failed), it runs once more.
