@@ -4,7 +4,7 @@ Keyshoal for Windows (`apps/windows`) is a native app, C# and WinUI 3 on the Rus
 
 ## Keyshoal for Windows (WinUI 3)
 
-A portable, unsigned ZIP from the pull request's **Build and verify** run (job `windows-winui`, artifact `keyshoal-winui-x64`). It holds `Keyshoal.exe` with the .NET 10 runtime and the Windows App SDK (self-contained and unpackaged, so nothing to install), `keyshoal_ffi.dll` (the Rust core), and the `chrome` folder with the extension, `keyshoal-chrome-host.exe` and `install-chrome-host.ps1`. MSIX packaging comes later.
+A portable, unsigned ZIP from the pull request's **Build and verify** run (job `windows-winui`, artifact `keyshoal-winui-x64`). It holds `Keyshoal.exe` with the .NET 10 runtime and the Windows App SDK (self-contained and unpackaged, so nothing to install), `keyshoal_ffi.dll` (the Rust core), and the `chrome` folder with the extension, `keyshoal-chrome-host.exe` and its host manifest `com.keyshoal.desktop.json`. MSIX packaging comes later.
 
 1. Check the ZIP against `SHA256SUMS` with `Get-FileHash`, extract it to a folder in your own profile (such as `%LOCALAPPDATA%\Programs\Keyshoal` or Documents), and run `Keyshoal.exe` as your normal account. The app is not signed yet, so anyone who can write its folder could replace it. Keyshoal shows a warning when an account other than you, Administrators, SYSTEM or TrustedInstaller can change its folder or program files, for example after extracting to `C:\Keyshoal`. It needs Windows 10 2004 (build 19041) or later; the Mica backdrop needs Windows 11.
 2. The vault lives in `%LOCALAPPDATA%\Keyshoal` as `keyshoal-v3.vault` and `keyshoal-v3.keys`. Keyshoal creates the folder owned by you with a protected ACL that grants only you and SYSTEM, the rules that `keyshoal-chrome-host.exe --private-directory` and `--check-vault` and `tests/check-windows-vault-acl.ps1` enforce ([spec.md](spec.md#chrome-native-messaging-relay)). It refuses to open a folder that inherits permissions or grants anyone else, and a vault file that grants anyone but you and SYSTEM, and it checks the files again before each unlock. It never changes an existing folder's ACL.
@@ -26,15 +26,13 @@ What the app does on Windows:
 
 ## Connect Chrome
 
-1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the extracted `chrome\extension` folder. Copy the exact extension ID displayed there.
-2. In PowerShell, from the extracted app folder, run:
+Each time it starts, Keyshoal registers its relay with Chrome for your account: it points `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.keyshoal.desktop` at `chrome\com.keyshoal.desktop.json` in its own folder (`Keyshoal.Core/ChromeSetup.cs`). That host manifest names `keyshoal-chrome-host.exe` relative to its folder and allows only the extension's fixed ID, `ikoicllklhklhofambnhoemholobnobc`, which the public key (`"key"`) in the extension's manifest sets. It needs no elevation, and after you move the folder the next start points Chrome at the new place. **Settings → Chrome** shows the registration, whether Chrome has reached Keyshoal since it started (with the time of the last request), and until then the one step left:
 
-   ```powershell
-   .\chrome\install-chrome-host.ps1 -ExtensionId YOUR_EXTENSION_ID
-   ```
+1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the extracted `chrome\extension` folder (**Open extension folder** and **Copy folder path** in Settings help). Do this once per Chrome profile.
+2. Open and unlock Keyshoal.
+3. Visit the HTTPS site, and open the Keyshoal popup or press **Alt+Shift+K**. Pick the login: it fills and signs in, or **Fill only** lets you review the fields first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. On a change-password page, **Change password** saves a new password and fills the form; the login keeps its last 5 passwords under **Previous passwords**. **Settings > Chrome > Let Chrome save logins** turns this off.
 
-   This registers `chrome\keyshoal-chrome-host.exe` for that extension ID under your user's Chrome native messaging registry key. It does not need elevation. Run it with `-Uninstall` to remove the registration, and again with the current ID if you move the folder.
-3. Open and unlock Keyshoal, visit the HTTPS site, and open the Keyshoal popup or press **Alt+Shift+K**. Pick the login: it fills and signs in, or **Fill only** lets you review the fields first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. On a change-password page, **Change password** saves a new password and fills the form; the login keeps its last 5 passwords under **Previous passwords**. **Settings > Chrome > Let Chrome save logins** turns this off.
+To remove the registration, for example before deleting the folder, run `reg delete HKCU\Software\Google\Chrome\NativeMessagingHosts\com.keyshoal.desktop /f`. A registration left behind does no harm: Chrome reports the helper as missing.
 
 While Keyshoal runs it starts `keyshoal-chrome-host.exe --broker <pid>`, which owns a named pipe only your account can open, in your session only, and answers Chrome's requests with the core's `fill_answer`. Chrome starts the same program as the relay for each message; it checks that the pipe's owner runs as you in your session before it sends anything. Only one Keyshoal window per Windows session can own the Chrome pipe. The relay is a Rust program (`crates/keyshoal-chrome-host`) built with the C runtime linked in, so it needs no Visual C++ redistributable.
 

@@ -41,6 +41,7 @@ fn menu() -> gio::Menu {
     sync.append(Some("Pause sync"), Some("win.pause-sync"));
     menu.append_section(None, &sync);
     let chrome = gio::Menu::new();
+    chrome.append(Some("Chrome…"), Some("win.chrome"));
     chrome.append(Some("Let Chrome save logins"), Some("win.chrome-writes"));
     menu.append_section(None, &chrome);
     let keys = gio::Menu::new();

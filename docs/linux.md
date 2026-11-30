@@ -11,24 +11,27 @@ sha256sum --check --ignore-missing SHA256SUMS
 sudo apt install ./keyshoal_0.3.0_amd64.deb
 ```
 
-Open **Keyshoal** from the app menu or run `keyshoal`. To uninstall, run `sudo apt remove keyshoal`. Your vault stays.
+Open **Keyshoal** from the app grid or run `keyshoal`. To pin it, right-click
+its icon in the Ubuntu dock and choose **Pin to Dock** (or **Add to Favorites**
+on older versions). To uninstall, run `sudo apt remove keyshoal`. Your vault stays.
 
 ### What the package installs
 
 - `/usr/bin/keyshoal`, the app.
 - `/usr/share/applications/app.keyshoal.Vault.desktop` and its icons under `/usr/share/icons/hicolor`. The app ID is `app.keyshoal.Vault`.
-- `/usr/lib/keyshoal/chrome/`: the Chrome extension, the native-messaging relay `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`, a small Rust program; its protocol is in [spec.md](spec.md#chrome-native-messaging-relay)), and `install-chrome-host.sh`.
+- `/usr/lib/keyshoal/chrome/`: the Chrome extension and the native-messaging relay `keyshoal-chrome-host` (`crates/keyshoal-chrome-host`, a small Rust program; its protocol is in [spec.md](spec.md#chrome-native-messaging-relay)).
+- `com.keyshoal.desktop.json` in `/etc/opt/chrome/native-messaging-hosts`, `/etc/chromium/native-messaging-hosts` and `/etc/opt/chrome_for_testing/native-messaging-hosts`: the relay registered for the extension's fixed ID with Google Chrome, Chromium and Chrome for Testing, for every user and Chrome profile. They are ordinary package files, not conffiles, so `apt remove` deletes them.
 
 The package depends on `librsvg2-common`, gdk-pixbuf's SVG loader. GTK 4 only recommends it, and without it GTK 4.14 draws the app's SVG icon as a missing-image placeholder.
 
-Every file is owned by root and is not writable by users, and there are no setuid files.
+Every file is owned by root and is not writable by users, and there are no setuid files. The package has no conffiles.
 
 ### Upgrades from the Electron app
 
 Keyshoal on Linux used to be an Electron app on a JavaScript core, installed in `/opt/keyshoal` with the AppArmor profile `/etc/apparmor.d/keyshoal`. It is removed, and it came in two packages. Installing this package over either one:
 
 - removes `/opt/keyshoal`, including the old Chrome extension folder, and unloads the AppArmor profile;
-- prints how to move Chrome over. In `chrome://extensions`, remove the old Keyshoal extension, choose **Load unpacked** with `/usr/lib/keyshoal/chrome/extension`, then run `/usr/lib/keyshoal/chrome/install-chrome-host.sh NEW_EXTENSION_ID`.
+- prints how to move Chrome over. In `chrome://extensions`, remove the old Keyshoal extension and choose **Load unpacked** with `/usr/lib/keyshoal/chrome/extension`. The package registers the relay itself.
 
 What happens to the profile file depends on the old package:
 
@@ -63,9 +66,16 @@ Copies from Keyshoal carry the `x-kde-passwordManagerHint: secret` type, which a
 
 ### Chrome extension
 
-1. In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select `/usr/lib/keyshoal/chrome/extension`.
-2. Copy the extension ID and run `/usr/lib/keyshoal/chrome/install-chrome-host.sh YOUR_EXTENSION_ID`. The optional second argument is `chromium` or `google-chrome-for-testing`, and the third is a custom absolute `--user-data-dir`.
-3. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login: it fills and signs in, or **Fill only** lets you review the form first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. On a change-password page, **Change password** saves a new password and fills the form; the login keeps its last 5 passwords under **Previous passwords**. **Let Chrome save logins** in the main menu turns this off.
+The extension's manifest holds a public key (`"key"`), so its ID is `ikoicllklhklhofambnhoemholobnobc` wherever it is loaded from. The package registers the relay for that ID in Chrome's system-wide folders (see [What the package installs](#what-the-package-installs)); Chrome reads them for every user and profile, also with a custom `--user-data-dir`. What is left is loading the extension, and **Chrome…** in the main menu walks you through it:
+
+1. In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select `/usr/lib/keyshoal/chrome/extension` (**Copy folder path** in the Chrome dialog copies it). Do this once per Chrome profile.
+2. Open and unlock Keyshoal. On the exact HTTPS site, open the extension or press **Alt+Shift+K** and choose the login: it fills and signs in, or **Fill only** lets you review the form first. On a sign-up page, **Create, save and fill** generates and saves a new login, then fills the form. On a change-password page, **Change password** saves a new password and fills the form; the login keeps its last 5 passwords under **Previous passwords**. **Let Chrome save logins** in the main menu turns this off.
+
+The Chrome dialog shows whether the package's registration is in place (**Keyshoal helper**: installed for Google Chrome and Chromium) and whether Chrome has reached Keyshoal since it started (**Extension**: connected, with the time of the last request). The app cannot see Chrome's extension list, so "connected" means a request arrived. Once one has, the steps are hidden.
+
+**Upgrading from a build with `install-chrome-host.sh`.** That script wrote a per-user registration, such as `~/.config/google-chrome/NativeMessagingHosts/com.keyshoal.desktop.json`, for the extension's old path-based ID. Chrome reads a per-user registration before the system-wide one, so it would keep Chrome out. Keyshoal removes it when it starts, but only when it is a small regular file of yours for `com.keyshoal.desktop` that names the packaged relay (`/usr/lib/keyshoal/chrome/keyshoal-chrome-host`, or the Electron app's `/opt/keyshoal/...`); a registration for any other relay, such as your own build, stays. In `chrome://extensions`, remove the old Keyshoal extension and load it again: its ID changed.
+
+For development, register your own relay per user: write a host manifest naming `target/debug/keyshoal-chrome-host` and `chrome-extension://ikoicllklhklhofambnhoemholobnobc/` to `~/.config/google-chrome/NativeMessagingHosts/com.keyshoal.desktop.json` (`tests/gtk/chrome_smoke.mjs` does the same in its test profile).
 
 For each message, Chrome starts the relay, which passes it to the app's socket and the reply back; the app answers with the Rust core's fill rules. Without the app, the relay answers that Keyshoal is not running. The relay connects only when the socket's folder is private to you and the app on the other end runs as you.
 
@@ -80,6 +90,25 @@ cargo test -p keyshoal-chrome-host            # the Chrome relay: framing, limit
 scripts/package-gtk-deb.sh dist               # build dist/keyshoal_VERSION_ARCH.deb
 node tests/gtk/deb_check.mjs dist/keyshoal_*_amd64.deb
 ```
+
+To add a development build to the Ubuntu app grid and dock without sudo, install
+`desktop-file-utils` if needed, then register the launcher once:
+
+```sh
+cargo build -p keyshoal-gtk
+scripts/install-gtk-launcher.sh
+# Or, if you use a wrapper that launches an unpacked CI build:
+scripts/install-gtk-launcher.sh ~/.local/bin/keyshoal-dev
+```
+
+The script installs the packaged icons and uses the same desktop ID as the
+installed app. That keeps the app-grid entry, running windows (including
+`cargo run -p keyshoal-gtk`), and any pin together, without a second dock icon.
+If you had a separate `keyshoal-dev.desktop` launcher, remove it to avoid a
+duplicate app-grid entry. Rebuilding from source or updating the wrapper's
+build doesn't require reinstalling the launcher. To go back to launching the
+`.deb` from the app grid, remove
+`${XDG_DATA_HOME:-$HOME/.local/share}/applications/app.keyshoal.Vault.desktop`.
 
 The UI tests drive the real app through AT-SPI, the accessibility API, each app on its own Xvfb display inside a private D-Bus session. They need `xvfb`, `at-spi2-core`, `python3-gi`, `gir1.2-atspi-2.0`, `gir1.2-gtk-4.0`, `ffmpeg` and `poppler-utils`; the Chrome test also needs `npm ci` and `npm exec -- playwright install chromium`. Without `KEYSHOAL_TEST_CHROME_DIR` (the installed `/usr/lib/keyshoal/chrome`), it uses `extension/` and builds the relay with cargo.
 

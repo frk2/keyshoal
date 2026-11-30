@@ -7,17 +7,21 @@
 // Run under a private D-Bus session:
 //   dbus-run-session -- node tests/gtk/chrome_smoke.mjs
 // KEYSHOAL_TEST_BINARY: the app (default target/debug/keyshoal).
-// KEYSHOAL_TEST_CHROME_DIR: the packaged chrome folder (extension, relay and
-//   installer), such as /usr/lib/keyshoal/chrome. Without it the test uses
-//   extension/ and builds the relay with cargo
-//   (target/debug/keyshoal-chrome-host).
+// KEYSHOAL_TEST_CHROME_DIR: the installed package's chrome folder
+//   (/usr/lib/keyshoal/chrome). The test then registers nothing: Chrome must
+//   find the relay through the host manifest the package put in
+//   /etc/opt/chrome_for_testing (Playwright's Chromium is Chrome for Testing).
+//   Without it the test uses extension/, builds the relay with cargo
+//   (target/debug/keyshoal-chrome-host) and registers it in the test profile,
+//   as a developer would.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { extensionId, hostManifest } from '../chrome-extension.mjs';
 import { chromeWriteFlows, fixtureServer, openChrome } from '../chrome-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -59,17 +63,29 @@ try {
   await start('peer', { KEYSHOAL_IDLE_LOCK_SECONDS: '0' });
   server = await fixtureServer(folder);
   const { origin, port } = server;
-  if (!packaged) execFileSync('cargo', ['build', '--locked', '-p', 'keyshoal-chrome-host'], { cwd: repo, stdio: 'inherit' });
+  if (packaged) {
+    // What the package installed: nothing is registered by hand.
+    const id = extensionId(path.join(packaged, 'extension'));
+    const installed = JSON.parse(readFileSync('/etc/opt/chrome_for_testing/native-messaging-hosts/com.keyshoal.desktop.json', 'utf8'));
+    assert.deepEqual(installed, hostManifest(path.join(packaged, 'keyshoal-chrome-host'), id));
+    for (const dir of ['/etc/opt/chrome', '/etc/chromium']) {
+      assert.deepEqual(JSON.parse(readFileSync(dir + '/native-messaging-hosts/com.keyshoal.desktop.json', 'utf8')), installed, dir);
+    }
+    assert.ok(!existsSync(path.join(folder, 'browser', 'NativeMessagingHosts')));
+  } else {
+    // A developer's checkout: the relay from cargo, registered in the profile by openChrome.
+    execFileSync('cargo', ['build', '--locked', '-p', 'keyshoal-chrome-host'], { cwd: repo, stdio: 'inherit' });
+  }
   await flow('run', 'create_vault');
   await flow('run', 'set_paused', true);
   await flow('run', 'add_login', 'Demo login', origin, 'demo-login');
   const password = 'Fixture-password-1';
 
   chrome = await openChrome({
-    folder, packagedChrome: packaged, cdp: true,
+    folder, packagedChrome: packaged, cdp: true, register: !packaged,
     env: { ...process.env, DISPLAY: run.display, XDG_RUNTIME_DIR: run.runtime }
   });
-  const { page, action } = chrome;
+  const { page, inspect, action } = chrome;
   const shot = async name => {
     if (evidence) await page.screenshot({ path: path.join(evidence, name) });
   };
@@ -86,6 +102,19 @@ try {
   assert.equal(await page.getByLabel('Password').getAttribute('type'), 'password');
   await shot('chrome-03-filled-form-masked.png');
   console.log('ok - the GTK app fills an exact HTTPS origin through the Rust relay; Fill only does not submit');
+  // The Chrome dialog now says Chrome connected, and the setup steps are gone.
+  await app('run', 'menu', 'Chrome…');
+  await find('run', 'label', undefined, 'Connected · last request at');
+  if (packaged) await find('run', 'label', 'Installed for Google Chrome and Chromium');
+  await app('run', 'gone', 'label', 'Add the extension');
+  // Chrome shares the app's display: move it aside for the screenshot.
+  const { windowId, bounds } = await inspect.send('Browser.getWindowForTarget');
+  await inspect.send('Browser.setWindowBounds', { windowId, bounds: { left: 4000, top: 0 } });
+  await app('run', 'screenshot', 'chrome-dialog-connected');
+  await inspect.send('Browser.setWindowBounds', { windowId, bounds: { left: bounds.left, top: bounds.top } });
+  await app('run', 'click', 'Close');
+  await app('run', 'gone', 'label', null, 'Connected · last request at');
+  console.log('ok - the Chrome dialog shows that Chrome connected');
   popup = await action('https://localhost:' + port + '/', 'No saved login for this exact website.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('04-wrong-origin');

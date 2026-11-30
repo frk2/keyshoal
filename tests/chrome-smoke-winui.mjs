@@ -49,6 +49,9 @@ try {
   app.drive('create-vault');
   app.drive('pause-sync');
   app.drive('add-login', 'Demo login', origin, 'demo-login', PASSWORD);
+  // Keyshoal registered itself with Chrome when it started; Chrome has not called yet.
+  let settings = app.drive('chrome-status', ...(evidence ? ['chrome-winui-00-settings-before.png'] : []));
+  assert.match(settings, /^Registered with Chrome for your account\..*\| Chrome hasn't connected since Keyshoal started\. \| steps shown$/);
   chrome = await openChrome({ folder, env: app.env, packagedChrome: path.join(path.dirname(executable), 'chrome') });
   const { page, action } = chrome;
 
@@ -61,6 +64,8 @@ try {
   assert.equal(page.url(), origin + '/');
   await popup.screenshot('winui-02-filled-awaiting-review');
   await popup.close();
+  settings = app.drive('chrome-status', ...(evidence ? ['chrome-winui-02b-settings-connected.png'] : []));
+  assert.match(settings, /\| Connected · last request at \d\d:\d\d:\d\d \| steps hidden$/);
   assert.equal(await page.getByLabel('Password').getAttribute('type'), 'password');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'chrome-winui-03-filled-form-masked.png') });
   popup = await action('https://localhost:' + port + '/', 'No saved login for this exact website.');
@@ -121,7 +126,7 @@ try {
   popup = await action(origin + '/', 'Open and unlock the Keyshoal desktop app first.');
   assert.equal(await page.getByLabel('Password').inputValue(), '');
   await popup.screenshot('winui-10-locked-vault');
-  console.log('WinUI Chrome smoke passed: real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting work through the WinUI app.');
+  console.log('WinUI Chrome smoke passed: the app registers itself with Chrome and Settings shows the connection, real action popup, native messaging through the WinUI broker, exact-origin fill, Fill only without submit, and rejection for a cross-origin form, registration form, wrong origin, conflicted login, deleted login and locked vault. Fill works after resolving the conflict. Saving a typed login, the toolbar badge, Sign in with the remembered form, no submit for a changed form, two-step sign-in, a generated login on a sign-up form, updating a typed password, a change-password page with password history, the duplicate check and the Chrome writes setting work through the WinUI app.');
 } finally {
   await chrome?.browser.close();
   await server?.close();

@@ -125,6 +125,18 @@ internal static class Drive
                 s.ClickName("Delete login", ControlType.Button);
                 s.WaitUntil(() => !s.Logins().Contains(a[0]), $"'{a[0]}' to be deleted");
                 return "";
+            case "chrome-status":
+                // Settings → Chrome: "registration | connection | steps shown/hidden",
+                // and a screenshot named by the first argument, if any.
+                s.Nav("Settings");
+                var connection = s.Find("ChromeConnection");
+                var steps = s.TryFind("CopyExtensionFolder");
+                (steps ?? connection).Patterns.ScrollItem.PatternOrDefault?.ScrollIntoView();
+                if (a.Length > 0)
+                {
+                    s.Shot(a[0]);
+                }
+                return s.Text("ChromeRegistration") + " | " + AppSession.Read(connection) + " | steps " + (steps is null ? "hidden" : "shown");
             case "lock":
                 Lock(s);
                 return "";
