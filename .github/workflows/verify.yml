@@ -241,7 +241,8 @@ jobs:
       - name: Apple's QR reader gets the exact setup code from the Linux app's QR
         run: |
           # The fixture is the spec's public test vault, so its code can be logged.
-          read=$(swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png)
+          swift mobile/tests/ios/read-qr.swift tests/fixtures/linux-setup-qr.png "$RUNNER_TEMP/qr.txt"
+          read=$(cat "$RUNNER_TEMP/qr.txt")
           expected=$(cat tests/fixtures/linux-setup-qr.txt)
           if [ "$read" != "$expected" ]; then
             printf 'Vision read (%s characters):\n%s\nExpected (%s characters):\n%s\n' \
