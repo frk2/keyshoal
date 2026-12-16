@@ -82,6 +82,12 @@ For each message, Chrome starts the relay, which passes it to the app's socket a
 
 ### Try a Linux CI build without replacing the installed package
 
+The updater uses the newest run on the selected branch (default `main`) with a
+successful `linux-gtk` job and an unexpired `keyshoal-linux-x64` artifact.
+Pushes no longer produce packages, so check the commit the updater prints.
+A [manual build](verification.md#manual-github-builds) with target `linux-gtk`
+produces a fresh package for that branch.
+
 With `gh` authenticated to GitHub, install the updater from a checkout:
 
 ```sh

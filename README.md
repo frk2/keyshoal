@@ -43,7 +43,7 @@ npm run check:vectors      # recompute docs/spec.md's test vectors in JavaScript
 npm run export:ios         # the Expo app's JS bundle
 ```
 
-See [verification](docs/verification.md) for the CI jobs and the evidence each one publishes.
+See [verification](docs/verification.md) for local PR checks, manual GitHub builds and their artifacts.
 
 ## Rust core for the native apps
 
